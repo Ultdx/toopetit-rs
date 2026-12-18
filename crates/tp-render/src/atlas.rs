@@ -332,6 +332,8 @@ pub struct BrickAtlas {
     layers: u32,
     /// The layers it may grow to (`MAX_ATLAS_LAYERS`; fewer in a test of a full atlas).
     pub most_layers: u32,
+    /// The bound `limit` was last given (`RenderOptions::atlas_most`): given again, it changes nothing.
+    pub bound: Option<[u32; 2]>,
     max_data_bytes: u64,
     rows: RowAllocator,
     row_unit: Vec<i32>,
@@ -493,6 +495,7 @@ impl BrickAtlas {
             light_bake_buf,
             layers,
             most_layers: MAX_ATLAS_LAYERS,
+            bound: None,
             max_data_bytes,
             rows: RowAllocator::new(total_rows),
             row_unit: vec![-1; total_rows],

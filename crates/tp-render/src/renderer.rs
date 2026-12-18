@@ -1835,8 +1835,12 @@ impl VoxelRenderer {
             .map_or(0, |w| (w.snow_depth(time_s as f64) + 0.5).floor() as i32);
         self.tree_lod.set_snow(snow_cm, Some(camera.eye));
         // (the atlas within what the game lets it grow to)
+        // (when it changes alone: what a test set by hand stays)
         let most = self.options.atlas_most;
-        self.atlas.limit(most.map(|m| m[0]), most.map(|m| m[1]), device);
+        if self.atlas.bound != most {
+            self.atlas.limit(most.map(|m| m[0]), most.map(|m| m[1]), device);
+            self.atlas.bound = most;
+        }
         self.tree_lod.press(self.atlas.free_room_share());
         self.tree_lod.rows_room = self.atlas.rows_room();
         let generated_nodes = self.tree_lod.step_terrain(

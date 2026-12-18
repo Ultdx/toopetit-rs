@@ -6327,3 +6327,7 @@ clips had them past it: running across a slope, the foot it stood on floated or 
 stands is put now at any pace, the one in the air left to its clip, and the body comes down three times as fast at a run. Running at 4.2 m/s on 20
 degrees, the ankle it stands on in mid-step, against level ground (`running_its_foot_on_the_ground_is_put_on_the_slope`): across 0.3 cm off (2.3
 as its clip had it), down 1.3 (5.4), up 2.8 (4.9). Its walks as they were.
+
+**The atlas's bound given when it changes alone.** `RenderOptions::atlas_most` was given the atlas at every frame, `None` putting back all the
+layers: `full_atlas_edits`, which bounds the atlas by hand to 32 layers, saw it grow to 192 and never fill (298,680 rows left). Given again, the
+same bound now changes nothing (`Atlas::bound`).
