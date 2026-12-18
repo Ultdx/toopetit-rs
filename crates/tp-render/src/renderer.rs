@@ -524,6 +524,8 @@ pub struct VoxelRenderer {
     /// Deduplicated `(orig_entry, alias_entry)` mappings for fronded tree crowns so bit 4 (`crownAir`)
     /// never affects non-fronded bushes/ferns sharing the same material name (e.g. `foliage` in `test-lakes`).
     crown_aliases: Vec<(u8, u8)>,
+    /// The terrain's regions' map being made on a thread of its own (`TerrainChunkJob::region_map`).
+    region_map: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
     /// The far canopy's crowns: the entry each is drawn with, and its own (`farCrownAir`).
     pub far_crowns: Vec<(u8, u8)>,
     /// Grains, debris and dust in flight (`setParticles`): traced light, then cubes over the rays' image.
@@ -731,6 +733,7 @@ impl VoxelRenderer {
             foliage,
             crowns: Vec::new(),
             crown_aliases: Vec::new(),
+            region_map: None,
             far_crowns: Vec::new(),
             particles,
             effects,
@@ -1128,6 +1131,31 @@ impl VoxelRenderer {
         // (the scene before's objects freed on a thread of their own: `ville`'s took 20 s on this one)
         crate::drop_later(self.objects.take());
         mark("objects cleared");
+        // (the bytes that show another's look in every own table, and the map of the terrain's regions, made on a thread of its own)
+        self.objects.table_aliases = self.crown_aliases.iter().chain(&self.far_crowns).copied().collect();
+        self.objects.region_layout = None;
+        self.region_map = None;
+        if let Some(rt) = self.tree_lod.terrain.as_ref() {
+            let spec = rt.job.spec.clone();
+            if let (Some(_), Some(e)) = (spec.palettes.as_ref().filter(|p| !p.is_empty()), spec.extent.as_ref()) {
+                let at = |c: i32, a: usize| spec.origin[a] + f64::from(c) * 0.64;
+                let layout = crate::own::RegionLayout::over([at(e.min[0], 0), at(e.min[1], 2)], [at(e.max[0], 0), at(e.max[1], 2)], 1024, 2.0);
+                self.objects.region_layout = Some(layout);
+                let (seed, prefabs, palette, parts) = (rt.job.seed, rt.job.prefabs.clone(), rt.job.palette.clone(), rt.job.relief_parts());
+                let make = move || {
+                    let mut job = tp_scene::TerrainChunkJob::new(spec, seed, prefabs, palette);
+                    job.set_relief_parts(parts);
+                    let _ = job.warm_probe();
+                    job.region_map(layout.lo, layout.cell, layout.n)
+                };
+                let (tx, rx) = std::sync::mpsc::channel();
+                #[cfg(not(target_arch = "wasm32"))]
+                let _ = std::thread::Builder::new().name("tp-region-map".into()).spawn(move || drop(tx.send(make())));
+                #[cfg(target_arch = "wasm32")]
+                let _ = tx.send(make());
+                self.region_map = Some(rx);
+            }
+        }
         self.objects.set_palette(&self.palette, self.surfaces.world_tiles());
         self.objects
             .load_built(built, &mut self.tree_lod.store, &self.palette, Some(&scene.volumes));
@@ -1870,6 +1898,12 @@ impl VoxelRenderer {
             device,
             queue,
         );
+        // (the regions' map once made, and where it starts from the eye: after the slots of this frame are written)
+        if let Some(cells) = self.region_map.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.objects.set_region_map(&cells);
+            self.region_map = None;
+        }
+        self.objects.region_eye(queue, camera.eye);
         (self.objects.build_ms, self.objects.build_bricks) = (f64::INFINITY, usize::MAX);
         // (the scattered objects drawn as objects from this frame on leave the terrain's tree)
         for o in std::mem::take(&mut self.objects.left) {
@@ -2039,7 +2073,8 @@ impl VoxelRenderer {
         p.prev_up = [pc.up[0], pc.up[1], pc.up[2], 0.0];
 
         p.image = [1.0, if self.env.indoor { 0.12 } else { 0.03 }, 1.0, 1.0];
-        p.looks_on = [1.0, 1.0, 1.0, self.options.clear_plants.map_or(0.0, |c| c.told())];
+        // (y: 1, or over 1.5 the word of the regions' map in the objects' slots + 2: `regionOf`)
+        p.looks_on = [1.0, self.objects.regions_at().map_or(1.0, |h| 2.0 + h as f32), 1.0, self.options.clear_plants.map_or(0.0, |c| c.told())];
         p.atmosphere = [self.env.fog_height, self.env.fog_falloff, self.env.fog_height_density, self.env.haze];
         p.scattering = [self.env.scatter, self.env.scatter_g, 0.0, self.objects.unseen_nodes as f32];
         p.extras = [

@@ -19,7 +19,7 @@ use tp_voxel::{
     SparseVolume, VoxelGenerator, brick_normals, decode_brick_rle, encode_brick_vec, reduce_children, thin_at,
 };
 
-use crate::own::{OwnTables, own_tables};
+use crate::own::{OwnTables, RegionLayout, own_tables, write_region_map};
 use crate::regional_trees::{
     ASKED, EVICT_KNOWN, RegionalEntry, SamplerPool, content_of, octant_holds, reduce, sample, uniform_of_cells, with_design,
     with_octants,
@@ -1565,6 +1565,9 @@ pub struct SceneObjectsGpu {
     /// The models' own palettes, at the head of `slots_buf` ([`Self::set_palette`]), and whether they are written there.
     own: OwnTables,
     own_written: bool,
+    /// The bytes that show another's look in every own table (`own_tables`), and the map of the terrain's regions.
+    pub table_aliases: Vec<(u8, u8)>,
+    pub region_layout: Option<RegionLayout>,
     pub bvh_node_count: i32,
     pub version: u64,
     /// The regional objects' samplers (made with the first one), the tag of the next regional tree.
@@ -1649,6 +1652,8 @@ impl SceneObjectsGpu {
             slots_layout_dirty: false,
             own: OwnTables::default(),
             own_written: false,
+            table_aliases: Vec::new(),
+            region_layout: None,
             bvh_node_count: 0,
             version: 1,
             pool: None,
@@ -1670,9 +1675,36 @@ impl SceneObjectsGpu {
 
     /// The scene's palette, or a running world's that grew: its models' own palettes written again (`first_tile`: `own_tables`').
     pub fn set_palette(&mut self, palette: &Palette, first_tile: usize) {
-        self.own = own_tables(palette, first_tile);
+        self.own = own_tables(palette, first_tile, &self.table_aliases, self.region_layout);
         self.own_written = false;
         self.slots_layout_dirty = true;
+    }
+
+    /// The terrain's regions, cell by cell (`RegionLayout`), now that they are known.
+    pub fn set_region_map(&mut self, cells: &[u8]) {
+        write_region_map(&mut self.own, cells);
+        self.own_written = false;
+        self.slots_layout_dirty = true;
+    }
+
+    /// The bytes of the own palettes' tables, their looks and the regions' map, at the head of the slots.
+    pub fn own_bytes(&self) -> usize {
+        4 * self.own.words.len()
+    }
+
+    /// The word of the regions' map's head in the slots, if the scene has regions.
+    pub fn regions_at(&self) -> Option<usize> {
+        self.own.regions.map(|r| r.0)
+    }
+
+    /// Where the regions' map starts from the eye (m), at this frame: what the shaders read it from.
+    pub fn region_eye(&self, queue: &wgpu::Queue, eye: [f64; 3]) {
+        let Some((head, r)) = self.own.regions else { return };
+        if !self.own_written {
+            return;
+        }
+        let from = [(r.lo[0] - eye[0]) as f32, (r.lo[1] - eye[2]) as f32];
+        queue.write_buffer(&self.slots_buf, (4 * (head + 1)) as u64, bytemuck::cast_slice(&from));
     }
 
     /// The objects taken out (the list cleared), for the caller to free where it likes: a large scene's (`ville`'s regional objects

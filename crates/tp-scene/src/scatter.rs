@@ -1522,6 +1522,29 @@ impl TerrainChunkJob {
         self.height_by(self.probe.as_ref()?, x, z)
     }
 
+    /// The regions of the terrain's palettes (`terrain.palettes`) over world `lo` (m), `n` cells of `cell` m along x then z, row by row along x: at
+    /// a cell's middle, the first region whose zone weighs half or more there, from 1 (0: none), its zones read as coarsely as a cell is wide.
+    pub fn region_map(&mut self, lo: [f64; 2], cell: f64, n: [usize; 2]) -> Vec<u8> {
+        let mut out = vec![0u8; n[0] * n[1]];
+        let Some(regions) = self.spec.palettes.clone().filter(|r| !r.is_empty()) else { return out };
+        if self.ensure_coarse().is_err() {
+            return out;
+        }
+        let level = self.level_for((cell * 100.0) as i32) as usize;
+        let Some(p) = (if level == 0 { self.probe.as_ref() } else { self.coarse.get(level - 1) }) else { return out };
+        let zones = p.zones();
+        let ks: Vec<Option<usize>> = regions.iter().map(|r| zones.index_of(&r.zone)).collect();
+        let o = self.spec.origin;
+        for (i, v) in out.iter_mut().enumerate() {
+            let (x, z) = (lo[0] + ((i % n[0]) as f64 + 0.5) * cell, lo[1] + ((i / n[0]) as f64 + 0.5) * cell);
+            let (wx, wz) = (((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor());
+            if let Some(r) = ks.iter().position(|k| k.is_some_and(|k| crate::zones::zone_weight(zones, k, wx, wz) >= 128)) {
+                *v = r as u8 + 1;
+            }
+        }
+        out
+    }
+
     /// [`Self::height_at_world`] for what looks every `s` voxels: a given relief read as coarsely as that.
     pub fn height_at_scale(&self, x: f64, z: f64, s: i32) -> Option<f64> {
         let level = self.level_for(s) as usize;

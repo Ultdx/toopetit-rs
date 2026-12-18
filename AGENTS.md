@@ -28,7 +28,7 @@ Guide for contributors and coding agents working on the native Rust rewrite of *
 - **Characters** (`docs/architecture/characters.md`): the world has their rigid parts alone. A skin that bends and the cloth are the renderer's
   (`tp_render::skins`, `cloth`): never in a query, a blow, the network or a save, never read back from the GPU.
 - **Matters** (`docs/architecture/palette.md`): a cell is a byte, always an entry of the world's palette. A model may have a palette of its own,
-  which the picture alone reads (`SparseVolume::paint`): a volume made of another's cells takes its paint (`paint_from`), and a shader
+  which the picture alone reads (`SparseVolume::paint`); so may a region of the terrain (`terrain.palettes`, its bytes shared by matter): a volume made of another's cells takes its paint (`paint_from`), and a shader
   reads a look an object may have by `lookAt` and `lookPart`, never `P.looks` itself.
 - **What a scene may ask for**, each optional and free where it is not asked: its light and its sea (`lighting.md`), several rocks and cracked ground (`terrain.md`), plants one
   goes through, sized, tinted, leaning (`plants.md`), worn edges, grain, leaves against the sun, a wet shore (`matters.md`).

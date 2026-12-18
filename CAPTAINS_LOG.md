@@ -6317,5 +6317,7 @@ fewer and fewer, still after 0.7 s. The picture's alone, a parting as a characte
 **Regions of the terrain with palettes of their own, first step** (`docs/architecture/palette.md`, step 2; `terrain.palettes`). A game's world
 needs 500 to 1 000 entries where a byte holds 255. A region's entries are painted on a matter and take bytes kept for that matter and for what
 light does at it, shared by all regions (`stone~0`, `stone~1`…): a byte is one matter everywhere, and each region is a palette of its own over
-those bytes. Their names are found as any entry's (`region_palettes.rs`). Not yet: the region of a place on the card, and the picture reading
-its looks; the saves of a game whose entries move into regions.
+those bytes. Their names are found as any entry's (`region_palettes.rs`). The picture reads them: a map of the regions over the terrain, made at
+load on a thread of its own and kept beside the own palettes' tables, asked by the lighting where it meets the terrain alone
+(`region_palettes_drawn.rs`: one byte red in a forest, blue where it is dry, its matter's green elsewhere). Five regions of 180 entries, 965
+looks: the card 2.71 ms a frame against 2.73 and 3.21 without any, 1.1 MB more on it. The saves of before are not translated: a game in making.

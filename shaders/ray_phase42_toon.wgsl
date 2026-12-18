@@ -201,7 +201,25 @@ fn lookPart(l: i32, k: i32) -> vec4f { if (l < 256) { return P.looks[4 * l + k];
 // look of each cell), else the entry's. (What lets light through and what glows is told by P.entries[m].w for every object: own.rs.)
 fn lookAt(m: i32, id: i32) -> i32 {
   if (id >= 0 && id != TREE_ID) { let at = i32(obj(1, id).w); if (at > 0) { return objectSlots[at - 1 + m]; } }
+  if (id == TREE_ID && regionTable >= 0) { return objectSlots[regionTable + m]; }
   return entryLook(m);
+}
+// The terrain's regions (docs/architecture/palette.md, step 2): the first word of the table of the region where the terrain is met, -1 for none.
+// Their map is in the objects' slots, its head at the word P.looksOn.y - 2 (1: no region): a cell's size, where the map starts from the eye, its
+// cells along x and z, how many regions, then each region's table, then a byte a cell. A border is a cell wide, grained by half metres.
+var<private> regionTable: i32 = -1;
+fn regionOf(p: vec3f) -> i32 {
+  if (P.looksOn.y < 1.5) { return -1; }
+  let h = i32(P.looksOn.y) - 2;
+  let cell = bitcast<f32>(objectSlots[h]); let n = vec2i(objectSlots[h + 3], objectSlots[h + 4]);
+  let d = (p.xz - P.eye.xz - vec2f(bitcast<f32>(objectSlots[h + 1]), bitcast<f32>(objectSlots[h + 2]))) / cell;
+  let g = floor(d * cell * 2.0);
+  let c = vec2i(floor(d + vec2f(hash3(vec3f(g, 1.0)), hash3(vec3f(g, 2.0))) - 0.5));
+  if (any(c < vec2i(0)) || any(c >= n)) { return -1; }
+  let k = c.x + c.y * n.x;
+  let r = (bitcast<u32>(objectSlots[h + 8 + objectSlots[h + 5] + (k >> 2u)]) >> (8u * u32(k & 3))) & 255u;
+  if (r == 0u) { return -1; }
+  return objectSlots[h + 7 + i32(r)];
 }
 fn rotateQ(v: vec3f, q: vec4f) -> vec3f { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
 fn boxRange(ro: vec3f, rd: vec3f, lo: vec3f, hi: vec3f) -> vec2f {
@@ -893,6 +911,8 @@ fn envBrdf(f0: vec3f, r: f32, nv: f32) -> vec3f {
 // to it), the point lights (the strongest one shadowed when lightVis is 0).
 fn shade(h: Hit, point: vec3f, rd: vec3f, sunVis: f32, skyVis: f32, lightVis: f32, picked: i32) -> vec3f {
   if (h.id < 0) { return skyColor(rd); }
+  regionTable = -1;
+  if (h.id == TREE_ID) { regionTable = regionOf(point); }
   let look = lookAt(h.material, h.id);
   // (an emitter shows its light: the lamp's look, and any look given an emission, phase 20.2)
   let glow = lookPart(look, 3).xyz;
