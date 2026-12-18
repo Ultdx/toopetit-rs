@@ -71,6 +71,8 @@ pub struct NetClient {
     names: FxHashMap<String, ObjectId>,
     pending: Vec<Pending>,
     actors: FxHashMap<u32, String>,
+    /// The bones each actor's aim turns, as the server last told them (`None`: its spine, neck and head).
+    aim_bones: FxHashMap<u32, Option<Vec<String>>>,
     poses: FxHashMap<u32, LastPose>,
     particles: FxHashMap<u32, [f32; 12]>,
     particles_changed: bool,
@@ -175,6 +177,7 @@ impl NetClient {
             names: FxHashMap::default(),
             pending: Vec::new(),
             actors: FxHashMap::default(),
+            aim_bones: FxHashMap::default(),
             poses: FxHashMap::default(),
             particles: FxHashMap::default(),
             particles_changed: false,
@@ -813,6 +816,16 @@ impl NetClient {
                     let riding = if flags & 4 != 0 { Some((r.text()?, r.text()?)) } else { None };
                     let capsule = if flags & 8 != 0 { Some([f64::from(r.f32()?), f64::from(r.f32()?)]) } else { None };
                     let aim = if flags & 16 != 0 { Some([f64::from(r.f32()?), f64::from(r.f32()?)]) } else { None };
+                    // (the bones it turns: as before, its spine, neck and head, or those named)
+                    if aim.is_some() {
+                        let bones = match r.varint()? {
+                            0 => self.aim_bones.get(&h).cloned().flatten(),
+                            1 => None,
+                            n => Some((0..(n - 2).min(64)).map(|_| r.text()).collect::<Result<Vec<_>, _>>()?),
+                        };
+                        self.aim_bones.insert(h, bones);
+                    }
+                    let aim_bones = self.aim_bones.get(&h).cloned().flatten();
                     let limbs = if flags & 32 != 0 { [r.varint()?, r.varint()?] } else { [0; 2] };
                     let stance = if flags & 64 != 0 { [r.u8()?, r.u8()?, r.u8()?] } else { [u8::from(flags & 2 == 0), 255, 255] };
                     let vy = if flags & 128 != 0 { r.svarint()? as f64 / 100.0 } else { 0.0 };
@@ -833,6 +846,7 @@ impl NetClient {
                         fade,
                         fade_left,
                         aim,
+                        aim_bones,
                         limbs,
                     };
                     let Some(id) = self.actors.get(&h).cloned() else { continue };

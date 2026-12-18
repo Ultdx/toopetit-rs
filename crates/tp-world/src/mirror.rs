@@ -301,6 +301,8 @@ pub struct ActorState {
     pub fade: f64,
     pub fade_left: f64,
     pub aim: Option<[f64; 2]>,
+    /// The bones its aim turns, by name (`None`: its spine, neck and head).
+    pub aim_bones: Option<Vec<String>>,
     /// Its parts limp alone and those whose joint with their parent was cut, a bit each in its parts' order (the first 64).
     pub limbs: [u64; 2],
 }
@@ -331,6 +333,7 @@ impl VoxelWorld {
             fade: a.fade,
             fade_left: a.fade_left,
             aim: a.aim,
+            aim_bones: a.aim_names.clone(),
             limbs: [bits(&a.limp), bits(&a.cut)],
         })
     }
@@ -384,6 +387,10 @@ impl VoxelWorld {
         a.fade = s.fade;
         a.fade_left = s.fade_left;
         a.aim = s.aim;
+        // (the bones it turns, as the machine it is told from has them)
+        if s.aim.is_some() && (a.aim_bones.is_none() || a.aim_names != s.aim_bones) {
+            a.aim_mask(s.aim_bones.clone());
+        }
         if let Some(b) = a.body.as_mut() {
             b.state.grounded = s.grounded;
             b.state.position = DVec3::from_array(s.p);

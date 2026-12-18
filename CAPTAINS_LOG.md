@@ -6258,3 +6258,8 @@ takes a light's strength (a lamp of the built-in light's matter and stronger, wh
 
 A skirt worn by who crouches: its hem climbs to the belt for a second as the hips pitch, then hangs down by itself; four ways of keeping it down
 were tried on the card, each left it caught at half height between thigh and calf (`a_skirt_stays_down_behind_who_crouches`, as it is).
+
+**A player's aim turns its bones for every player.** The state an actor is sent by carried its aim's two angles, not the bones they turn: a
+game naming them (`"bones": [...]`) saw them turned on its own machine and the server's, on none of the others. They go with the state now,
+when they change (protocol 6; `a_players_aim_turns_its_bones_alike_for_all`: 35.7 degrees turned on the server, 0.8 between it and another
+player's; its end puts them back for both). The default mask takes `spine_01` and `neck_01` too: it turned their head alone.

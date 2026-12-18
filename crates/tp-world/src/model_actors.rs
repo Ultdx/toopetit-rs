@@ -157,9 +157,13 @@ fn truthy(v: Option<&Value>) -> bool {
 fn bare(n: &str) -> &str {
     n.rsplit(':').next().unwrap_or(n)
 }
-/// `^(spine\d*|chest|upperchest|neck|head)$`, case ignored: the bones an aim turns by default.
+/// `^(spine\d*|chest|upperchest|neck|head)(_\d+)?$`, case ignored: the bones an aim turns by default (`spine_01`, `neck_01` too: they turned nothing).
 fn aims_by_default(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
+    let n = match n.rsplit_once('_') {
+        Some((head, tail)) if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) => head.to_string(),
+        _ => n,
+    };
     if let Some(rest) = n.strip_prefix("spine") {
         return rest.bytes().all(|b| b.is_ascii_digit());
     }
@@ -790,7 +794,7 @@ pub struct ModelActor {
     pub ground: Option<bool>,
     /// Its aim (yaw, pitch, degrees) and the bones it turns.
     pub aim: Option<[f64; 2]>,
-    aim_bones: Option<Vec<bool>>,
+    pub(crate) aim_bones: Option<Vec<bool>>,
     pub aim_names: Option<Vec<String>>,
     /// The poses its parts fade from (stood up): 7 numbers a part, from step `tick`, over `blend` s.
     stand_from: Option<(Vec<f64>, u64, f64)>,
@@ -991,7 +995,7 @@ impl ModelActor {
         }
     }
     /// The bones its aim turns: those named, or its spine, neck and head (`aimMask`).
-    fn aim_mask(&mut self, names: Option<Vec<String>>) {
+    pub(crate) fn aim_mask(&mut self, names: Option<Vec<String>>) {
         let (Some(s), Some(ps)) = (self.skeleton.as_ref(), self.poser.as_ref()) else { return };
         let mask = s
             .bones
@@ -3073,6 +3077,20 @@ mod eased {
             y += vy / 60.0;
             e.step(y, Some(vy / 60.0));
             assert!(e.over.abs() < 1e-9, "{} m from its walker in the air", e.over);
+        }
+    }
+}
+
+#[cfg(test)]
+mod aim_tests {
+    /// The bones an aim turns by default, however a skeleton numbers them.
+    #[test]
+    fn a_spine_numbered_after_a_stroke_is_turned_by_default() {
+        for n in ["Spine", "spine2", "spine_01", "SPINE_03", "neck_01", "Head", "upperChest", "chest"] {
+            assert!(super::aims_by_default(n), "{n}");
+        }
+        for n in ["spine_", "spine_a", "spineX", "neck_01_end", "upperarm_r", "hips"] {
+            assert!(!super::aims_by_default(n), "{n}");
         }
     }
 }

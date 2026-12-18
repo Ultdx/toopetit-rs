@@ -363,3 +363,47 @@ fn a_rules_event_for_one_player_reaches_that_one_the_host_too() {
     let with = |own: &str| [&[format!(r#"{{"answer":"{own}"}}"#)][..], &all[..]].concat();
     assert_eq!(told, [with("host"), with("first"), all.to_vec()]);
 }
+
+/// A player's aim over the bones it names turns them alike for every player, and its end puts them back: the names went nowhere, and an aim
+/// turned nothing on the others' machines.
+#[test]
+fn a_players_aim_turns_its_bones_alike_for_all() {
+    let id = "test-river";
+    let Some(loaded) = scene(id) else { return };
+    let mut g = Game::new(&loaded, id);
+    let dir = FsAssetSource::new(SCENES);
+    character_model(&mut g.server_world, &[&dir]).unwrap();
+    let at = g.server_world.focus;
+    for i in 0..2 {
+        g.join(&loaded, id, at);
+        let (c, w) = &mut g.clients[i];
+        let (p, yaw) = c.welcome.as_ref().unwrap().spawn.unwrap();
+        let (m, clip, _) = character_model(w, &[&dir]).unwrap();
+        spawn_character(w, "player", m, Some(clip), DVec3::from_array(p), yaw).unwrap();
+        g.step(40);
+    }
+    g.step(60);
+    // (the turns of the first player's parts, as each machine has them, by the name of each part's object)
+    let parts = |w: &VoxelWorld, id: &str| {
+        let a = &w.model_actors.list[w.model_actors.index_of(id).unwrap()];
+        a.parts.iter().map(|&o| w.objects[o].rotation).collect::<Vec<_>>()
+    };
+    let most = |a: &[glam::DQuat], b: &[glam::DQuat]| a.iter().zip(b).map(|(x, y)| x.angle_between(*y).to_degrees()).fold(0.0, f64::max);
+    let before = parts(&g.server_world, "player__1");
+    let spine = {
+        let a = &g.server_world.model_actors.list[g.server_world.model_actors.index_of("player__1").unwrap()];
+        a.skeleton.as_ref().unwrap().bones.iter().map(|b| b.name.rsplit(':').next().unwrap().to_string()).filter(|n| n.to_lowercase().starts_with("spine") || n.eq_ignore_ascii_case("chest")).collect::<Vec<_>>()
+    };
+    g.clients[0].1.apply_command(Command::ModelActor(json!({ "type": "actor/v1", "id": "player", "aim": { "yaw": 30, "pitch": -20, "bones": spine } })));
+    g.step(30);
+    let (server, other) = (parts(&g.server_world, "player__1"), parts(&g.clients[1].1, "player__1"));
+    println!("aimed over {spine:?}: {:.1} degrees on the server from before, {:.1} between it and the other player's", most(&before, &server), most(&server, &other));
+    assert!(most(&before, &server) > 15.0, "the aim turned nothing on the server");
+    assert!(most(&server, &other) < 4.0, "the other player sees it turned otherwise");
+    g.clients[0].1.apply_command(Command::ModelActor(json!({ "type": "actor/v1", "id": "player", "aim": null })));
+    g.step(30);
+    let (server, other) = (parts(&g.server_world, "player__1"), parts(&g.clients[1].1, "player__1"));
+    println!("its aim taken away: {:.1} degrees from before, {:.1} between the two", most(&before, &server), most(&server, &other));
+    // (as it was but for its idle clip's breath)
+    assert!(most(&before, &server) < 12.0 && most(&server, &other) < 4.0);
+}

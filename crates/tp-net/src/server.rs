@@ -831,6 +831,7 @@ struct ActorKey {
     stance: [u8; 3],
     footing: bool,
     aim: Option<[i32; 2]>,
+    aim_bones: Option<Vec<String>>,
     limbs: [u64; 2],
 }
 
@@ -847,6 +848,7 @@ fn actor_key(a: &tp_world::mirror::ActorState) -> ActorKey {
         stance: stance_bytes(&a.stance),
         footing: a.footing,
         aim: a.aim.map(|x| [(x[0] * 10.0).round() as i32, (x[1] * 10.0).round() as i32]),
+        aim_bones: a.aim_bones.clone(),
         limbs: a.limbs,
     }
 }
@@ -2019,6 +2021,8 @@ impl NetServer {
             .collect();
         if !states.is_empty() {
             let suffix = s.suffix.clone();
+            // (the bones an aim turns, sent when they are not those the client has: 0 as before, 1 its spine, neck and head, 2 + n the n named)
+            let bones_had: FxHashMap<u32, Option<Vec<String>>> = states.iter().filter_map(|(h, _)| Some((*h, s.actor_sent.get(h)?.0.aim_bones.clone()))).collect();
             for (h, a) in &states {
                 s.actor_sent.insert(*h, (actor_key(a), tick));
             }
@@ -2055,6 +2059,14 @@ impl NetServer {
                     if let Some(x) = a.aim {
                         w.f32(x[0] as f32);
                         w.f32(x[1] as f32);
+                        match (&a.aim_bones, bones_had.get(h)) {
+                            (b, Some(had)) if b == had => w.varint(0),
+                            (None, _) => w.varint(1),
+                            (Some(names), _) => {
+                                w.varint(2 + names.len() as u64);
+                                names.iter().for_each(|n| w.text(n));
+                            }
+                        }
                     }
                     if limbs {
                         w.varint(a.limbs[0]);
