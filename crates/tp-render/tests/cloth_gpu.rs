@@ -199,3 +199,47 @@ fn a_cloth_hangs_from_its_pins_and_off_the_limbs() {
     parts[model.pin].0 = None;
     assert!(!cape.told(&w, &parts));
 }
+
+/// A wearer who crouches and stays so, its hips pitched forward, its thighs raised: the skirt hangs behind it, it does not climb to the belt.
+#[test]
+fn a_skirt_stays_down_behind_who_crouches() {
+    let d = dressed();
+    let Some(ctx) = GpuContext::for_tests() else { return };
+    let pipes = ClothPipes::new(&ctx.device, &mut ShaderLibrary::new(ShaderLibrary::default_dir())).expect("cloth.wgsl");
+    let entries: [u8; 256] = std::array::from_fn(|k| k as u8);
+    let g = d.garments.iter().find(|g| g.cells.name == "skirt").unwrap();
+    let model = Arc::new(ClothModel::new(&ctx.device, g, rest(&d, g, &entries, &|_| true).unwrap()));
+    let mut skirt = Hung { ctx: &ctx, pipes: &pipes, worn: ClothWorn::new(&ctx.device, &pipes, model), time: 12.0 };
+    let mut w = Wearer { d: &d, at: DVec3::new(40.0, 3.0, -7.0), turn: DQuat::from_rotation_y(0.7), bent: Vec::new() };
+    let [nu, nv] = skirt.worn.model.rest.grid;
+    let nodes = &skirt.worn.model.rest.nodes;
+    let middle = nodes[..nu].iter().map(|n| n.at[2]).sum::<f64>() / nu as f64;
+    // (the knees go up toward +Z: behind is the fifth of its columns the farthest the other way)
+    let mut behind: Vec<usize> = (0..nu).filter(|&i| nodes[i].at[2] < middle).collect();
+    behind.sort_by(|&a, &b| nodes[a].at[2].total_cmp(&nodes[b].at[2]));
+    behind.truncate((nu / 5).max(3));
+    // How far its hem is under its belt there (m), on average.
+    let under = |h: &Hung, w: &Wearer| {
+        let n = h.nodes(w);
+        behind.iter().map(|&i| n[i].0.y - n[nu * (nv - 1) + i].0.y).sum::<f64>() / behind.len() as f64
+    };
+    for _ in 0..120 {
+        assert!(skirt.image(&w));
+    }
+    let standing = under(&skirt, &w);
+    let (mut crouched, mut worst) = (Vec::new(), 0.0f64);
+    for k in 1..=240 {
+        let t = (k as f64 / 20.0).min(1.0);
+        let thigh = DQuat::from_rotation_x(-2.1 * t);
+        let shin = DQuat::from_rotation_x(2.2 * t);
+        w.bent = vec![("hips", DQuat::from_rotation_x(0.7 * t)), ("upLegL", thigh), ("upLegR", thigh), ("legL", shin), ("legR", shin)];
+        assert!(skirt.image(&w));
+        if k % 30 == 0 {
+            crouched.push(under(&skirt, &w));
+        }
+        worst = worst.max(if k > 60 { skirt.sunk(&w) } else { 0.0 });
+    }
+    println!("its hem behind, under its belt: {standing:.3} m standing, {crouched:.3?} each half second crouched; {worst:.3} m in a limb at worst");
+    let last = crouched[crouched.len() - 1];
+    assert!(last > 0.5 * standing && last > crouched[2] - 0.02, "it climbs: {standing:.3} m standing, then {crouched:.3?}");
+}
