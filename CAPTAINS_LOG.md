@@ -6202,6 +6202,27 @@ by it on the side it goes to already, else on the nearer, 4 cm a step at most. 1
 (`no_post_is_walked_through`). Pickets 30 cm apart stop it, or are gone over. Copies of real rock: 24 of the 30 walks to the centimetre the same, six go by sooner, none held that was not. A step of the world there: 0.81 ms on average, 0.84 before. A thing
 lower than 0.7 m is told as before. The walkers without `max_slope` (the oracle's) are as they were.
 
+### Session 74 — 17/12/2026 : Over Low Obstacles in the Stride
+
+A character that met a step of 50 cm walked against it, stopped, went straight up, then on: 40 % of its pace kept at a run. With `traverse` it sees it before it touches it and goes over it: a stride onto what is thick, a step over what is
+thin, 35 to 60 cm high (`crossing.rs`, `docs/architecture/characters.md`). No clip is made for it: its legs are put where they go over the walk or the run it plays.
+
+| Kept of its pace, 1 m before to 1 m after | Today | In its stride |
+| --- | --- | --- |
+| Steps of 40, 50, 60 cm, 1.5 m/s | 0.74, 0.71, 0.69 | 0.87, 0.82, 0.78 |
+| The same, 4.2 m/s | 0.43, 0.41, 0.39 | 0.87, 0.84, 0.82 |
+| Walls of 10 cm as high, 1.5 m/s | 0.74, 0.71, 0.69 | 0.90, 0.87, 0.83 |
+| The same, 4.2 m/s | 0.43, 0.40, 0.38 | 0.84, 0.82, 0.77 |
+
+Nine obstacles, both sides, straight and at 30 degrees, walking and running (`stride.rs`): no sole 2 cm in one, no foot put down slipping by 2 cm, none going faster than in the run's own clip. The ten copies of real rock: the same walks
+with and without it, no gesture begun there, no step dearer.
+
+- **Measures passed while the knees bent backward.** Only the pictures showed it: a leg behind comes up bent the way its clip had it. The bend is forward now, and tested (`feet.rs`).
+- A character farther than 24 m from the eye kept, for good, the legs it had as it went away in the middle of it: its feet are put until they are its clip's again.
+- A scene of the bench farther than 24 m from the origin shows its characters as from afar: to be photographed near it.
+
+Not done: gestures with the hands (from 60 cm), going down in the stride, the torso leaning, and what a game's own clips would add.
+
 ### Session 75 — 17/12/2026 : A Game That Stopped for Ten Seconds
 
 A player who had dug the ground and cut trees, then gone on far from there: the game stopped 36 times, 24 s in all, 10.4 s at worst. Each tree cut leaves the terrain's nodes that hold it (`unstamp`); where the ground was dug those over it are edits,

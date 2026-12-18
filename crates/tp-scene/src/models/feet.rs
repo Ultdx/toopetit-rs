@@ -23,15 +23,20 @@ pub struct FootPlace {
     pub lift: f64,
     /// How the ground rises under it along the character's own x and z (metres a metre).
     pub slope: [f64; 2],
+    /// Where its ankle goes instead, in the character's own frame (m), its sole flat there, and how much of the way (0 to 1).
+    pub at: DVec3,
+    pub share: f64,
 }
 
 impl FootPlace {
     /// Whether it leaves the foot where its clip has it.
     pub fn none(&self) -> bool {
-        self.lift.abs() < 1e-4 && self.slope.iter().all(|s| s.abs() < 1e-3)
+        self.share < 1e-3 && self.lift.abs() < 1e-4 && self.slope.iter().all(|s| s.abs() < 1e-3)
     }
 }
 
+/// How far a foot out of its leg's reach is lifted where it is, before it is drawn after its body (of its leg's length).
+const HEEL_UP: f64 = 0.2;
 /// How much of a leg's length is kept for its knee to bend: never a leg pulled straight.
 const STRAIGHT: f64 = 0.998;
 
@@ -78,14 +83,26 @@ impl Poser {
             if l1 < 1e-6 || l2 < 1e-6 {
                 continue;
             }
-            let goal = ankle + DVec3::Y * (to.lift / scale);
+            let mut goal = ankle + DVec3::Y * (to.lift / scale);
+            if to.share > 0.0 {
+                goal = goal.lerp(to.at / scale, to.share);
+                // (farther than its leg is long: up from where it stands, its heel first, not drawn along)
+                let (most, aside) = (STRAIGHT * (l1 + l2), (goal - hip).with_y(0.0).length());
+                if (goal - hip).length() > most && aside < most && goal.y < hip.y {
+                    goal.y = (hip.y - (most * most - aside * aside).sqrt()).min(goal.y + HEEL_UP * most);
+                }
+            }
             let along = (goal - hip).normalize_or(DVec3::NEG_Y);
             // (as straight as its clip has it when that is more: made to bend, its knee went 3 cm forward for a tenth of a millimetre of lift)
             let most = (STRAIGHT * (l1 + l2)).max((ankle - hip).length());
             let d = (goal - hip).length().clamp((l1 - l2).abs() + 1e-3 * (l1 + l2), most);
             // (the knee goes on bending the way it does; a straight leg's forward, the way its character looks)
             let aside = |v: DVec3| v - along * v.dot(along);
-            let bend = (aside(knee - hip) + aside(DVec3::Z) * (0.05 * l1)).normalize_or(DVec3::Z);
+            let mut bend = (aside(knee - hip) + aside(DVec3::Z) * (0.05 * l1)).normalize_or(DVec3::Z);
+            // (put where its clip does not have it: forward, whichever way its clip has it, or a leg behind that comes up before bent as a bird's)
+            if to.share > 0.0 {
+                bend = bend.lerp(aside(DVec3::new(0.0, 0.3, 1.0)).normalize_or(DVec3::Z), to.share).normalize_or(DVec3::Z);
+            }
             let c = ((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d)).clamp(-1.0, 1.0);
             let knee_to = hip + along * (l1 * c) + bend * (l1 * (1.0 - c * c).sqrt());
             let turn = |a: DVec3, b: DVec3| DQuat::from_rotation_arc(a.normalize(), b.normalize());
@@ -93,7 +110,11 @@ impl Poser {
             let shin = turn(thigh * (ankle - knee), hip + along * d - knee_to);
             // (its sole as its clip has it, turned with the ground)
             let ground = DVec3::new(-to.slope[0], 1.0, -to.slope[1]).normalize();
-            let foot = DQuat::from_rotation_arc(DVec3::Y, ground) * (shin * thigh).inverse();
+            let mut foot = DQuat::from_rotation_arc(DVec3::Y, ground) * (shin * thigh).inverse();
+            if to.share > 0.0 {
+                let clip = self.turned(leg.foot);
+                foot = clip.slerp(DQuat::IDENTITY, to.share) * clip.inverse() * foot;
+            }
             self.again(&leg.under, &[(leg.thigh, thigh), (leg.shin, shin), (leg.foot, foot)], scale, p, q);
         }
     }
@@ -124,7 +145,7 @@ mod tests {
                     let before = was(&ps);
                     let turn = |q: &[f64], b: usize| DQuat::from_slice(&q[4 * b..4 * b + 4]);
                     let sole = turn(&q, legs[0].foot);
-                    ps.plant(&legs, &[FootPlace { lift, slope: [0.0, 0.3] }, FootPlace::default()], data.scale, &mut p, &mut q);
+                    ps.plant(&legs, &[FootPlace { lift, slope: [0.0, 0.3], ..Default::default() }, FootPlace::default()], data.scale, &mut p, &mut q);
                     let after = was(&ps);
                     let ([h, k, a], [h2, k2, a2]) = (before[0], after[0]);
                     assert_eq!(before[1], after[1], "the other leg as it was");
@@ -136,6 +157,16 @@ mod tests {
                     let was_knee = (k - h) - (a - h).normalize() * (k - h).dot((a - h).normalize());
                     assert!(knee.z > -1e-6 || knee.dot(was_knee) > 0.0, "clip {clip} at {time}: its knee bends {knee}, {was_knee} in its clip");
                     assert!((h - h2).length() < 1e-9 && ((k2 - h2).length() - (k - h).length()).abs() < 1e-6 && ((a2 - k2).length() - (a - k).length()).abs() < 1e-6);
+                    // (put somewhere, its knee before it whatever its clip does: up before it, down behind it)
+                    for at in [DVec3::new(0.1, 0.55, 0.35), DVec3::new(0.1, 0.3, -0.35), DVec3::new(0.1, 0.16, 0.0)] {
+                        ps.pose(clip, time, -1, 0.0, 1.0, data.scale, &mut p, &mut q);
+                        ps.plant(&legs, &[FootPlace { at, share: 1.0, ..Default::default() }, FootPlace::default()], data.scale, &mut p, &mut q);
+                        let [h, k, a] = was(&ps)[0];
+                        let along = (a - h).normalize();
+                        let knee = (k - h) - along * (k - h).dot(along);
+                        assert!((a - at).length() < 1e-6 && knee.z > 0.01, "clip {clip} at {time}, put at {at}: at {a}, its knee {knee}");
+                        assert!(turn(&q, legs[0].foot).dot(DQuat::IDENTITY).abs() > 1.0 - 1e-9, "its sole flat");
+                    }
                     // (there, or as far that way as its leg goes)
                     let reach = (STRAIGHT * ((k - h).length() + (a - k).length())).max((a - h).length());
                     let goal = a + DVec3::Y * lift;

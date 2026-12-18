@@ -5,7 +5,7 @@
 
 use glam::DVec3;
 use serde_json::{Value, json};
-use tp_physics::{Climb, Medium, Swim};
+use tp_physics::{Climb, Cross, Gesture, Medium, Swim, TRAVERSES, Traverse};
 use tp_world::{Command, CommandOutcome, VoxelWorld};
 
 use super::input::Controls;
@@ -96,6 +96,8 @@ pub struct CharacterState {
     pub hoist: Option<f64>,
     /// How fast it goes up (m/s; down: negative).
     pub vy: f64,
+    /// What it is going over without stopping: the gesture, where, how far it is (`Cross::share`).
+    pub cross: Option<Cross>,
     /// The water over its head (m; negative: how far its head is out of it). `None`: no water there.
     pub head_depth: Option<f64>,
 }
@@ -116,6 +118,7 @@ pub fn character_state(world: &VoxelWorld, id: &str) -> Option<CharacterState> {
         wall: a.stance.wall,
         hoist: a.stance.hoist,
         vy: a.stance.vy,
+        cross: a.stance.cross,
         head_depth: world.water_level_at(a.p[0], a.p[2], Some(a.p[1] + 0.05)).map(|level| level - a.p[1] - height),
     })
 }
@@ -126,6 +129,16 @@ pub fn character_state(world: &VoxelWorld, id: &str) -> Option<CharacterState> {
 pub struct ClimbLimits {
     pub pace: f64,
     pub most: Option<f64>,
+}
+
+/// The low obstacles gone over in the stride ([`CharacterController::traverse`]), at any pace: a step over what is 35 to 60 cm high and less than 40 cm thick,
+/// a stride onto what is thicker.
+pub fn low_obstacles() -> Vec<Traverse> {
+    let (height, pace) = ([0.35, 0.6], [0.0, f64::INFINITY]);
+    vec![
+        Traverse { gesture: Gesture::StepOver, height, thick: [0.0, 0.4], pace },
+        Traverse { gesture: Gesture::Stride, height, thick: [0.4, f64::INFINITY], pace },
+    ]
 }
 
 /// The steepest ground a player's character walks up by default (degrees).
@@ -144,6 +157,8 @@ pub struct CharacterController {
     pub hoist: Option<f64>,
     pub climb: Option<ClimbLimits>,
     pub swim: Option<Swim>,
+    /// What it goes over without stopping, the first that fits (`TRAVERSES` at most; none by default): a stride onto it, a step over it.
+    pub traverse: Vec<Traverse>,
     /// Which way it goes up or down in water and on a wall, in place of what the controls say (`Controls::jump` up, `Controls::crouch` down, in
     /// water): -1 sinks one who has no strength left.
     pub rise: Option<f64>,
@@ -173,6 +188,7 @@ impl CharacterController {
             hoist: None,
             climb: None,
             swim: None,
+            traverse: Vec::new(),
             rise: None,
             footing: true,
             gait: None,
@@ -210,6 +226,9 @@ impl CharacterController {
         let crouch = c.crouch && !wet;
         let rise = self.rise.unwrap_or(if wet { f64::from(u8::from(c.jump)) - f64::from(u8::from(c.crouch)) } else { 0.0 });
         let gait = match (state.grounded, moving) {
+            // (over something: its legs as it goes, put where they go by the engine)
+            _ if state.medium == Medium::Crossing && state.cross.is_some_and(|c| c.pace <= self.paces.walk) => Gait::Walk,
+            _ if state.medium == Medium::Crossing => Gait::Run,
             _ if state.medium == Medium::Climbing => Gait::Climb,
             _ if state.medium == Medium::Hoisting => Gait::Hoist,
             _ if wet && (moving.is_some() || rise != 0.0) => Gait::Swim,
@@ -246,6 +265,17 @@ impl CharacterController {
         }
         if may.swim != self.swim {
             cmd["swim"] = self.swim.map_or(Value::Null, |s| json!({ "depth": s.depth, "surface": s.surface, "under": s.under, "sprint": s.sprint }));
+            any = true;
+        }
+        let traverse: [Option<Traverse>; TRAVERSES] = std::array::from_fn(|i| self.traverse.get(i).copied());
+        if may.traverse != traverse {
+            // (what is not bounded is not told)
+            let range = |r: [f64; 2]| json!([r[0], Some(r[1]).filter(|v| v.is_finite())]);
+            let lines = traverse.iter().flatten().map(|t| {
+                let gesture = if t.gesture == Gesture::Stride { "stride" } else { "step-over" };
+                json!({ "gesture": gesture, "height": range(t.height), "thick": range(t.thick), "pace": range(t.pace) })
+            });
+            cmd["traverse"] = lines.collect();
             any = true;
         }
         if footed != self.footing {

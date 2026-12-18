@@ -275,6 +275,18 @@ impl Poser {
         DVec3::new(self.gp[3 * i], self.gp[3 * i + 1], self.gp[3 * i + 2])
     }
 
+    /// Bone `i`'s turn as it was last posed, from how it is in the model at rest.
+    pub(super) fn turned(&self, i: usize) -> DQuat {
+        let of = |g: &[f64]| DQuat::from_xyzw(g[4 * i], g[4 * i + 1], g[4 * i + 2], g[4 * i + 3]);
+        of(&self.gq) * of(&self.ibq)
+    }
+
+    /// Where bone `i`'s head is in the model at rest, in the character's own frame (m: `scale` the model's).
+    pub fn rest(&self, i: usize, scale: f64) -> DVec3 {
+        let q = DQuat::from_xyzw(self.ibq[4 * i], self.ibq[4 * i + 1], self.ibq[4 * i + 2], self.ibq[4 * i + 3]);
+        -(q.inverse() * DVec3::new(self.ibp[3 * i], self.ibp[3 * i + 1], self.ibp[3 * i + 2])) * scale
+    }
+
     /// The bones of `under` posed again from the clip they were just posed by, each of `turns` turned that much more about its head, what hangs
     /// from it with it (`feet`).
     pub(super) fn again(&mut self, under: &[bool], turns: &[(usize, DQuat)], scale: f64, p: &mut [f64], q: &mut [f64]) {

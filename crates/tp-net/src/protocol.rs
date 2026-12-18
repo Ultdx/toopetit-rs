@@ -2,7 +2,8 @@
 //! an unknown tag is skipped, tags 128 to 255 are the game's. The numbers of a server and its clients: one table of defaults
 //! ([`NetLimits`]), every one an option.
 
-use tp_physics::Medium;
+use glam::DVec3;
+use tp_physics::{Cross, Gesture, Medium};
 use tp_world::model_actors::Stance;
 
 use crate::codec::{Read, Reader, Writer};
@@ -20,6 +21,7 @@ pub fn stance_bytes(s: &Stance) -> [u8; 3] {
         Medium::Hoisting => 3,
         Medium::Swimming => 4,
         Medium::Diving => 5,
+        Medium::Crossing => CROSSING,
     };
     let wall = s.wall.map_or(255, |[x, z]| ((x.atan2(z) / std::f64::consts::TAU).rem_euclid(1.0) * 255.0).round() as u64 % 255) as u8;
     [medium, wall, s.hoist.map_or(255, |h| (h.clamp(0.0, 1.0) * 254.0).round() as u8)]
@@ -27,9 +29,33 @@ pub fn stance_bytes(s: &Stance) -> [u8; 3] {
 
 /// The stance those bytes tell, going up at `vy`; none for a medium this version does not know.
 pub fn stance_of([medium, wall, hoist]: [u8; 3], vy: f64) -> Option<Stance> {
-    let medium = [Medium::Ground, Medium::Air, Medium::Climbing, Medium::Hoisting, Medium::Swimming, Medium::Diving].get(medium as usize).copied()?;
+    let medium = [Medium::Ground, Medium::Air, Medium::Climbing, Medium::Hoisting, Medium::Swimming, Medium::Diving, Medium::Crossing].get(medium as usize).copied()?;
     let wall = (wall != 255).then(|| (f64::from(wall) / 255.0 * std::f64::consts::TAU).sin_cos()).map(|(x, z)| [x, z]);
-    Some(Stance { medium, wall, hoist: (hoist != 255).then(|| f64::from(hoist) / 254.0), vy })
+    Some(Stance { medium, wall, hoist: (hoist != 255).then(|| f64::from(hoist) / 254.0), vy, cross: None })
+}
+
+/// The medium of one that goes over something, what it goes over told after its stance.
+pub const CROSSING: u8 = 6;
+
+/// What a character goes over, told with each of its states while it does (22 to 30 bytes): where it began (mm), its way, the rest to the millimetre. How far it
+/// is, is told by where it is.
+pub fn write_cross(w: &mut Writer, c: &Cross) {
+    w.u8(u8::from(c.gesture == Gesture::StepOver));
+    c.from.to_array().iter().for_each(|v| w.svarint((v * 1000.0).round() as i64));
+    w.f32(c.dir[0].atan2(c.dir[1]) as f32);
+    [c.face, c.thick, c.long, c.high, c.lands, c.pace].iter().for_each(|v| w.svarint((v * 1000.0).round() as i64));
+}
+
+/// That told, by one whose feet are at `p`.
+pub fn read_cross(r: &mut Reader, p: [f64; 3]) -> Read<Cross> {
+    let gesture = if r.u8()? == 0 { Gesture::Stride } else { Gesture::StepOver };
+    let mut m = || -> Read<f64> { Ok(r.svarint()? as f64 / 1000.0) };
+    let from = DVec3::new(m()?, m()?, m()?);
+    let (x, z) = f64::from(r.f32()?).sin_cos();
+    let mut m = || -> Read<f64> { Ok(r.svarint()? as f64 / 1000.0) };
+    let mut c = Cross { gesture, from, dir: [x, z], face: m()?, thick: m()?, long: m()?, high: m()?, lands: m()?, pace: m()?, gone: 0.0 };
+    c.gone = ((p[0] - from.x) * x + (p[2] - from.z) * z).clamp(0.0, c.long);
+    Ok(c)
 }
 pub const HEADER_BYTES: usize = 8;
 /// The largest frame a server takes from a client (bytes).

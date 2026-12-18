@@ -20,7 +20,7 @@ The same keys are read in a scene's model, in a baked file (`voxel-model/1`: a s
 **What the world knows stays the rigid parts.** Physics, ragdolls, cuts, blasts, queries and the network have nothing of a skin or of a cloth. Each
 machine draws its own, and nothing is read back from the GPU.
 
-## Off the ground: `hoist`, `climb`, `swim` (`tp_physics::walker_moves`)
+## Off the ground: `hoist`, `climb`, `swim`, `traverse` (`tp_physics::walker_moves`, `crossing`)
 
 What a character may do where walking ends, each one `null` by default: given with it (`actor-spawn/v1`, a scene's actor), changed at any time (`actor/v1`), or
 held by a player's `CharacterController`. Without them it walks as it did, to the bit.
@@ -30,6 +30,7 @@ held by a player's `CharacterController`. Without them it walks as it did, to th
 | `hoist` | The highest ledge it hauls itself onto, in metres over the ground or the water it last left (0.2 to 6): a jump takes it no higher |
 | `climb` | `{ "pace": 0.9, "most": 6 }`: a wall higher than that, or too steep to walk up (`maxSlope`), at `pace` m/s, no more than `most` metres over the ground or the water it last left (without `most`: as high as it goes). `hoist` comes on top: with 4 m and 2.2 m, it gets over a wall of 6.2 m |
 | `swim` | `{ "depth": 1.25, "surface": 1.3, "under": 1.1, "sprint": 2 }`: the water over its feet that floats it (m), its paces (m/s; `under` and `sprint`: `surface` by default) |
+| `traverse` | What it goes over without stopping, four gestures at most, the first that fits: `[{ "gesture": "step-over" }, { "gesture": "stride" }]`, each with `height` (over its feet: `[0.35, 0.6]`, 0.75 at most), `thick` (`[0, 0.4]` and `[0.4, null]`), `pace` (`null`: not bounded), in metres and m/s |
 | `rise` | Up or down, -1 to 1, until it is told otherwise: in water, and on a wall in place of what it is asked along the ground |
 
 - **No key climbs.** Asked to go against a wall, and held by it for 8 steps, it looks for a place to stand on top: flat enough, wide enough for its feet,
@@ -54,10 +55,20 @@ held by a player's `CharacterController`. Without them it walks as it did, to th
   and `tread` (still in the water), else the nearest its model has.
 - Strength, breath and falls are the game's: it takes `climb` away, sets `rise`, or reads `medium` where a fall ends.
 
+- **Over something low without stopping** (`traverse`, `crossing.rs`; a player's: `CharacterController::traverse`, `low_obstacles()`). It looks ahead as far as it goes, 0.4 m at a walk, 1 m at a run: a face met at 45
+  degrees at most, level ground before it (a slope is walked), its top and its thickness, a place to stand on it (`stride`) or behind it (`step-over`), room for its body all the way. Then one curve takes it there, 10 steps on its
+  feet at least between two. What is not read so is left to `hoist`, as before.
+  - **Its root is then its body's, not its walker's**: the hips of one who steps over a wall of 60 cm hardly rise. Nothing may ask the ground under it meanwhile (`Medium::Crossing`).
+  - **Its feet** are put by the drawing (`Over`, `FootPlace::at`), from what the walker tells (`Cross`) and how far it has come, with no clip made for it: the foot behind goes first, onto it or past it; the other stands before it, then
+    follows. A foot put down stays there; what its leg cannot reach lifts its heel. Its knee bends forward whatever its clip does.
+  - Each machine puts the feet of every character itself: `Cross` is told with its states while it lasts (protocol 5, some 25 bytes). The foot put on it or past it is at the same place for all; the one that stands
+    before it, where each saw it as it began, up to 10 cm apart.
+  - From 1 m before a step or a wall of 40 to 60 cm to 1 m after, it keeps 0.78 to 0.90 of its pace at a walk and 0.77 to 0.87 at a run; with `hoist` alone, 0.7 and 0.4 (`crates/tp-sdk/tests/stride.rs`).
+
 Not done: it goes round no overhang as it climbs. It costs nothing that shows: 0.06 ms a step of the world, on foot, on a wall or in the sea. The
 scene to try it: `test-shore` (`crates/tp-sdk/tests/moves.rs`, `crates/tp-net/tests/moves.rs`).
 
-**The obstacle course** (`test-obstacles`, 55 obstacles in rows: steps, thick and thin walls, posts, two blocks, ledges, pickets, slopes, rock, gaps, low ceilings, ditches). To walk it, each
+**The obstacle course** (`test-obstacles`, 63 obstacles in rows: steps, thick, thin and low walls, posts, two blocks, ledges, pickets, slopes, rock, gaps, low ceilings, ditches). To walk it, each
 measure told over its obstacle and the limits changed as one goes (top right):
 `cargo run --release -p exploration-demo -- --scene=test-obstacles`. `crates/tp-sdk/tests/obstacles.rs` walks it by itself, each obstacle from both sides and at three places, on its feet alone,
 hauling itself up, and jumping besides: what it expects comes from the measure in the obstacle's id (`wall-thin-220`), and from what stops it the character walks back. An obstacle more: its objects in the scene, the

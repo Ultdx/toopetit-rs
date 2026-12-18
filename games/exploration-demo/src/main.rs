@@ -24,7 +24,7 @@ use tp_scene::FsAssetSource;
 use tp_scene::weather::{WeatherEvent, WeatherFields, WeatherFront, WeatherLightning, rain_rate, snow_rate};
 use tp_sdk::game::aim::{aim, eyes_of};
 use tp_sdk::game::camera::{CameraRig, ViewMode};
-use tp_sdk::game::character::{CharacterController, ClimbLimits, character_state};
+use tp_sdk::game::character::{CharacterController, ClimbLimits, character_state, low_obstacles};
 use tp_sdk::game::characters::{character_model, remove_character, set_limp, spawn_character};
 use tp_sdk::game::construction::Construction;
 use tp_sdk::game::events::GameEvent;
@@ -55,6 +55,7 @@ struct Course {
     hoist: f64,
     climbs: bool,
     climb: f64,
+    strides: bool,
 }
 
 impl Course {
@@ -69,12 +70,13 @@ impl Course {
             // (before the eyes of one who stands there, however high it is)
             Some((o.name.clone()?, DVec3::new(at.x, (at.y + size.y + 0.25).clamp(0.5, 2.0), at.z)))
         });
-        Self { names: names.collect(), hauls: true, hoist: 2.2, climbs: false, climb: 3.0 }
+        Self { names: names.collect(), hauls: true, hoist: 2.2, climbs: false, climb: 3.0, strides: true }
     }
 
     fn limit(&self, c: &mut CharacterController) {
         c.hoist = self.hauls.then_some(self.hoist);
         c.climb = self.climbs.then_some(ClimbLimits { pace: 0.9, most: Some(self.climb) });
+        c.traverse = if self.strides { low_obstacles() } else { Vec::new() };
     }
 
     /// The obstacles' names over them, and the character's limits.
@@ -91,6 +93,7 @@ impl Course {
         egui::Area::new(egui::Id::new("demo-limits")).anchor(egui::Align2::RIGHT_TOP, [-12.0, 12.0]).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.label(egui::RichText::new("What the character may do (Esc: cursor)").strong());
+                ui.checkbox(&mut self.strides, "Goes over 35 to 60 cm in its stride");
                 ui.checkbox(&mut self.hauls, "Hauls itself up, to at most");
                 ui.add_enabled(self.hauls, egui::Slider::new(&mut self.hoist, 0.4..=4.0).step_by(0.1).suffix(" m"));
                 ui.checkbox(&mut self.climbs, "Climbs what is higher, to at most");
