@@ -309,6 +309,9 @@ pub struct RenderOptions {
     /// view distance, from the far map's range to 6 km (`test-landscape`, the oracle's only scene that sets one: 6 km for 10). Its far
     /// hills and canopy shadowed past 600 m. `tp-app`: on; the benches and goldens keep the scene's.
     pub default_sun_world: bool,
+    /// The most the terrain's atlas may grow to: layers of 2048 bricks (32 to 192, 5.5 MB of textures each) and MB of their cells. `None`: 192, and
+    /// all a buffer may be (2 GB on a card of 8 GB: with its textures, 3 GB). Past it the tree is drawn coarser.
+    pub atlas_most: Option<[u32; 2]>,
 }
 
 impl Default for RenderOptions {
@@ -380,6 +383,7 @@ impl Default for RenderOptions {
             outdoor_view_m: None,
             outdoor_fog_start_frac: None,
             default_sun_world: false,
+            atlas_most: None,
         }
     }
 }
@@ -1802,6 +1806,9 @@ impl VoxelRenderer {
             .as_mut()
             .map_or(0, |w| (w.snow_depth(time_s as f64) + 0.5).floor() as i32);
         self.tree_lod.set_snow(snow_cm, Some(camera.eye));
+        // (the atlas within what the game lets it grow to)
+        let most = self.options.atlas_most;
+        self.atlas.limit(most.map(|m| m[0]), most.map(|m| m[1]), device);
         self.tree_lod.press(self.atlas.free_room_share());
         self.tree_lod.rows_room = self.atlas.rows_room();
         let generated_nodes = self.tree_lod.step_terrain(

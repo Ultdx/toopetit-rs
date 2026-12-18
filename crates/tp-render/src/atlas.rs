@@ -538,6 +538,15 @@ impl BrickAtlas {
     /// Fraction (`0.0..=1.0`) of remaining atlas headroom across both brick rows (`131,072` soft
     /// ceiling, matching oracle `ATLAS_MOST`) and compressed storage buffer bytes (`<= 512 MB`).
     /// Drives `RenderTreeLod::press` hysteresis tightening before the atlas can ever saturate.
+    /// At most `layers` of 2048 bricks and `data_mb` MB of their cells (`RenderOptions::atlas_most`; `None`: `MAX_ATLAS_LAYERS` and all the
+    /// device lets a buffer be). Never under what it holds already. Its textures follow its layers: 5.5 MB a layer, 1 GB at 192.
+    pub fn limit(&mut self, layers: Option<u32>, data_mb: Option<u32>, device: &wgpu::Device) {
+        let device_most = device.limits().max_storage_buffer_binding_size.min(device.limits().max_buffer_size);
+        self.most_layers = layers.map_or(MAX_ATLAS_LAYERS, |l| l.clamp(INITIAL_ATLAS_LAYERS, MAX_ATLAS_LAYERS)).max(self.layers);
+        let held = (self.units.capacity() * UNIT_BYTES) as u64;
+        self.max_data_bytes = data_mb.map_or(device_most, |mb| (u64::from(mb) << 20).min(device_most)).max(held);
+    }
+
     /// The rows free and those the atlas can still grow.
     pub fn rows_room(&self) -> usize {
         ((ATLAS_HEIGHT * self.most_layers) as usize).saturating_sub(self.used_rows())

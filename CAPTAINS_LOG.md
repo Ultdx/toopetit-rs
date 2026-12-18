@@ -6301,3 +6301,9 @@ its heap and the card's blocks together: Windows counts video memory against the
 card's allocator holding 1.26 GB in 2.05 GB of blocks, the process 4.7 to 5.0 GB reserved for 2.9 in use. Largest on the card: the atlas 256 MB, the
 plants' paged models 243, the light bake 128, the tree's normals 128, its surface 64. Most asked of the heap while it loads: the grids of 2 cm of big
 plants (650 MB, two at once now), reading back the card's nodes (240 MB in 40 blocks), the near models sent to the card (164 MB), the models read (112).
+
+**The terrain's bricks on the card may be bounded** (`VideoSettings::terrain_memory`, `RenderOptions::atlas_most`: layers of 2048 bricks, MB of
+cells). The atlas grew to all a buffer may be, 2 GB on a card of 8 GB, its normals, surface, occlusion and light bake following its layers to 1 GB
+more: in a game's forest, 60 s in, the atlas 1 024 MB and the four 968, the card's blocks 4.3 GB. Bounded, the tree is pressed coarser as it
+already was at the ceiling. A game's summit, 40 s in, no bound against 48 layers and 192 MB: the card holding 1 252 and 1 083 MB, 6.93 and 5.52
+ms a frame, the picture alike to the eye. Not chosen yet: what a quality of a game should bound it to.

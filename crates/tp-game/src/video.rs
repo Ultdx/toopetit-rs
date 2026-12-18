@@ -54,6 +54,9 @@ pub struct VideoSettings {
     pub sync: FrameSync,
     /// The most frames a second (`None`: as many as there are). The card is then aimed at no more than that, whatever `aimed_fps` and `least_fps` say.
     pub most_fps: Option<f32>,
+    /// The most the terrain's bricks may hold on the card: layers of 2048 bricks (32 to 192, 5.5 MB of textures each) and MB of their cells
+    /// (`RenderOptions::atlas_most`; `None`: 192 and all a buffer may be, 3 GB on a card of 8 GB). Past it, the land is drawn coarser.
+    pub terrain_memory: Option<[u32; 2]>,
 }
 
 impl Default for VideoSettings {
@@ -83,6 +86,7 @@ impl Default for VideoSettings {
             clouds: o.clouds,
             sync: FrameSync::Fastest,
             most_fps: None,
+            terrain_memory: None,
         }
     }
 }
@@ -117,6 +121,7 @@ impl VideoSettings {
         o.volumetric = self.light_shafts;
         o.post.bloom = self.bloom;
         o.clouds = self.clouds;
+        o.atlas_most = self.terrain_memory;
     }
 }
 
