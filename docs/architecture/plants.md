@@ -140,3 +140,21 @@ tells the renderer its bodies: `VoxelRenderer::set_partings`, with `RenderOption
 - Grass drawn as blades and the fronds of generated trees are not pushed. Leaves that move are a little blurred by the image's smoothing over time.
 - Costs, 1280 by 720, RTX 2070: 1 ms with a body 2.8 m away in a scrub that fills the image, the worst found; nothing without it. In the rays' own program it cost 1.9, most of it for code that
   was not even run: it has a program of its own, over the tiles the bodies reach.
+
+## Placement and distant stands
+
+A region reuses the expected count and seed prefix of each density rule across its 256 columns.
+It omits a rule only if the range of zone weights rules it out everywhere. Mixed regions still
+use the original per-sample tests. Explicit points and plants relative to a parent keep their
+own placement paths. No change to instance identifiers, the stamping distance or the cache budget.
+
+Above the stamping levels, the canopy shader represents a stand rather than individual trunks.
+Its occupied cells reach down to the first free relief cell. The upper extent and coverage
+threshold still use the crown. This is a distant visual approximation only.
+
+On native builds, set `TP_CANOPY_REPORT=1` to print a summary and one line per eligible
+canopy rule to standard error when the renderer receives the canopy. `rule` is the original
+scatter index and `rank` is its position in descending coverage order, both from zero.
+`kept=0` denotes overflow. A zone or exclusion of -1 means none. `entry` is the crown
+entry, `palette` its ground colour. Width, bottom, top and maximum dimension are in voxels.
+No report is constructed when disabled.

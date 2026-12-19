@@ -86,6 +86,15 @@ fn lod_least(key: i32) -> i32 {
     key & 0xffff
 }
 
+/// A density draw shared by the 256 columns of a region. The original rule
+/// index is part of every seed, including after spatial culling.
+#[derive(Clone, Copy)]
+struct PlantDraw {
+    rule: usize,
+    prefix: u32,
+    expected: f64,
+}
+
 /// What one design of a rule of trees shows ([`TerrainChunkJob::tree_traits`]).
 #[derive(Clone, Debug)]
 pub struct TreeTraits {
@@ -1965,7 +1974,7 @@ impl TerrainChunkJob {
             parents.clear();
         }
         let mut out = Vec::new();
-        self.place_column(cx, cz, only, &mut parents, &mut out);
+        self.place_column(cx, cz, only, self.draws(only), &mut parents, &mut out);
         self.parents = parents;
         out
     }
@@ -3783,6 +3792,52 @@ impl TerrainChunkJob {
         }
     }
 
+    fn draws<'a>(&'a self, only: Option<&'a [bool]>) -> impl Iterator<Item = PlantDraw> + 'a {
+        let scale = self.spec.scatter_scale.unwrap_or(1.0);
+        let rules = self.spec.scatter.as_deref().unwrap_or_default();
+        rules.iter().enumerate().filter_map(move |(r, rule)| {
+            if only.is_some_and(|mask| !mask.get(r).copied().unwrap_or(false)) {
+                return None;
+            }
+            let expected = rule.density * scale * CHUNK_METRES * CHUNK_METRES;
+            if expected <= 0.0 && rule.around.is_none() {
+                return None;
+            }
+            Some(PlantDraw { rule: r, prefix: scatter_mix(&[self.seed, r as i32 + 1]), expected })
+        })
+    }
+
+    /// Reject a draw only if every possible sample in the region would
+    /// fail the same zone test. A partial weight still uses the original
+    /// random draws. Point placements bypass these tests in place_column.
+    fn region_draws(&self, rx: i32, rz: i32, only: Option<&[bool]>) -> Vec<PlantDraw> {
+        let draws = self.draws(only);
+        let Some(probe) = self.probe.as_ref() else { return draws.collect() };
+        let zones = probe.zones();
+        let rules = self.spec.scatter.as_deref().unwrap_or_default();
+        if zones.ids.is_empty() || rules.len() < 8 {
+            return draws.collect();
+        }
+        let edge = f64::from(16 * CHUNK_SIZE);
+        let [x, z] = [rx, rz].map(|r| f64::from(r) * edge);
+        let mut spans = vec![None; zones.ids.len()];
+        let mut span = |name: &str| {
+            let Some(k) = zones.index_of(name) else { return [0, 0] };
+            // Include the adjacent column to cover rounding of world coordinates.
+            *spans[k].get_or_insert_with(|| crate::zones::zone_span(zones, k, x - 1.0, x + edge, z - 1.0, z + edge))
+        };
+        draws.filter(|d| {
+            let r = &rules[d.rule];
+            if r.around.is_some() {
+                return true;
+            }
+            if r.zone.as_deref().is_some_and(|z| span(z)[1] == 0) || r.outside.as_deref().is_some_and(|z| span(z)[0] == 255) {
+                return false;
+            }
+            r.density_zone.as_ref().is_none_or(|d| span(&d.zone).into_iter().any(|w| density_share(d.share, w as u8) > 0.0))
+        }).collect()
+    }
+
     /// The plants of column `(cx, cz)`, in the order of the rules, then those whose places are written. (Once everything it reads is made:
     /// `ready_to_place`.)
     fn place_column(
@@ -3790,21 +3845,20 @@ impl TerrainChunkJob {
         cx: i32,
         cz: i32,
         only: Option<&[bool]>,
+        draws: impl Iterator<Item = PlantDraw>,
         parents: &mut FxHashMap<(usize, i32, i32), Vec<ScatterInstance>>,
         out: &mut Vec<ScatterInstance>,
     ) {
         let Some(rules) = self.spec.scatter.as_deref() else { return };
         let wanted = |r: usize| only.is_none_or(|mask| mask.get(r).copied().unwrap_or(false));
-        let scale = self.spec.scatter_scale.unwrap_or(1.0);
-        for (r, rule) in rules.iter().enumerate().filter(|&(r, _)| wanted(r)) {
+        for PlantDraw { rule: r, prefix, expected } in draws {
+            let rule = &rules[r];
             if rule.around.is_some() {
                 self.around_rule(rules, r, cx, cz, parents, out);
                 continue;
             }
-            let expected = rule.density * scale * CHUNK_METRES * CHUNK_METRES;
-            let h = mix_step(mix_step(scatter_mix(&[self.seed, r as i32 + 1]), cx), cz);
-            let whole = expected.floor() as i32;
-            if whole == 0 && !(first_random(h as i32) < expected - whole as f64) {
+            let h = mix_step(mix_step(prefix, cx), cz);
+            if expected < 1.0 && first_random(h as i32) >= expected {
                 continue;
             }
             self.scatter_rule(rule, r, cx, cz, h, expected, out);
@@ -3820,6 +3874,7 @@ impl TerrainChunkJob {
         if self.spec.scatter.as_deref().is_none_or(|s| s.is_empty()) {
             return Vec::new();
         }
+        let draws = self.region_draws(rx, rz, only);
         let mut parents = FxHashMap::default();
         let (mut list, mut column) = (Vec::new(), Vec::new());
         for cz in (rz * 16)..(rz * 16 + 16) {
@@ -3828,7 +3883,7 @@ impl TerrainChunkJob {
                     continue;
                 }
                 column.clear();
-                self.place_column(cx, cz, only, &mut parents, &mut column);
+                self.place_column(cx, cz, only, draws.iter().copied(), &mut parents, &mut column);
                 list.extend(column.iter().map(|s| Plant::of(s, (cx, cz))));
             }
         }

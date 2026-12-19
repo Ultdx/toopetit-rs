@@ -245,6 +245,50 @@ fn regions_and_columns_place_the_same_plants() {
     assert!(!there(&mut far) && far.unstamped.remove(&i.id) && there(&mut far));
 }
 
+/// The same candidates in the same order, including a fixed point outside
+/// its zone, where the region can reject every density draw for that rule.
+#[test]
+fn regions_keep_column_draws_across_zone_boundaries() {
+    let scene = plants_with(|rules| {
+        rules.clear();
+        for i in 0..64 {
+            let options = match i {
+                0 => json!({"zone":"wood", "points":[[-128.0, -128.0, 0.0]]}),
+                1 => json!({"outside":"wood"}),
+                2 => json!({"densityZone":{"zone":"wood","share":[1, 0]}}),
+                3 => json!({"densityZone":{"zone":"path"}}),
+                _ => json!({"zone":"wood", "outside":"path"}),
+            };
+            let mut item = rule("mastic", options);
+            item["id"] = json!(format!("tree-{i}"));
+            item["density"] = json!(0.02);
+            rules.push(item);
+        }
+    }).unwrap();
+    let mut job = job_of(&scene);
+    let some: Vec<bool> = (0..64).map(|i| i % 2 == 0).collect();
+    for only in [None, Some(some.as_slice())] {
+        for (rx, rz) in [(3, 3), (14, 14), (19, 16), (21, 12)] {
+            let made = job.place_region(rx, rz, only);
+            let mut at = 0;
+            for z in 16 * rz..16 * rz + 16 {
+                for x in 16 * rx..16 * rx + 16 {
+                    for item in job.instances(x, z, only) {
+                        let found = &made[at];
+                        assert_eq!((found.col_x, found.col_z, found.rule_index, found.index), (x, z, item.rule_index, item.index));
+                        assert_eq!((found.seed, found.position, found.rotation, found.dims), (item.seed, item.position, item.rotation, item.dims));
+                        at += 1;
+                    }
+                }
+            }
+            assert_eq!(made.len(), at);
+            if rx == 3 {
+                assert!(made.iter().any(|i| i.rule_index == 0));
+            }
+        }
+    }
+}
+
 /// A rule grows in its zone and out of the other; a zone scales its density from one share to the other, in proportion to its weight.
 #[test]
 fn zones_hold_together_and_scale_the_density() {

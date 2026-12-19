@@ -52,6 +52,23 @@ const FAR_OFF: usize = OV_OFF + 12;
 const CANOPY_OFF: usize = FAR_OFF + 48;
 /// Its rules at most (three `vec4f` each).
 pub const CANOPY_RULES: usize = 96;
+
+#[cfg(any(test, not(target_arch = "wasm32")))]
+fn canopy_report(rules: &[&tp_scene::scatter::CanopyRule]) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    writeln!(out, "canopy total={} kept={} limit={CANOPY_RULES}", rules.len(), rules.len().min(CANOPY_RULES)).unwrap();
+    for (rank, c) in rules.iter().enumerate() {
+        writeln!(
+            out,
+            "canopy rule={} rank={rank} kept={} zone={} outside={} entry={} palette={} cover={:.5} width={:.1} bottom={:.1} top={:.1} dim={}",
+            c.rule_index, u8::from(rank < CANOPY_RULES), c.zone.map_or(-1, |k| k as i32), c.outside.map_or(-1, |k| k as i32),
+            c.entry, c.carpet, c.cover, c.width, c.crown[0], c.crown[1], c.max_dim
+        ).unwrap();
+    }
+    out
+}
+
 /// The first level whose stamping leaves the small plants out (`plants_asked`): their colour on the ground from there on.
 const CARPETS_FROM: u32 = 5;
 /// The relief's displacement (`dsp`, `dspFrame`, `dspRule`), after the far canopy.
@@ -1075,6 +1092,10 @@ impl GpuTerrainGen {
     pub fn set_canopy(&mut self, rules: &[tp_scene::scatter::CanopyRule], water: Option<u8>, from: u8) {
         let mut by_cover: Vec<&tp_scene::scatter::CanopyRule> = rules.iter().collect();
         by_cover.sort_by(|a, b| b.cover.total_cmp(&a.cover));
+        #[cfg(not(target_arch = "wasm32"))]
+        if std::env::var_os("TP_CANOPY_REPORT").is_some_and(|v| v == "1") {
+            eprint!("{}", canopy_report(&by_cover));
+        }
         by_cover.truncate(CANOPY_RULES);
         self.params[CANOPY_OFF] = by_cover.len() as u32;
         self.params[CANOPY_OFF + 1] = from as u32;
@@ -2469,6 +2490,41 @@ mod tests {
             };
             assert_eq!(left(false), Vec::<String>::new(), "{name}");
             assert!(left(true).len() > 10, "{name}: {:?}", left(true));
+        }
+    }
+
+    #[test]
+    fn canopy_report_includes_overflow_and_the_source_index() {
+        let c = tp_scene::scatter::CanopyRule {
+            rule_index: 7, cover: 0.2, base: [0., 1.], sink: 0., crown: [200., 400.], width: 250.,
+            zone: Some(3), outside: None, density: None, entry: 45, carpet: 4, on: Vec::new(), slope: [0., 90.],
+            max_dim: 400, in_water: false,
+        };
+        let report = canopy_report(&[&c; CANOPY_RULES + 1]);
+        assert_eq!(report.lines().count(), CANOPY_RULES + 2);
+        assert!(report.starts_with(&format!("canopy total={} kept={CANOPY_RULES} limit={CANOPY_RULES}", CANOPY_RULES + 1)));
+        assert!(report.contains("canopy rule=7 rank=0 kept=1 zone=3 outside=-1 entry=45 palette=4 "));
+        assert!(report.contains(&format!("canopy rule=7 rank={CANOPY_RULES} kept=0 ")));
+    }
+
+    #[test]
+    fn distant_stands_reach_the_ground_without_raising_their_tops() {
+        for shader in [include_str!("../../../shaders/terrain_gen.wgsl"), include_str!("../../../shaders/terrain_gen_inclusions.wgsl")] {
+            assert!(shader.contains("let over = canopyOverlap(hv, lo, hi, c0, s);"));
+            let body = shader.split_once("fn canopyOverlap(").unwrap().1.split_once('{').unwrap().1.split_once('}').unwrap().0;
+            let fills = |cell: i32| {
+                let code = format!(
+                    "const hv = 234f; const lo = 675f; const hi = 951f; const c0 = {cell}f; const s = 256f; {}",
+                    body.replace("return ", "const result: f32 = ")
+                );
+                let module = naga::front::wgsl::parse_str(&code).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&code)));
+                let init = module.constants.iter().find(|(_, c)| c.name.as_deref() == Some("result")).unwrap().1.init;
+                let naga::Expression::Literal(naga::Literal::F32(value)) = module.global_expressions[init] else {
+                    panic!("expected a constant scalar");
+                };
+                value > 128.0
+            };
+            assert_eq!([0, 256, 512, 768, 1024].map(fills), [false, true, true, true, false]);
         }
     }
 

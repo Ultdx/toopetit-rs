@@ -345,6 +345,11 @@ fn canopyAt(k: i32, gx: i32, gz: i32, hv: f32, top: i32, slope: f32) -> f32 {
   }
   return low;
 }
+// A distant stand has no separate trunks. Fill the space down to the
+// first free cell, keeping the old top and the coverage test on the crown.
+fn canopyOverlap(hv: f32, lo: f32, hi: f32, c0: f32, s: f32) -> f32 {
+  return min(c0 + s, hi) - max(c0, min(lo, ceil(hv / s) * s));
+}
 // (whether the canopy's column `v` (canopyAt) over relief `hv` fills cell `ay` of level k (its cells of `s` voxels): over half the crown's
 // height in it, or half the cell. Its crown's entry, 0 for none)
 fn canopyCell(v: f32, hv: f32, ay: i32, s: f32) -> u32 {
@@ -353,7 +358,7 @@ fn canopyCell(v: f32, hv: f32, ay: i32, s: f32) -> u32 {
   let a = R.canopyRule[3 * j]; let b = R.canopyRule[3 * j + 1];
   let lo = hv - a.w + b.x * sc; let hi = hv - a.w + b.y * sc;
   let c0 = f32(ay) * s;
-  let over = min(c0 + s, hi) - max(c0, lo);
+  let over = canopyOverlap(hv, lo, hi, c0, s);
   if (over <= 0.5 * min(s, hi - lo)) { return 0u; }
   return u32(b.w) & 255u;
 }
