@@ -6516,3 +6516,17 @@ remain separate. See [characters](docs/architecture/characters.md).
   For a support at 6 m/s carrying half its translation, the old first substep put a trailing
   point 75, 25 and 0 mm inside the capsule at 30, 60 and 120 frames/s. The translation-only
   model now leaves it 12.5 mm behind at all three rates. No cloth solver or GPU run here.
+
+### Session 89 — 19/12/2026 — Tinted crowns and water junctions
+
+- A wood entry no longer defeats several leaf colours that together form a strict
+  majority of occupied samples. The placement job, coverage projections and coarser
+  display grids keep a real leaf colour. The optional [plant report](docs/architecture/plants.md)
+  reads base RGB and matter from the uploaded palette layout.
+- [Standing river joints](docs/architecture/lighting.md) share their signed slope and speed.
+  At free ends the optical current and silt fade into calm water. Sheltered ripples
+  reach their open-water strength at 6 m. The public input and physical water are unchanged.
+- Release CPU checks passed for the multi-colour vote and an uploaded alias. Eight water
+  tests passed, with all five shaders validated by Naga. A 3 m/s and 0.3 m/s bend shared
+  1.65 m/s at the joint. The end weights at 0, 1 and 2 m were 0, 0.5 and 1.
+  No GPU, full workspace run or end-to-end frame timing in this check.
