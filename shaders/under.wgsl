@@ -243,7 +243,7 @@ fn flowRipple(p: vec2f, foot: f32, flow: vec2f) -> vec3f {
 }
 // The same world-space gust fronts as vegetation. The wind scale comes from the
 // weather at this time, independent of which side of a front the camera is on.
-fn rippleStrength(p: vec2f, speed: f32, marine: bool) -> f32 {
+fn rippleStrength(p: vec2f, speed: f32, exposure: f32) -> f32 {
   let front = cloudFront(p);
   let swell = clamp(mix(P.seaWind.z, P.frontExtra.y, front), 0.0, 2.5);
   let wind = mix(V.current.y, clamp(P.frontExtra.y, 0.0, 2.5), front);
@@ -257,7 +257,7 @@ fn rippleStrength(p: vec2f, speed: f32, marine: bool) -> f32 {
   let still = 0.24 * swell + 0.46 * wind;
   let run = smoothstep(0.02, 0.55, speed);
   let fresh = still + run * (0.65 + 0.48 * smoothstep(0.55, 2.5, speed));
-  return 0.0047 * min(2.5, select(fresh, open, marine) * gust);
+  return 0.0047 * min(2.5, mix(fresh, open, exposure) * gust);
 }
 // The wakes at p: their slope (xy), foam (z) and height (w). Each: a ring leaving its point at the speed of waves of 1 m, wider and
 // weaker as it ages, and foam where it was made fading over 3 s; a moving body leaves one every few steps (renderer.wakes): their
@@ -426,7 +426,7 @@ fn sunGlint(n: vec3f, view: vec3f, rough: f32) -> f32 {
   return D * G * F / (4.0 * nv);
 }
 fn waterColor(world: vec3f, surface: vec3f, pix: vec2f, crest: f32) -> WaterOut {
-  return waterShade(world, surface, pix, crest, vec2f(0.0), 0.0, 0.0, 0.0, false);
+  return waterShade(world, surface, pix, crest, vec2f(0.0), 0.0, 0.0, 0.0, false, 0.0);
 }
 // The current drawn (the port's): streaks of gradient noise along the flow (m/s), 9 a metre across, 3 + 5 × its speed times longer along it,
 // carried with it; -1 to 1 about
@@ -453,17 +453,17 @@ fn currentStreaks(p: vec2f, flow: vec2f) -> f32 {
   }
   return sum / sqrt(max(norm, 1e-4));
 }
-// The water's colour at world, its surface's normal `surface` (the sea's waves' or a column's), `crest` its height on a wave (< 0: a river's or a lake's
-// water), `flow` its run (m/s), `rough` the slope variance of the waves too fine for the pixel, `current` 1 to draw its current (the columns' and
-// the standing rivers', `V.current.x`), `surf` how much foam a rock beside it throws back (the sea's, surfAt; 0 elsewhere).
-fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f, rough: f32, current: f32, surf: f32, marine: bool) -> WaterOut {
+// The water's colour at world, its surface's normal `surface` (the sea's waves' or a column's), `crest` its height on a wave (negative for
+// river water, down to -1 at full silt), `flow` its run (m/s), `rough` the slope variance lost below a pixel, `current` 1 to draw its current,
+// `surf` foam near rocks, `marine` enables beach lapping, `exposure` blends the common ripples towards those of the open sea.
+fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f, rough: f32, current: f32, surf: f32, marine: bool, exposure: f32) -> WaterOut {
   var o: WaterOut;
   let d = distance(world, P.eye.xyz);
   let now = V.now.x / 60.0;
   let view = normalize(P.eye.xyz - world);
   let wk = wakes(world.xz);
   let rp = flowRipple(world.xz, waterFoot(d, view), flow);
-  let lively = rippleStrength(world.xz, length(flow), marine);
+  let lively = rippleStrength(world.xz, length(flow), exposure);
   let r = rp.xy * lively + wk.xy;
   // Project slopes into the view. A camera turn keeps refraction attached to
   // the same world direction above and below the waterline.
@@ -506,7 +506,7 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
   if (abs(behind.w) - d < deep * 0.5) { behind = textureLoad(sceneCopy, clamp(vec2i(pix) + vec2i(vec2f(off) * clamp((abs(behind.w) - d) / max(deep, 1e-3), 0.0, 1.0)), vec2i(0), size - 1), 0); }
   if (abs(behind.w) < d) { behind = here; }
   // (a river's water, crest < 0: turbid, greener; 40 cm of clear water over its gravel did not show)
-  let river = select(0.0, 1.0, crest < 0.0);
+  let river = clamp(-crest, 0.0, 1.0);
   // (a river far away, the port's: its bed drawn by the terrain's coarse bricks comes up through 40 cm of water, and the shore's fade took
   // its sky away: a grey line like its gravel. V.drift[5].w 1: some water over the bed whatever its bricks say, and the sky in it)
   let over = max(0.0, abs(here.w) - d) * abs(view.y);
@@ -517,7 +517,7 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
   // absorption only on the way down: a river's silt is in its path already)
   let path = max(far * 0.6 / max(view.y, 0.15), abs(behind.w) - d);
   let T = exp(-path * sigma);
-  let down = exp(-min(path * max(abs(view.y), 0.05), 30.0) * select(V.absorb.xyz, V.riverDown.xyz, river > 0.5));
+  let down = exp(-min(path * max(abs(view.y), 0.05), 30.0) * mix(V.absorb.xyz, V.riverDown.xyz, river));
   let sunNow = waterSun(world);
   let sun = sunNow.x;
   let lit = P.skyLight.xyz * 0.6 + P.sunColor.xyz * max(0.0, P.sunDir.y) * 0.4 * sun;

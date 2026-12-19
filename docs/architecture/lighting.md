@@ -162,10 +162,17 @@ per 1080 lines of image height.
   remaining 1 − f² widens the solar glint. A short optical roller appears within 6 m of shore where
   the swell approaches land. Its crest contributes to the local foam set by `water.sea.foam`.
   This roller adds no displacement to the physical wave or the mesh.
-- Lakes use smaller ripples and omit beach lapping. A slow flow blends into the still field. Standing
-  river segments turn through the bisector at each bend. Speed still follows each segment's slope.
-  The water tiles keep their simulated currents when available. Turbidity follows the scene's existing
-  water types. This does not model mixing salinity at an estuary or the merging of separate streams.
+- Lakes use smaller ripples and omit beach lapping. The sea uses this same still-water ripple field
+  at zero distance from shore and reaches full exposure at 6 m, leaving the optical roller local.
+- A standing river turns through the bisector at each bend. Both sides share the average signed
+  grade and speed at their joint. Each segment retains its own speed in the middle. At free ends,
+  current, tilt, silt, colour and downward absorption blend into still water. The transition extends
+  one width, clamped to 1–6 m and at most half a segment. A continuous river must supply consecutive
+  segments with shared endpoints and neighbour directions, as in `StandingRivers::segments`.
+  `set_rivers` keeps the same 12 floats per segment. The GPU copy adds two floats at upload.
+- The water tiles keep their simulated currents when available. There is no change to physical
+  levels, wave motion or bed visibility tests. The renderer cannot infer a confluence where two
+  independent strips cross, or bridge gaps between separately supplied surfaces.
 - With all waves below a pixel, the slope variance goes to the unresolved limit even under a front.
   The secondary noise fields can add two simplex samples per visible sea pixel and one along the shore.
   The exact cost and perceived strength should be checked on the target device.

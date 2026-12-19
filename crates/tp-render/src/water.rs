@@ -19,6 +19,29 @@ pub const WATER_FLOATS: usize = tp_physics::WATER_FLOATS;
 pub const FLOW_FLOATS: usize = tp_physics::FLOW_FLOATS;
 /// Floats per standing river segment (`tp_world::StandingRivers::segments`).
 pub const RIVER_FLOATS: usize = 12;
+const RIVER_VERTEX: usize = RIVER_FLOATS + 2;
+
+/// The public input keeps its original shape. Add neighbouring signed
+/// grades once at upload, never by looking up segments in the pixel loop.
+fn river_vertices(segments: &[[f32; RIVER_FLOATS]]) -> Vec<[f32; RIVER_VERTEX]> {
+    let grade = |s: &[f32; RIVER_FLOATS]| {
+        (s[2] - s[6]) / (s[4] - s[0]).hypot(s[5] - s[1]).max(1e-3)
+    };
+    segments.iter().enumerate().map(|(i, s)| {
+        let mut v = [0.0; RIVER_VERTEX];
+        v[..RIVER_FLOATS].copy_from_slice(s);
+        if s[7] >= 0.0 {
+            let prev = i.checked_sub(1).and_then(|j| segments.get(j))
+                .filter(|p| p[7] >= 0.0 && p[4..7] == s[0..3] && s[8..10] != [0.0; 2]);
+            let next = segments.get(i + 1)
+                .filter(|p| p[7] >= 0.0 && p[0..3] == s[4..7] && s[10..12] != [0.0; 2]);
+            v[12] = grade(prev.unwrap_or(s));
+            v[13] = grade(next.unwrap_or(s));
+        }
+        v
+    }).collect()
+}
+
 /// Floats of one tile's instances.
 pub const TILE_FLOATS: usize = 256 * WATER_FLOATS;
 /// The sea's rings of `64 × 64` quads around the eye (`renderer.ts:SEA_RINGS`): 819 m; from there to the horizon, the four sides of
@@ -274,14 +297,15 @@ impl WaterPassGpu {
                 wgpu::VertexAttribute { format: wgpu::VertexFormat::Float16x4, offset: 56, shader_location: 4 },
             ],
         }];
-        // (a standing river's segment: 12 floats)
+        // (a standing river's segment and its neighbouring gradients)
         let rivers = [wgpu::VertexBufferLayout {
-            array_stride: (RIVER_FLOATS * 4) as u64,
+            array_stride: (RIVER_VERTEX * 4) as u64,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &[
                 wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 0 },
                 wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 16, shader_location: 1 },
                 wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 32, shader_location: 2 },
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 48, shader_location: 3 },
             ],
         }];
         // (written opaque: it reads the image behind it; the image's alpha, the distance the TAA reads, kept)
@@ -594,11 +618,11 @@ impl WaterPassGpu {
         self.rivers = (!segments.is_empty()).then(|| {
             let buf = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("tp-rivers"),
-                size: (segments.len() * RIVER_FLOATS * 4) as u64,
+                size: (segments.len() * RIVER_VERTEX * 4) as u64,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            queue.write_buffer(&buf, 0, bytemuck::cast_slice(segments));
+            queue.write_buffer(&buf, 0, bytemuck::cast_slice(&river_vertices(segments)));
             (buf, segments.len() as u32)
         });
     }
@@ -986,8 +1010,12 @@ mod tests {
 
     /// Evaluate the exact shader expressions with constant input, without a GPU.
     fn scalar(name: &str, inputs: &str) -> f32 {
-        let start = SEA.find(&format!("fn {name}(")).unwrap();
-        let body = SEA[start..].split_once('{').unwrap().1.split_once('}').unwrap().0;
+        shader_scalar(SEA, name, inputs)
+    }
+
+    fn shader_scalar(shader: &str, name: &str, inputs: &str) -> f32 {
+        let start = shader.find(&format!("fn {name}(")).unwrap();
+        let body = shader[start..].split_once('{').unwrap().1.split_once('}').unwrap().0;
         let code = format!("{} {}", inputs, body.replace("let ", "const ").replace("return ", "const result: f32 = "));
         let module = naga::front::wgsl::parse_str(&code).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&code)));
         let init = module.constants.iter().find(|(_, c)| c.name.as_deref() == Some("result")).unwrap().1.init;
@@ -1094,6 +1122,31 @@ mod tests {
             }
             axis = [0.8 * axis[0] - 0.6 * axis[1], 0.6 * axis[0] + 0.8 * axis[1]];
         }
+    }
+
+    #[test]
+    fn neighbouring_reaches_share_grade_and_speed_and_fade_into_still_water() {
+        let data = [
+            [0., 0., 3., 1., 10., 0., 2., 1., 0., 0., 0., 1.],
+            [10., 0., 2., 1., 10., 8., 2., 1., 1., 0., 0., 0.],
+            [10., 8., 2., 1., 12., 8., 2., -1., 0., 0., 0., 0.],
+        ];
+        let v = river_vertices(&data);
+        assert_eq!(&v[0][12..], &[0.1, 0.0]);
+        assert_eq!(&v[1][12..], &[0.1, 0.0]);
+        assert_eq!(&v[2][12..], &[0.0, 0.0]);
+        for (row, old) in v.iter().zip(data) { assert_eq!(row[..12], old); }
+        let shader = include_str!("../../../shaders/water.wgsl");
+        let speed = |g: f32| shader_scalar(shader, "channelSpeed", &format!("const grade = {g:?}f; const manning = 0.04f;"));
+        let a = 0.5 * (speed(0.1) + speed(v[0][13]));
+        let b = 0.5 * (speed(v[1][12]) + speed(0.0));
+        assert_eq!(a, b);
+        assert!((a - 1.65).abs() < 1e-5);
+        assert_eq!(speed(-0.1), -3.0);
+        let fade = |x: f32| shader_scalar(shader, "channelBlend", &format!("const along = {x:?}f; const reach = 2f;"));
+        assert_eq!([0., 1., 2., 3.].map(fade), [0., 0.5, 1., 1.]);
+        assert!(shader.contains("let river = clamp(-crest, 0.0, 1.0);"));
+        assert!(shader.contains("mix(V.absorb.xyz, V.riverDown.xyz, river)"));
     }
 
     #[test]
