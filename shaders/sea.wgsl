@@ -204,38 +204,60 @@ fn snoise(p: vec2f) -> vec3f {
   let g = -8.0 * (h2.x * h.x * n.x * a + h2.y * h.y * n.y * b + h2.z * h.z * n.z * c) + h4.x * ga + h4.y * gb + h4.z * gc;
   return 70.0 * vec3f(dot(n, h4), g);
 }
-// Small ripples: the slope of two layers of gradient noise, 3 octaves each, one drifting with the wind at the speed of its waves, the
-// other across it (sliding alone, a pattern is seen to move as one sheet); octaves turned from each other. Each octave fades as its cells
-// come under 2 to 4 of the pixel's footprint (foot, m; phase 30h.5: by 20 to 80 m from the eye, the sea was a mirror past them); z: the
-// slope's variance it lost so (the sun's highlight widens by it: an octave faded is a rougher surface in the pixel, not a smoother one).
+// A resolved slope shrinks by f, its variance by f squared. Keep the missing
+// variance in the solar lobe rather than dimming whole bands at their cutoff.
+fn lostPower(f: f32) -> f32 {
+  return 1.0 - f * f;
+}
+// Three pairs of simplex slopes. Each frequency has its own pixel filter.
+// The CPU integrates their drift in the same rotating frame as q.
 fn ripple(p: vec2f, foot: f32, both: bool) -> vec3f {
   let turn = mat2x2f(0.8, 0.6, -0.6, 0.8);
-  let s = 0.0047 * min(mix(P.seaWind.z, P.frontExtra.y, cloudFront(p)), 2.5);
   var g = vec2f(0.0); var lost = 0.0; var q = p; var f = 1.7; var m = mat2x2f(1.0, 0.0, 0.0, 1.0);
   for (var o = 0; o < 3; o++) {
-    let fade = 1.0 - smoothstep(0.25, 0.5, foot * f);
-    if (fade > 0.0) {
-      // (one layer alone, `both` false: √2 of it, the same slopes)
-      var dn = snoise(q * f + V.drift[o].xy).yz;
-      if (both) { dn += snoise(q * f * 1.37 + V.drift[o].zw + 17.0).yz; } else { dn *= 1.4142; }
-      g += m * dn * s * fade;
+    let a = 1.0 - smoothstep(0.19, 0.47, foot * f);
+    let b = select(a, 1.0 - smoothstep(0.19, 0.47, foot * f * 1.37), both);
+    if (a > 0.0) {
+      var dn = snoise(q * f + V.drift[o].xy).yz * a;
+      if (!both) { dn *= 1.414214; }
+      else if (b > 0.0) { dn += snoise(q * f * 1.37 + V.drift[o].zw + 17.0).yz * b; }
+      g += m * dn;
     }
-    lost += (1.0 - fade) * 8.8 * s * s;
+    lost += (lostPower(a) + lostPower(b)) * 4.4;
     q = turn * q; m = m * transpose(turn); f *= 2.3;
   }
   return vec3f(g, lost);
 }
-// Ripples carried by a flow (m/s, the port's): two copies of them dragged along it, each restarting every 1.6 s as the other is
-// seen (a pattern dragged for good would stretch), so a river's surface runs downstream. One layer an octave in each copy: the two
-// copies mixed are no lattice either, and the river's ripples cost what the sea's do (both layers in both, its pass went 0.26 to 0.45 ms).
+// The current carries two overlapping intervals. A gentle flow joins the
+// stationary field continuously. Each interval is invisible when it restarts.
 fn flowRipple(p: vec2f, foot: f32, flow: vec2f) -> vec3f {
-  if (dot(flow, flow) < 0.0025) { return ripple(p, foot, true); }
-  let t = V.now.x / 60.0 / 1.6;
-  let ph = fract(vec2f(t, t + 0.5));
-  let w = 1.0 - abs(2.0 * ph - 1.0);
-  let a = ripple(p - flow * ph.x * 1.6, foot, false); let b = ripple(p - flow * ph.y * 1.6 + vec2f(37.1, 11.3), foot, false);
-  // (two copies half each have the variance of 0.5 of one: kept at one's)
-  return vec3f((a.xy * w.x + b.xy * w.y) / sqrt(w.x * w.x + w.y * w.y), a.z);
+  let carried = smoothstep(0.02, 0.25, length(flow));
+  if (carried <= 0.0) { return ripple(p, foot, true); }
+  let ph = fract(V.now.x / 96.0 + vec2f(0.0, 0.5));
+  let w = smoothstep(vec2f(0.0), vec2f(1.0), 1.0 - abs(2.0 * ph - 1.0));
+  let a = ripple(p - flow * ph.x * 1.6, foot, false);
+  let b = ripple(p - flow * ph.y * 1.6 + vec2f(37.1, 11.3), foot, false);
+  let run = vec3f((a.xy * w.x + b.xy * w.y) / sqrt(dot(w, w)), a.z);
+  if (carried >= 1.0) { return run; }
+  return mix(ripple(p, foot, true), run, carried);
+}
+// The same world-space gust fronts as vegetation. The wind scale comes from the
+// weather at this time, independent of which side of a front the camera is on.
+fn rippleStrength(p: vec2f, speed: f32, marine: bool) -> f32 {
+  let front = cloudFront(p);
+  let swell = clamp(mix(P.seaWind.z, P.frontExtra.y, front), 0.0, 2.5);
+  let wind = mix(V.current.y, clamp(P.frontExtra.y, 0.0, 2.5), front);
+  var gust = 1.0;
+  if (V.current.z > 0.0) {
+    let a = dot(p, vec2f(-0.0487174, -0.0232669)) + P.windPhase.x;
+    let b = dot(p, vec2f(-0.0335107, -0.0077273)) + P.windPhase.y;
+    gust += 0.26 * V.current.z * (sin(a) + sin(b));
+  }
+  let open = 0.75 * swell + 0.45 * wind;
+  let still = 0.24 * swell + 0.46 * wind;
+  let run = smoothstep(0.02, 0.55, speed);
+  let fresh = still + run * (0.65 + 0.48 * smoothstep(0.55, 2.5, speed));
+  return 0.0047 * min(2.5, select(fresh, open, marine) * gust);
 }
 // The wakes at p: their slope (xy), foam (z) and height (w). Each: a ring leaving its point at the speed of waves of 1 m, wider and
 // weaker as it ages, and foam where it was made fading over 3 s; a moving body leaves one every few steps (renderer.wakes): their
@@ -404,7 +426,7 @@ fn sunGlint(n: vec3f, view: vec3f, rough: f32) -> f32 {
   return D * G * F / (4.0 * nv);
 }
 fn waterColor(world: vec3f, surface: vec3f, pix: vec2f, crest: f32) -> WaterOut {
-  return waterShade(world, surface, pix, crest, vec2f(0.0), 0.0, 0.0, 0.0);
+  return waterShade(world, surface, pix, crest, vec2f(0.0), 0.0, 0.0, 0.0, false);
 }
 // The current drawn (the port's): streaks of gradient noise along the flow (m/s), 9 a metre across, 3 + 5 × its speed times longer along it,
 // carried with it; -1 to 1 about
@@ -425,7 +447,7 @@ fn currentStreaks(p: vec2f, flow: vec2f) -> f32 {
     for (var k = 0; k < 2; k++) {
       let q = p - centre - flow * t[k] * 1.6;
       let l = vec2f(dot(q, side) * 9.0, dot(q, dir) * 9.0 / long);
-      sum += w * wt[k] * snoise(l + seed + f32(k) * vec2f(41.3, 17.9)).x;
+      sum += w * wt[k] * snoise(l + seed + 0.17 * V.drift[0].xy + f32(k) * vec2f(41.3, 17.9)).x;
       norm += w * w * wt[k] * wt[k];
     }
   }
@@ -434,16 +456,19 @@ fn currentStreaks(p: vec2f, flow: vec2f) -> f32 {
 // The water's colour at world, its surface's normal `surface` (the sea's waves' or a column's), `crest` its height on a wave (< 0: a river's or a lake's
 // water), `flow` its run (m/s), `rough` the slope variance of the waves too fine for the pixel, `current` 1 to draw its current (the columns' and
 // the standing rivers', `V.current.x`), `surf` how much foam a rock beside it throws back (the sea's, surfAt; 0 elsewhere).
-fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f, rough: f32, current: f32, surf: f32) -> WaterOut {
+fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f, rough: f32, current: f32, surf: f32, marine: bool) -> WaterOut {
   var o: WaterOut;
   let d = distance(world, P.eye.xyz);
   let now = V.now.x / 60.0;
   let view = normalize(P.eye.xyz - world);
   let wk = wakes(world.xz);
-  // (a river's water, the port's: livelier, flowing over its bed; calm and clear over gravel it looked like a grey road from close by)
   let rp = flowRipple(world.xz, waterFoot(d, view), flow);
-  let lively = 1.0 + 1.8 * V.drift[5].w * select(0.0, 1.0, crest < 0.0);
+  let lively = rippleStrength(world.xz, length(flow), marine);
   let r = rp.xy * lively + wk.xy;
+  // Project slopes into the view. A camera turn keeps refraction attached to
+  // the same world direction above and below the waterline.
+  let bend = vec2f(dot(r, P.right.xz), -dot(r, P.up.xz));
+  let pixelScale = clamp(P.resolution.y / 1080.0, 0.5, 2.0);
   // (the eye out of the water, a normal turned away from it (the back of a wave at a grazing angle): turned toward the eye, the
   // surface seen from above; it was drawn as seen from under the water, dark patches, phase 30h.3)
   let nv = dot(view, surface);
@@ -465,7 +490,7 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
     let t = refract(-view, -n, 1.33);
     var over = V.underOwn.xyz * (P.skyLight.xyz * 0.6 + P.sunColor.xyz * max(0.0, P.sunDir.y) * 0.4);
     if (dot(t, t) > 1e-4) {
-      let up = textureLoad(sceneCopy, clamp(vec2i(pix) + vec2i(r * 300.0), vec2i(0), size - 1), 0);
+      let up = textureLoad(sceneCopy, clamp(vec2i(pix) + vec2i(clamp(bend * 300.0, vec2f(-24.0), vec2f(24.0)) * pixelScale), vec2i(0), size - 1), 0);
       let fu = 0.02 + 0.98 * pow(1.0 - clamp(dot(n, t), 0.0, 1.0), 5.0);
       over = mix(select(here.xyz, up.xyz, abs(up.w) >= d), over, fu);
     }
@@ -473,8 +498,8 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
     o.light = vec4f(0.0);
     return o;
   }
-  // (at most 24 pixels: the wakes' steep rings moved the image under them by 160)
-  let off = vec2i(clamp(r * min(max(0.0, abs(here.w) - d), 1.0) * 400.0, vec2f(-24.0), vec2f(24.0)));
+  // (at most 24 pixels at 1080 lines: the wakes' steep rings moved the image under them by 160)
+  let off = vec2i(clamp(bend * min(max(0.0, abs(here.w) - d), 1.0) * 400.0, vec2f(-24.0), vec2f(24.0)) * pixelScale);
   var behind = textureLoad(sceneCopy, clamp(vec2i(pix) + off, vec2i(0), size - 1), 0);
   // (looked up on something just under the surface, a hull: moved less, as deep as that is; the hull was smeared over the water)
   let deep = max(0.0, abs(here.w) - d);
@@ -529,8 +554,8 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
       streak = smoothstep(0.3, 0.75, currentStreaks(world.xz, flow)) * smoothstep(0.05, 0.4, speed) * (0.25 + 0.35 * smoothstep(0.5, 2.5, speed)) * seen;
     }
   }
-  // (crest < 0: a river's water, no lapping: it covered a shallow river)
-  let laps = depth < 0.225 && here.w < 60000.0 && crest >= 0.0;
+  // Only the sea laps. A shallow lake and the still reaches of a river stay clear.
+  let laps = marine && depth < 0.225 && here.w < 60000.0 && P.seaWind.z > 0.0;
   foam = streak;
   if (d < 160.0 && (laps || (crest > 0.85 && d < 60.0) || wk.z > 0.0 || fast > 0.0 || surf > 0.0)) {
     let foamN = foamNoise(world.xz);
@@ -573,6 +598,43 @@ fn swellFields(p: vec2f) -> vec3f {
     sin(-0.0062 * p.x + 0.0137 * p.y + 4.1 + 0.8 * sin(0.0089 * p.x + 0.0043 * p.y + 2.2)),
     sin(0.0097 * p.x - 0.0083 * p.y + 2.7 + 0.7 * sin(0.0031 * p.x + 0.0067 * p.y + 5.1)));
 }
+// A real crest has a finite length. Integrating along it filters a wave
+// even when its direction is exactly perpendicular to the line of sight.
+// For the surface grid b2 is zero, keeping all vertex heights unchanged.
+fn crestFoot(a2: f32, b2: f32, c: f32) -> f32 {
+  return sqrt(a2 + b2 * (0.0625 + 0.9375 * c * c));
+}
+// Keep the large waves' height and direction. Replace part of the coherent
+// optical slope with irregular facets carried by the wind. Two simplex bands
+// share the twelve waves' reference slope variance (0.016251).
+fn seaFacets(p: vec2f, foot: vec2f, k: f32, w: vec4f) -> vec3f {
+  let span = sqrt(0.9 * foot.x * foot.x + 0.1 * foot.y * foot.y);
+  let ordered = 0.78 - 0.34 * smoothstep(0.12, 1.15, span);
+  let scattered = lostPower(ordered);
+  let a = 1.0 - smoothstep(0.19, 0.47, span * 0.127);
+  let b = 1.0 - smoothstep(0.19, 0.47, span * 0.443);
+  var slope = vec2f(0.0);
+  if (a > 0.0) { slope = a * snoise(p * 0.127 + 0.17 * V.drift[0].xy).yz; }
+  if (b > 0.0) {
+    let turn = mat2x2f(0.8, 0.6, -0.6, 0.8);
+    slope += b * (transpose(turn) * snoise(turn * p * 0.443 + 0.26 * V.drift[1].xy + 29.0).yz);
+  }
+  let lost = 0.5 * (lostPower(a) + lostPower(b)) * 0.016251 * k * k;
+  return vec3f(ordered * w.yz + sqrt(scattered) * 0.043 * k * slope, mix(lost, w.w, ordered * ordered));
+}
+// A short incoming roller. Its optical slope and foam share the same broken
+// crest. There is no displacement of the surface used by the depth pass.
+fn shoreRoll(p: vec2f, shore: vec3f, foot: f32, wind: f32) -> vec3f {
+  let reach = smoothstep(0.12, 0.85, shore.x) * (1.0 - smoothstep(2.5, 6.0, shore.x));
+  let amount = reach * (1.0 - smoothstep(0.18, 0.7, foot)) * min(1.0, wind * 1.8);
+  if (amount <= 0.0) { return vec3f(0.0); }
+  let breakup = snoise(p * 0.29 + V.drift[4].zw).x;
+  let phase = 1.68 * shore.x + V.waves[1].x + 1.2 * breakup;
+  let wave = 0.5 + 0.5 * sin(phase);
+  let strength = amount * smoothstep(-0.45, 0.33, breakup + 0.18);
+  let normal = shore.yz / max(1.0, length(shore.yz));
+  return vec3f(0.16 * strength * wave * wave * cos(phase) * normal, strength * smoothstep(0.72, 0.99, wave));
+}
 // The sea's waves at p0: height, slope (x, z) and the slope's variance of the waves too fine for the pixel (w). foot: the pixel's footprint
 // across the view and along it (m) and the view's direction on the water (z, w); each wave faded by the footprint along its own direction
 // (the port's: by one footprint, the root of the two, a wave running toward the eye was seen through a pixel shorter than it is and came out as
@@ -605,9 +667,9 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   var lost = 0.0;
   {
     let c = 0.939641 * fr.x + 0.342162 * fr.y;
-    let f = 1.0 - smoothstep(2.3333, 3.5000, sqrt(a2 + b2 * c * c));
+    let f = 1.0 - smoothstep(2.3333, 3.5000, crestFoot(a2, b2, c));
     let g = 1.0 + 0.45 * gl.x;
-    lost += (1.0 - f) * g * g * 8.343e-4;
+    lost += lostPower(f) * g * g * 8.343e-4;
     if (f > 0.0) {
       let ph = 0.421710 * p.x + 0.153562 * p.y - V.waves[0][0] + 1.276995 + 1.6 * gl.y + 1.3 * dot(gm, vec3f(0.8798, 0.0000, 0.4754));
       let e = exp(sin(ph) - 1.0) * 0.196170;
@@ -622,9 +684,9 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   }
   {
     let c = 0.817380 * fr.x + 0.576099 * fr.y;
-    let f = 1.0 - smoothstep(1.7812, 2.6718, sqrt(a2 + b2 * c * c));
+    let f = 1.0 - smoothstep(1.7812, 2.6718, crestFoot(a2, b2, c));
     let g = 1.0 + 0.45 * gl.y;
-    lost += (1.0 - f) * g * g * 9.047e-4;
+    lost += lostPower(f) * g * g * 9.047e-4;
     if (f > 0.0) {
       let ph = 0.480560 * p.x + 0.338704 * p.y - V.waves[0][1] + 3.399549 + 1.6 * gl.z + 1.3 * dot(gm, vec3f(-0.5520, 0.5057, 0.6629));
       let e = exp(sin(ph) - 1.0) * 0.155938;
@@ -639,9 +701,9 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   }
   {
     let c = 0.951176 * fr.x + 0.308648 * fr.y;
-    let f = 1.0 - smoothstep(1.3597, 2.0395, sqrt(a2 + b2 * c * c));
+    let f = 1.0 - smoothstep(1.3597, 2.0395, crestFoot(a2, b2, c));
     let g = 1.0 + 0.45 * gl.z;
-    lost += (1.0 - f) * g * g * 9.810e-4;
+    lost += lostPower(f) * g * g * 9.810e-4;
     if (f > 0.0) {
       let ph = 0.732581 * p.x + 0.237716 * p.y - V.waves[0][2] + 5.415655 + 1.6 * gl.x + 1.3 * dot(gm, vec3f(0.0816, -0.9295, -0.3597));
       let e = exp(sin(ph) - 1.0) * 0.123957;
@@ -656,9 +718,9 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   }
   {
     let c = 0.978009 * fr.x + 0.208563 * fr.y;
-    let f = 1.0 - smoothstep(1.0379, 1.5569, sqrt(a2 + b2 * c * c));
+    let f = 1.0 - smoothstep(1.0379, 1.5569, crestFoot(a2, b2, c));
     let g = 1.0 + 0.45 * gl.x;
-    lost += (1.0 - f) * g * g * 1.064e-3;
+    lost += lostPower(f) * g * g * 1.064e-3;
     if (f > 0.0) {
       let ph = 0.986753 * p.x + 0.210428 * p.y - V.waves[0][3] + 0.460402 + 1.6 * gl.y + 1.3 * dot(gm, vec3f(0.4405, 0.5745, -0.6898));
       let e = exp(sin(ph) - 1.0) * 0.098535;
@@ -673,9 +735,9 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   }
   {
     let c = 0.938575 * fr.x + 0.345075 * fr.y;
-    let f = 1.0 - smoothstep(0.7923, 1.1885, sqrt(a2 + b2 * c * c));
+    let f = 1.0 - smoothstep(0.7923, 1.1885, crestFoot(a2, b2, c));
     let g = 1.0 + 0.45 * gs.y;
-    lost += (1.0 - f) * g * g * 1.154e-3;
+    lost += lostPower(f) * g * g * 1.154e-3;
     if (f > 0.0) {
       let ph = 1.240526 * p.x + 0.456090 * p.y - V.waves[1][0] + 4.650417 + 1.6 * gs.z + 1.5 * dot(gf, vec3f(-0.9619, -0.1702, 0.2138));
       let e = exp(sin(ph) - 1.0) * 0.078327;
@@ -685,9 +747,9 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   }
   {
     let c = 0.964054 * fr.x + 0.265708 * fr.y;
-    let f = 1.0 - smoothstep(0.6048, 0.9072, sqrt(a2 + b2 * c * c));
+    let f = 1.0 - smoothstep(0.6048, 0.9072, crestFoot(a2, b2, c));
     let g = 1.0 + 0.45 * gs.z;
-    lost += (1.0 - f) * g * g * 1.251e-3;
+    lost += lostPower(f) * g * g * 1.251e-3;
     if (f > 0.0) {
       let ph = 1.669204 * p.x + 0.460058 * p.y - V.waves[1][1] + 1.359533 + 1.6 * gs.x + 1.5 * dot(gf, vec3f(0.5993, -0.3812, 0.7040));
       let e = exp(sin(ph) - 1.0) * 0.062263;
@@ -697,9 +759,9 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   }
   {
     let c = 0.855249 * fr.x + 0.518217 * fr.y;
-    let f = 1.0 - smoothstep(0.4617, 0.6925, sqrt(a2 + b2 * c * c));
+    let f = 1.0 - smoothstep(0.4617, 0.6925, crestFoot(a2, b2, c));
     let g = 1.0 + 0.45 * gs.x;
-    lost += (1.0 - f) * g * g * 1.356e-3;
+    lost += lostPower(f) * g * g * 1.356e-3;
     if (f > 0.0) {
       let ph = 1.939868 * p.x + 1.175415 * p.y - V.waves[1][2] + 3.789592 + 1.6 * gs.y + 1.5 * dot(gf, vec3f(-0.2593, 0.9647, -0.0455));
       let e = exp(sin(ph) - 1.0) * 0.049494;
@@ -709,9 +771,9 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   }
   {
     let c = 0.560259 * fr.x + 0.828317 * fr.y;
-    let f = 1.0 - smoothstep(0.3524, 0.5287, sqrt(a2 + b2 * c * c));
+    let f = 1.0 - smoothstep(0.3524, 0.5287, crestFoot(a2, b2, c));
     let g = 1.0 + 0.45 * gs.y;
-    lost += (1.0 - f) * g * g * 1.471e-3;
+    lost += lostPower(f) * g * g * 1.471e-3;
     if (f > 0.0) {
       let ph = 1.664715 * p.x + 2.461204 * p.y - V.waves[1][3] + 0.237942 + 1.6 * gs.z + 1.5 * dot(gf, vec3f(-0.3261, -0.6278, -0.7068));
       let e = exp(sin(ph) - 1.0) * 0.039343;
@@ -721,9 +783,9 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   }
   {
     let c = 0.969027 * fr.x + 0.246957 * fr.y;
-    let f = 1.0 - smoothstep(0.2690, 0.4036, sqrt(a2 + b2 * c * c));
+    let f = 1.0 - smoothstep(0.2690, 0.4036, crestFoot(a2, b2, c));
     let g = 1.0 + 0.45 * gs.z;
-    lost += (1.0 - f) * g * g * 1.595e-3;
+    lost += lostPower(f) * g * g * 1.595e-3;
     if (f > 0.0) {
       let ph = 3.771880 * p.x + 0.961265 * p.y - V.waves[2][0] + 1.190461 + 1.6 * gs.x + 1.5 * dot(gf, vec3f(0.9316, 0.3402, -0.1281));
       let e = exp(sin(ph) - 1.0) * 0.031274;
@@ -733,9 +795,9 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   }
   {
     let c = 0.999383 * fr.x + 0.035119 * fr.y;
-    let f = 1.0 - smoothstep(0.2054, 0.3081, sqrt(a2 + b2 * c * c));
+    let f = 1.0 - smoothstep(0.2054, 0.3081, crestFoot(a2, b2, c));
     let g = 1.0 + 0.45 * gs.x;
-    lost += (1.0 - f) * g * g * 1.730e-3;
+    lost += lostPower(f) * g * g * 1.730e-3;
     if (f > 0.0) {
       let ph = 5.095954 * p.x + 0.179073 * p.y - V.waves[2][1] + 4.061909 + 1.6 * gs.y + 1.5 * dot(gf, vec3f(-0.6613, 0.2730, 0.6987));
       let e = exp(sin(ph) - 1.0) * 0.024860;
@@ -745,9 +807,9 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   }
   {
     let c = 0.962801 * fr.x + -0.270212 * fr.y;
-    let f = 1.0 - smoothstep(0.1568, 0.2352, sqrt(a2 + b2 * c * c));
+    let f = 1.0 - smoothstep(0.1568, 0.2352, crestFoot(a2, b2, c));
     let g = 1.0 + 0.45 * gs.y;
-    lost += (1.0 - f) * g * g * 1.876e-3;
+    lost += lostPower(f) * g * g * 1.876e-3;
     if (f > 0.0) {
       let ph = 6.431337 * p.x + -1.804966 * p.y - V.waves[2][2] + 1.351451 + 1.6 * gs.z + 1.5 * dot(gf, vec3f(0.4060, -0.8676, 0.2872));
       let e = exp(sin(ph) - 1.0) * 0.019762;
@@ -757,9 +819,9 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   }
   {
     let c = 0.549902 * fr.x + -0.835229 * fr.y;
-    let f = 1.0 - smoothstep(0.1197, 0.1795, sqrt(a2 + b2 * c * c));
+    let f = 1.0 - smoothstep(0.1197, 0.1795, crestFoot(a2, b2, c));
     let g = 1.0 + 0.45 * gs.z;
-    lost += (1.0 - f) * g * g * 2.034e-3;
+    lost += lostPower(f) * g * g * 2.034e-3;
     if (f > 0.0) {
       let ph = 4.811956 * p.x + -7.308725 * p.y - V.waves[2][3] + 4.167082 + 1.6 * gs.x + 1.5 * dot(gf, vec3f(0.2198, 0.7008, -0.6787));
       let e = exp(sin(ph) - 1.0) * 0.015709;
@@ -882,11 +944,16 @@ fn surfAt(p: vec3f, pix: vec2f, crest: f32) -> f32 {
   let view = (P.eye.xyz - i.world) / max(d, 1e-4);
   let across = d * 2.0 * P.fov / P.resolution.y * 0.7;
   let toward = normalize(i.world.xz - P.eye.xz + vec2f(1e-4, 0.0));
-  // (a pixel wider than the longest wave across the view: none of them seen in it, seaWave's fades; all their slope in its roughness)
-  var w = vec4f(0.0, 0.0, 0.0, 0.0163 * P.seaWind.z * P.seaWind.z);
+  let foot = vec2f(across, across / max(abs(view.y), 0.025));
+  let shore = shoreAt(i.world.xz);
+  let wind = max(0.0, mix(P.seaWind.z, P.frontExtra.y, cloudFront(i.world.xz)));
+  let gain = smoothstep(0.0, 6.0, shore.x) * wind;
+  let unresolved = 0.016251 * gain * gain;
+  var w = vec4f(0.0, 0.0, 0.0, unresolved);
   var crest = i.crest;
   if (across < 3.5) {
-    w = seaWave(i.world.xz, vec4f(across, across / max(abs(view.y), 0.025), toward), shoreAt(i.world.xz));
+    w = seaWave(i.world.xz, vec4f(foot, toward), shore);
+    w.w = mix(w.w, unresolved, smoothstep(2.25, 3.5, across));
     // (the crest's height from the pixel's waves near by, the port's: the grid's were fewer than the image's, and its whitecaps came and went
     // with them. The grid's farther, as the port's was: a wave running across the view is kept far out by the pixel's narrow footprint across
     // it, and its height there only lit its crests green)
@@ -894,11 +961,13 @@ fn surfAt(p: vec3f, pix: vec2f, crest: f32) -> f32 {
   }
   // (never under 0: waterColor takes a negative crest for a river's turbid water, and every trough of the swell was drawn as one,
   // dark bands moving with the waves)
-  // (the foam of the rocks: where the sea's map has the shore near by, the scene asks for it and it would be seen)
+  let facets = seaFacets(i.world.xz, foot, gain, w);
+  let roller = shoreRoll(i.world.xz, shore, waterFoot(d, view), wind);
+  let slope = facets.xy + roller.xy;
   var surf = 0.0;
-  if (V.absorb.w > 0.0 && d < 120.0 && i.far < 0.5) {
-    let shore = shoreAt(i.world.xz).x;
-    if (shore < 8.0) { surf = surfAt(i.world, i.position.xy, crest) * V.absorb.w * (1.0 - smoothstep(60.0, 120.0, d)); }
+  if (V.absorb.w > 0.0 && d < 120.0 && i.far < 0.5 && shore.x < 8.0) {
+    let rocks = surfAt(i.world, i.position.xy, crest);
+    surf = max(rocks, 0.82 * roller.z) * V.absorb.w * (1.0 - smoothstep(60.0, 120.0, d));
   }
-  return waterShade(i.world, normalize(vec3f(-w.y, 1.0, -w.z)), i.position.xy, max(crest, 0.0), vec2f(0.0), w.w, 0.0, surf);
+  return waterShade(i.world, normalize(vec3f(-slope.x, 1.0, -slope.y)), i.position.xy, max(crest, 0.0), vec2f(0.0), facets.z, 0.0, surf, true);
 }

@@ -6448,3 +6448,21 @@ queries, persistence, network data, shader bindings or palette order. See [the p
   while terrain changes and deletion of a marked object.
 - No GPU, image, full workspace or frame timing check. Coarse terrain and separate cloth do not carry
   the marks. A changed skin requests its own asynchronous surface.
+
+### Session 84 — 19/12/2026 — Wind-driven water and filtering the sun path
+
+An end-on wave could survive far beyond its neighbours. The optical filter now accounts for the finite
+length of a crest, transfers unresolved variance to the solar lobe and mixes in two irregular scales.
+The small ripples follow the integrated global wind. Shallow coastal rollers, quiet lakes, turning river
+currents and camera-relative refraction share the existing optics. See [water motion](docs/architecture/lighting.md).
+
+- Six release CPU tests in `tp-render` (`water::tests`) passed. Naga validated the five water shaders.
+  Evaluating the WGSL directly, the effective transverse footprint at a grazing 0.4 × 16 m pixel went from
+  0.4 to 4.0187 m. The peak error in predicted slope variance through 33 fade weights fell from 25% to 0.
+  Grid spacing still produces the original wave heights. All three ripple scales turned with a 90° wind shift.
+- A sweep of 360 headings with the 12 reference wave coefficients, ignoring local amplitude modulation,
+  found a peak contribution from any one periodic wave of 12.19% / 1.17% of reference slope variance
+  at 0.12 × 4.8 m (old / new), and 8.34% / 0% at 0.4 × 16 m. These are analytical weights, not pixel values.
+- No changes to buoyancy, the water level, terrain masks, hull tests, reflection tracing or absorption.
+  No device, frame timing, full workspace or visual test. Check a low sun offshore, a shallow cove,
+  lake and river boundaries, moving hulls and the waterline in both directions on the target device.

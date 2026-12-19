@@ -128,6 +128,33 @@ same depth bounds as the first hit (`reflectionHit` in the five water shaders). 
 falls outside the current step, the ray keeps its last valid hit on the bank. Where the image offers no hit, the sky takes its place.
 The check in `glow_over_water.rs` uses a single row of foreground pixels against a bank and a column of open sky.
 
+## Water motion and scale
+
+The scene controls water through its existing `environment.weather` fields. `wind` is the speed in m/s,
+`windDir` the angle in radians from +X toward +Z, and `gust` the dimensionless modulation. The defaults
+are 0, 0.3 and 0.4. Setting `sea` fixes the swell multiplier independently of wind speed. The prevailing
+direction still turns the physical swell. Changing `windDir` can therefore change how a boat moves.
+
+The three scales of small ripples use the weather's integrated drift in world metres. Each noise domain
+and its motion rotate together. The same two gust phases used along the wind by grass vary their strength.
+The global speed relative to 8 m/s and the effective gust now occupy `View.current.yz`. The buffer size,
+bindings and scene schema are unchanged. The passes share absorption, depth checks and reflection tracing.
+Above and below the water, the refracted offset follows the camera basis and is bounded at 24 pixels
+per 1080 lines of image height.
+
+- On the sea the twelve waves still displace the same vertices. Their optical normals use a finite crest
+  length and two irregular bands. A wave seen at fraction f contributes f² of its slope variance. The
+  remaining 1 − f² widens the solar glint. A short incoming roller uses the shore distance field within
+  six metres. Its crest contributes to the local foam set by `water.sea.foam`. It changes only the
+  drawing, leaving hulls, buoyancy, water depth and the test for an immersed eye unchanged.
+- Lakes use smaller ripples and omit beach lapping. A slow flow blends into the still field. Standing
+  river segments turn through the bisector at each bend. Speed still follows each segment's slope.
+  The water tiles keep their simulated currents when available. Turbidity follows the scene's existing
+  water types. This does not model mixing salinity at an estuary or the merging of separate streams.
+- With all waves below a pixel, the slope variance goes to the unresolved limit even under a front.
+  The secondary noise fields can add two simplex samples per visible sea pixel and one along the shore.
+  The exact cost and perceived strength should be checked on the target device.
+
 ## The sea's surface
 
 - `water.sea.foam` (0, the default, to 1): **foam at the foot of the rocks that stand in the sea**, a metre or two of it, wider as a crest comes in, gone 120 m

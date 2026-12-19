@@ -204,38 +204,60 @@ fn snoise(p: vec2f) -> vec3f {
   let g = -8.0 * (h2.x * h.x * n.x * a + h2.y * h.y * n.y * b + h2.z * h.z * n.z * c) + h4.x * ga + h4.y * gb + h4.z * gc;
   return 70.0 * vec3f(dot(n, h4), g);
 }
-// Small ripples: the slope of two layers of gradient noise, 3 octaves each, one drifting with the wind at the speed of its waves, the
-// other across it (sliding alone, a pattern is seen to move as one sheet); octaves turned from each other. Each octave fades as its cells
-// come under 2 to 4 of the pixel's footprint (foot, m; phase 30h.5: by 20 to 80 m from the eye, the sea was a mirror past them); z: the
-// slope's variance it lost so (the sun's highlight widens by it: an octave faded is a rougher surface in the pixel, not a smoother one).
+// A resolved slope shrinks by f, its variance by f squared. Keep the missing
+// variance in the solar lobe rather than dimming whole bands at their cutoff.
+fn lostPower(f: f32) -> f32 {
+  return 1.0 - f * f;
+}
+// Three pairs of simplex slopes. Each frequency has its own pixel filter.
+// The CPU integrates their drift in the same rotating frame as q.
 fn ripple(p: vec2f, foot: f32, both: bool) -> vec3f {
   let turn = mat2x2f(0.8, 0.6, -0.6, 0.8);
-  let s = 0.0047 * min(mix(P.seaWind.z, P.frontExtra.y, cloudFront(p)), 2.5);
   var g = vec2f(0.0); var lost = 0.0; var q = p; var f = 1.7; var m = mat2x2f(1.0, 0.0, 0.0, 1.0);
   for (var o = 0; o < 3; o++) {
-    let fade = 1.0 - smoothstep(0.25, 0.5, foot * f);
-    if (fade > 0.0) {
-      // (one layer alone, `both` false: √2 of it, the same slopes)
-      var dn = snoise(q * f + V.drift[o].xy).yz;
-      if (both) { dn += snoise(q * f * 1.37 + V.drift[o].zw + 17.0).yz; } else { dn *= 1.4142; }
-      g += m * dn * s * fade;
+    let a = 1.0 - smoothstep(0.19, 0.47, foot * f);
+    let b = select(a, 1.0 - smoothstep(0.19, 0.47, foot * f * 1.37), both);
+    if (a > 0.0) {
+      var dn = snoise(q * f + V.drift[o].xy).yz * a;
+      if (!both) { dn *= 1.414214; }
+      else if (b > 0.0) { dn += snoise(q * f * 1.37 + V.drift[o].zw + 17.0).yz * b; }
+      g += m * dn;
     }
-    lost += (1.0 - fade) * 8.8 * s * s;
+    lost += (lostPower(a) + lostPower(b)) * 4.4;
     q = turn * q; m = m * transpose(turn); f *= 2.3;
   }
   return vec3f(g, lost);
 }
-// Ripples carried by a flow (m/s, the port's): two copies of them dragged along it, each restarting every 1.6 s as the other is
-// seen (a pattern dragged for good would stretch), so a river's surface runs downstream. One layer an octave in each copy: the two
-// copies mixed are no lattice either, and the river's ripples cost what the sea's do (both layers in both, its pass went 0.26 to 0.45 ms).
+// The current carries two overlapping intervals. A gentle flow joins the
+// stationary field continuously. Each interval is invisible when it restarts.
 fn flowRipple(p: vec2f, foot: f32, flow: vec2f) -> vec3f {
-  if (dot(flow, flow) < 0.0025) { return ripple(p, foot, true); }
-  let t = V.now.x / 60.0 / 1.6;
-  let ph = fract(vec2f(t, t + 0.5));
-  let w = 1.0 - abs(2.0 * ph - 1.0);
-  let a = ripple(p - flow * ph.x * 1.6, foot, false); let b = ripple(p - flow * ph.y * 1.6 + vec2f(37.1, 11.3), foot, false);
-  // (two copies half each have the variance of 0.5 of one: kept at one's)
-  return vec3f((a.xy * w.x + b.xy * w.y) / sqrt(w.x * w.x + w.y * w.y), a.z);
+  let carried = smoothstep(0.02, 0.25, length(flow));
+  if (carried <= 0.0) { return ripple(p, foot, true); }
+  let ph = fract(V.now.x / 96.0 + vec2f(0.0, 0.5));
+  let w = smoothstep(vec2f(0.0), vec2f(1.0), 1.0 - abs(2.0 * ph - 1.0));
+  let a = ripple(p - flow * ph.x * 1.6, foot, false);
+  let b = ripple(p - flow * ph.y * 1.6 + vec2f(37.1, 11.3), foot, false);
+  let run = vec3f((a.xy * w.x + b.xy * w.y) / sqrt(dot(w, w)), a.z);
+  if (carried >= 1.0) { return run; }
+  return mix(ripple(p, foot, true), run, carried);
+}
+// The same world-space gust fronts as vegetation. The wind scale comes from the
+// weather at this time, independent of which side of a front the camera is on.
+fn rippleStrength(p: vec2f, speed: f32, marine: bool) -> f32 {
+  let front = cloudFront(p);
+  let swell = clamp(mix(P.seaWind.z, P.frontExtra.y, front), 0.0, 2.5);
+  let wind = mix(V.current.y, clamp(P.frontExtra.y, 0.0, 2.5), front);
+  var gust = 1.0;
+  if (V.current.z > 0.0) {
+    let a = dot(p, vec2f(-0.0487174, -0.0232669)) + P.windPhase.x;
+    let b = dot(p, vec2f(-0.0335107, -0.0077273)) + P.windPhase.y;
+    gust += 0.26 * V.current.z * (sin(a) + sin(b));
+  }
+  let open = 0.75 * swell + 0.45 * wind;
+  let still = 0.24 * swell + 0.46 * wind;
+  let run = smoothstep(0.02, 0.55, speed);
+  let fresh = still + run * (0.65 + 0.48 * smoothstep(0.55, 2.5, speed));
+  return 0.0047 * min(2.5, select(fresh, open, marine) * gust);
 }
 // The wakes at p: their slope (xy), foam (z) and height (w). Each: a ring leaving its point at the speed of waves of 1 m, wider and
 // weaker as it ages, and foam where it was made fading over 3 s; a moving body leaves one every few steps (renderer.wakes): their
@@ -404,7 +426,7 @@ fn sunGlint(n: vec3f, view: vec3f, rough: f32) -> f32 {
   return D * G * F / (4.0 * nv);
 }
 fn waterColor(world: vec3f, surface: vec3f, pix: vec2f, crest: f32) -> WaterOut {
-  return waterShade(world, surface, pix, crest, vec2f(0.0), 0.0, 0.0, 0.0);
+  return waterShade(world, surface, pix, crest, vec2f(0.0), 0.0, 0.0, 0.0, false);
 }
 // The current drawn (the port's): streaks of gradient noise along the flow (m/s), 9 a metre across, 3 + 5 × its speed times longer along it,
 // carried with it; -1 to 1 about
@@ -425,7 +447,7 @@ fn currentStreaks(p: vec2f, flow: vec2f) -> f32 {
     for (var k = 0; k < 2; k++) {
       let q = p - centre - flow * t[k] * 1.6;
       let l = vec2f(dot(q, side) * 9.0, dot(q, dir) * 9.0 / long);
-      sum += w * wt[k] * snoise(l + seed + f32(k) * vec2f(41.3, 17.9)).x;
+      sum += w * wt[k] * snoise(l + seed + 0.17 * V.drift[0].xy + f32(k) * vec2f(41.3, 17.9)).x;
       norm += w * w * wt[k] * wt[k];
     }
   }
@@ -434,16 +456,19 @@ fn currentStreaks(p: vec2f, flow: vec2f) -> f32 {
 // The water's colour at world, its surface's normal `surface` (the sea's waves' or a column's), `crest` its height on a wave (< 0: a river's or a lake's
 // water), `flow` its run (m/s), `rough` the slope variance of the waves too fine for the pixel, `current` 1 to draw its current (the columns' and
 // the standing rivers', `V.current.x`), `surf` how much foam a rock beside it throws back (the sea's, surfAt; 0 elsewhere).
-fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f, rough: f32, current: f32, surf: f32) -> WaterOut {
+fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f, rough: f32, current: f32, surf: f32, marine: bool) -> WaterOut {
   var o: WaterOut;
   let d = distance(world, P.eye.xyz);
   let now = V.now.x / 60.0;
   let view = normalize(P.eye.xyz - world);
   let wk = wakes(world.xz);
-  // (a river's water, the port's: livelier, flowing over its bed; calm and clear over gravel it looked like a grey road from close by)
   let rp = flowRipple(world.xz, waterFoot(d, view), flow);
-  let lively = 1.0 + 1.8 * V.drift[5].w * select(0.0, 1.0, crest < 0.0);
+  let lively = rippleStrength(world.xz, length(flow), marine);
   let r = rp.xy * lively + wk.xy;
+  // Project slopes into the view. A camera turn keeps refraction attached to
+  // the same world direction above and below the waterline.
+  let bend = vec2f(dot(r, P.right.xz), -dot(r, P.up.xz));
+  let pixelScale = clamp(P.resolution.y / 1080.0, 0.5, 2.0);
   // (the eye out of the water, a normal turned away from it (the back of a wave at a grazing angle): turned toward the eye, the
   // surface seen from above; it was drawn as seen from under the water, dark patches, phase 30h.3)
   let nv = dot(view, surface);
@@ -465,7 +490,7 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
     let t = refract(-view, -n, 1.33);
     var over = V.underOwn.xyz * (P.skyLight.xyz * 0.6 + P.sunColor.xyz * max(0.0, P.sunDir.y) * 0.4);
     if (dot(t, t) > 1e-4) {
-      let up = textureLoad(sceneCopy, clamp(vec2i(pix) + vec2i(r * 300.0), vec2i(0), size - 1), 0);
+      let up = textureLoad(sceneCopy, clamp(vec2i(pix) + vec2i(clamp(bend * 300.0, vec2f(-24.0), vec2f(24.0)) * pixelScale), vec2i(0), size - 1), 0);
       let fu = 0.02 + 0.98 * pow(1.0 - clamp(dot(n, t), 0.0, 1.0), 5.0);
       over = mix(select(here.xyz, up.xyz, abs(up.w) >= d), over, fu);
     }
@@ -473,8 +498,8 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
     o.light = vec4f(0.0);
     return o;
   }
-  // (at most 24 pixels: the wakes' steep rings moved the image under them by 160)
-  let off = vec2i(clamp(r * min(max(0.0, abs(here.w) - d), 1.0) * 400.0, vec2f(-24.0), vec2f(24.0)));
+  // (at most 24 pixels at 1080 lines: the wakes' steep rings moved the image under them by 160)
+  let off = vec2i(clamp(bend * min(max(0.0, abs(here.w) - d), 1.0) * 400.0, vec2f(-24.0), vec2f(24.0)) * pixelScale);
   var behind = textureLoad(sceneCopy, clamp(vec2i(pix) + off, vec2i(0), size - 1), 0);
   // (looked up on something just under the surface, a hull: moved less, as deep as that is; the hull was smeared over the water)
   let deep = max(0.0, abs(here.w) - d);
@@ -529,8 +554,8 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
       streak = smoothstep(0.3, 0.75, currentStreaks(world.xz, flow)) * smoothstep(0.05, 0.4, speed) * (0.25 + 0.35 * smoothstep(0.5, 2.5, speed)) * seen;
     }
   }
-  // (crest < 0: a river's water, no lapping: it covered a shallow river)
-  let laps = depth < 0.225 && here.w < 60000.0 && crest >= 0.0;
+  // Only the sea laps. A shallow lake and the still reaches of a river stay clear.
+  let laps = marine && depth < 0.225 && here.w < 60000.0 && P.seaWind.z > 0.0;
   foam = streak;
   if (d < 160.0 && (laps || (crest > 0.85 && d < 60.0) || wk.z > 0.0 || fast > 0.0 || surf > 0.0)) {
     let foamN = foamNoise(world.xz);
@@ -655,7 +680,7 @@ fn fallStreaks(p: vec2f, y: f32, t: vec2f) -> f32 {
   let current = select(0.0, V.current.x, nn.y > 0.5);
   if (V.current.x > 0.0) { flow = i.current; }
   // (at the foot of a waterfall: foam, as on a high crest)
-  var o = waterShade(i.world, nn, i.position.xy, select(-1.0, 1.15, i.foot > 0.5), flow, 0.0, current, 0.0);
+  var o = waterShade(i.world, nn, i.position.xy, select(-1.0, 1.15, i.foot > 0.5), flow, 0.0, current, 0.0, false);
   // A waterfall (a side over 15 cm): white streaks falling over the water seen through it.
   if (i.fall > 0.15) {
     // (along its face, the port's: across the side's normal; x + z was flat on a fall facing the diagonal. Gradient noise, its streaks
@@ -707,10 +732,17 @@ struct River { @builtin(position) position: vec4f, @location(0) world: vec3f, @l
   let room = 0.0015 + smoothstep(40.0, 160.0, d) * min(0.006 / max(down, 0.05), 0.12);
   // (ground far under its level is not its bed: the surface would hang over a hollow)
   if (seen < d * (1.0 - room) || (i.b.w == 0.0 && (seen - d) * down > 2.0 + d * 0.01)) { discard; }
-  if (lake) { return waterShade(i.world, vec3f(0.0, 1.0, 0.0), i.position.xy, 0.0, vec2f(0.0), 0.0, 0.0, 0.0); }
+  if (lake) { return waterShade(i.world, vec3f(0.0, 1.0, 0.0), i.position.xy, 0.0, vec2f(0.0), 0.0, 0.0, 0.0, false); }
   let fall = (i.b.z - i.a.z) / max(dot(ab, ab), 1e-6);
   // (its run, the port's: downstream at Manning's speed for 60 cm of water, 0.3 to 3 m/s)
   let slope = abs(i.b.z - i.a.z) / max(length(ab), 1e-3);
-  let flow = ab / max(length(ab), 1e-3) * select(-1.0, 1.0, i.b.z <= i.a.z) * clamp(0.71 * sqrt(slope) / V.swell.y, 0.3, 3.0);
-  return waterShade(i.world, normalize(vec3f(-ab.x * fall, 1.0, -ab.y * fall)), i.position.xy, -1.0, flow, 0.0, V.current.x, 0.0);
+  // The two segments at a bend share their bisector. Missing neighbours
+  // are zero at a source or mouth. A hairpin may momentarily slow to rest.
+  let dir = ab / max(length(ab), 1e-3);
+  let tangentIn = dir + i.joints.xy;
+  let tangentOut = dir + i.joints.zw;
+  let axis = mix(tangentIn / max(length(tangentIn), 0.1), tangentOut / max(length(tangentOut), 0.1), smoothstep(0.0, 1.0, t));
+  let tangent = axis / max(length(axis), 0.25);
+  let flow = tangent * select(-1.0, 1.0, i.b.z <= i.a.z) * clamp(0.71 * sqrt(slope) / V.swell.y, 0.3, 3.0);
+  return waterShade(i.world, normalize(vec3f(-ab.x * fall, 1.0, -ab.y * fall)), i.position.xy, -1.0, flow, 0.0, V.current.x, 0.0, false);
 }

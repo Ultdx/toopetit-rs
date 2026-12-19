@@ -2675,6 +2675,7 @@ impl VoxelRenderer {
                 ),
             };
             self.water.under = self.water.underwater(camera.eye, top, wave);
+            self.water.follow_wind(self.weather.as_mut(), time_s as f64);
             let near = self.params.depth_near;
             let far = self.params.depth_far;
             self.water.encode(

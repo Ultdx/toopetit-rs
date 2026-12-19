@@ -182,6 +182,7 @@ pub struct WaterPassGpu {
     river_pipe: wgpu::RenderPipeline,
     rivers: Option<(wgpu::Buffer, u32)>,
     eye_fresh: Option<f64>,
+    surface_wind: Option<SurfaceWind>,
     /// The port's far water: the sea to the horizon, the rivers kept bright far away (the oracle's look without).
     pub far: bool,
     /// The swell changing slowly over the sea (the port's, `sea.wgsl:swellFields`): as the physics' waves are
@@ -197,6 +198,10 @@ pub struct WaterPassGpu {
 }
 
 impl WaterPassGpu {
+    pub(crate) fn follow_wind(&mut self, weather: Option<&mut tp_scene::weather::Weather>, t: f64) {
+        self.surface_wind = Some(SurfaceWind::at(weather, t));
+    }
+
     pub fn new(device: &wgpu::Device, shaders: &mut ShaderLibrary) -> Result<Self, RenderError> {
         let vf = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
         let uniform = |binding: u32| wgpu::BindGroupLayoutEntry {
@@ -360,6 +365,7 @@ impl WaterPassGpu {
             river_pipe,
             rivers: None,
             eye_fresh: None,
+            surface_wind: None,
             far: true,
             varied_swell: false,
             manning: 0.035,
@@ -373,7 +379,7 @@ impl WaterPassGpu {
         self.water.clear();
         self.lava.clear();
         self.basins.clear();
-        (self.rivers, self.eye_fresh) = (None, None);
+        (self.rivers, self.eye_fresh, self.surface_wind) = (None, None, None);
         self.sea = None;
         self.sea_mask = None;
         self.sea_shore = None;
@@ -699,7 +705,7 @@ impl WaterPassGpu {
             data[26] = s[3] as f32;
             data[27] = 1.0;
         }
-        water_clock(&mut data, time_s);
+        water_clock(&mut data, time_s, self.surface_wind.take().unwrap_or_else(|| SurfaceWind::at(None, time_s)));
         // (`V.drift[5].w`: the rivers kept bright far away)
         data[63] = if self.far { 1.0 } else { 0.0 };
         if let Some(([x, z, c], ..)) = self.far_cpu.as_ref().filter(|_| self.far) {
@@ -865,9 +871,36 @@ fn look_floats(l: &WaterLook) -> [f32; 36] {
     o
 }
 
-/// Each of the sea's 12 waves' `ω t` modulo 2π (`waves.ts:wavePhases`), then the drifts of the water's value noise modulo
-/// its hash's period (`renderer.ts:waterClock`), computed in double.
-fn water_clock(data: &mut [f32; VIEW_FLOATS], t: f64) {
+/// Integrated drift keeps distant points stationary under a camera move. Changing
+/// the wind changes a wave's speed without rotating a whole sheet around the origin.
+#[derive(Clone, Copy)]
+struct SurfaceWind {
+    travel: [f64; 2],
+    speed: f32,
+    gust: f32,
+}
+
+impl SurfaceWind {
+    fn at(weather: Option<&mut tp_scene::weather::Weather>, t: f64) -> Self {
+        use tp_scene::weather::{SEA_WIND, WeatherDefaults};
+        let Some(w) = weather else {
+            return Self { travel: [t * SEA_WIND.cos(), t * SEA_WIND.sin()], speed: 0.0, gust: 0.0 };
+        };
+        let wind = w.state(t);
+        let d = w.drift(t);
+        let down = [w.prevailing().cos(), w.prevailing().sin()];
+        // Gravity waves keep moving in a lull. The reference wind is the one
+        // producing unit swell. Use the same drift integral as the weather.
+        Self {
+            travel: [0, 1].map(|i| 0.62 * t * down[i] + 0.38 * d[i] / WeatherDefaults::SEA_SPEED),
+            speed: (wind.wind / WeatherDefaults::SEA_SPEED).clamp(0.0, 2.5) as f32,
+            gust: (wind.gust * (wind.wind / 3.0).clamp(0.0, 1.0)).clamp(0.0, 1.0) as f32,
+        }
+    }
+}
+
+/// The twelve gravity wave phases and the optical bands' motion in double precision.
+fn water_clock(data: &mut [f32; VIEW_FLOATS], t: f64, wind: SurfaceWind) {
     use std::f64::consts::{PI, TAU};
     for i in 0..12 {
         let l = 14.0 / 1.31f64.powi(i as i32);
@@ -878,19 +911,20 @@ fn water_clock(data: &mut [f32; VIEW_FLOATS], t: f64) {
     let at = 40;
     let wrap = |v: f64| v - 1e4 * (v / 1e4).floor();
     let turn = |v: f64| v - 2.0 * PI * (v / (2.0 * PI)).floor();
-    // (the sea's wind as `P.seaWind`'s default: cos 1, sin 0)
-    let sea_wind = 0.3f64;
-    let w = [sea_wind.cos(), sea_wind.sin()];
-    let c = [-w[1], w[0]];
+    // Each noise domain rotates by the same angle as its drift. Their velocities
+    // in world space agree even as a different octave comes into view.
+    let mut w = wind.travel;
+    data[73] = wind.speed;
+    data[74] = wind.gust;
     let mut f = 1.7f64;
-    // (the ripples' drifts wrap at 1e5, the port's: their gradient noise has no period, and at 1e4 their finest octave jumped every 45 min)
     let far_wrap = |v: f64| v - 1e5 * (v / 1e5).floor();
     for o in 0..3 {
-        let run = t * (9.81 / (2.0 * PI * f)).sqrt() * f;
-        data[at + 4 * o] = far_wrap(-w[0] * run) as f32;
-        data[at + 4 * o + 1] = far_wrap(-w[1] * run) as f32;
-        data[at + 4 * o + 2] = far_wrap(c[0] * run * 0.8) as f32;
-        data[at + 4 * o + 3] = far_wrap(c[1] * run * 0.8) as f32;
+        let run = (9.81 * f / TAU).sqrt();
+        let a = at + 4 * o;
+        let drift = [w[0], w[1], 0.52 * w[0] - 0.66 * w[1], 0.52 * w[1] + 0.66 * w[0]];
+        // Keep small negative drifts near zero to preserve fine motion in f32.
+        data[a..a + 4].copy_from_slice(&drift.map(|x| ((-x * run) % 1e5) as f32));
+        w = [0.8 * w[0] - 0.6 * w[1], 0.6 * w[0] + 0.8 * w[1]];
         f *= 2.3;
     }
     let d = [t * 0.21, t * 0.13, -t * 0.37, t * 0.29, t * 3.5, t * 6.0, t * 0.04, t * 0.025, -t * 0.07, t * 0.05];
@@ -947,6 +981,106 @@ fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SEA: &str = include_str!("../../../shaders/sea.wgsl");
+
+    /// Evaluate the exact shader expressions with constant input, without a GPU.
+    fn scalar(name: &str, inputs: &str) -> f32 {
+        let start = SEA.find(&format!("fn {name}(")).unwrap();
+        let body = SEA[start..].split_once('{').unwrap().1.split_once('}').unwrap().0;
+        let code = format!("{} {}", inputs, body.replace("return ", "const result: f32 = "));
+        let module = naga::front::wgsl::parse_str(&code).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&code)));
+        let init = module.constants.iter().find(|(_, c)| c.name.as_deref() == Some("result")).unwrap().1.init;
+        let naga::Expression::Literal(naga::Literal::F32(value)) = module.global_expressions[init] else {
+            panic!("expected a constant scalar");
+        };
+        value
+    }
+
+    #[test]
+    fn finite_crests_keep_vertex_heights_and_filter_grazing_stripes() {
+        let span = |a: f32, b: f32, c: f32| scalar("crestFoot", &format!(
+            "const a2 = {:?}; const b2 = {:?}; const c = {c:?};", a * a, b * b - a * a
+        ));
+        // The vertex path uses a square spacing. The same 12 heights reach it.
+        for spacing in [0.2, 0.6, 1.8, 3.5] {
+            for c in [0.0, 0.55, 1.0] {
+                assert!((span(spacing, spacing, c) - spacing).abs() < 1e-5);
+            }
+        }
+        // A 40 cm pixel reaching 16 m along the view used to leave a 14 m wave
+        // fully resolved at right angles, long after all the others disappeared.
+        let cross = span(0.4, 16.0, 0.0);
+        eprintln!("grazing transverse footprint before=0.4 after={cross:.4} m");
+        assert!(cross > 3.5);
+        assert!((span(0.4, 16.0, 1.0) - 16.0).abs() < 1e-5);
+        assert_eq!(SEA.matches("crestFoot(a2, b2, c)").count(), 12);
+    }
+
+    #[test]
+    fn fading_waves_preserve_the_solar_lobes_variance() {
+        let mut old_dip = 0.0f32;
+        let mut error = 0.0f32;
+        for i in 0..=32 {
+            let f = i as f32 / 32.0;
+            let lost = scalar("lostPower", &format!("const f = {f:?};"));
+            old_dip = old_dip.max(1.0 - (f * f + 1.0 - f));
+            error = error.max((1.0 - (f * f + lost)).abs());
+        }
+        eprintln!("peak variance error before={old_dip:.4} after={error:.4}");
+        assert_eq!(old_dip, 0.25);
+        assert!(error < 1e-6);
+        let bands: Vec<f32> = SEA.lines().filter_map(|line| {
+            let (_, e) = line.split_once("lostPower(f) * g * g * ")?;
+            e.trim_end_matches(';').parse().ok()
+        }).collect();
+        assert_eq!(bands.len(), 12);
+        assert!((bands.iter().sum::<f32>() - 0.016251).abs() < 1e-6);
+    }
+
+    #[test]
+    fn all_ripple_scales_follow_the_integrated_weather_in_world_space() {
+        use tp_scene::weather::Weather;
+        let t = 10.0;
+        let clock = |dir: f64, speed: f64| {
+            let doc = serde_json::json!({"sea":0.45,"wind":speed,"windDir":dir,"gust":0.3});
+            let mut weather = Weather::from_value(Some(&doc), 42);
+            let mut view = [0.0; VIEW_FLOATS];
+            water_clock(&mut view, t, SurfaceWind::at(Some(&mut weather), t));
+            view
+        };
+        let still = clock(0.0, 0.0);
+        let east = clock(0.0, 8.0);
+        let north = clock(std::f64::consts::FRAC_PI_2, 8.0);
+        assert_eq!(&east[28..40], &north[28..40]);
+        assert_eq!(&still[28..40], &north[28..40]);
+        assert_eq!((still[73], still[74], east[73]), (0.0, 0.0, 1.0));
+        assert!(east[74] > 0.0);
+        let mut axis = [1.0f32, 0.0];
+        for i in [40, 44, 48] {
+            assert!(east[i].hypot(east[i + 1]) > still[i].hypot(still[i + 1]));
+            assert!((east[i] * axis[1] - east[i + 1] * axis[0]).abs() < 1e-4);
+            assert!(east[i] * axis[0] + east[i + 1] * axis[1] < 0.0);
+            for j in [i, i + 2] {
+                assert!((east[j] - north[j + 1]).abs() < 1e-4);
+                assert!((east[j + 1] + north[j]).abs() < 1e-4);
+            }
+            axis = [0.8 * axis[0] - 0.6 * axis[1], 0.6 * axis[0] + 0.8 * axis[1]];
+        }
+    }
+
+    #[test]
+    fn surface_optics_are_shared_across_the_five_passes() {
+        fn optics(src: &str) -> &str {
+            let start = src.find("fn lostPower(").unwrap();
+            let end = src.find("  o.color = vec4f(curtained(atmosphere(mix(water, white, foam)").unwrap();
+            &src[start..end]
+        }
+        for name in ["water", "basin", "lava", "under"] {
+            let code = std::fs::read_to_string(ShaderLibrary::default_dir().join(format!("{name}.wgsl"))).unwrap();
+            assert!(optics(&code).lines().eq(optics(SEA).lines()), "optical code drift in {name}");
+        }
+    }
 
     /// The five water shaders read one buffer: a member at another place in one of them, and its lakes or its dives take the far sea's corner for
     /// their colour.
