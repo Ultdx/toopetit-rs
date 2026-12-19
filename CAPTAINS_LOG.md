@@ -6432,3 +6432,19 @@ See [lighting](docs/architecture/lighting.md). No change to shadow map generatio
   0.000001 instead of 0.8. The local value remains in shade, at night and on a face turned away.
 - Five release CPU checks passed in `tp-render` (`lighting::grid_edges`), including constant evaluation of the
   actual WGSL expressions. Naga validated all 62 shaders. No device, visual, timing or full workspace run.
+
+### Session 82 — 19/12/2026 — Temporary visual changes to solid cells
+
+The optional `Game::draw_cells` hook takes a complete snapshot after the frame update. Rigid volumes and
+skinned parts use cached visual copies, and detailed terrain uses temporary atlas data. No change to world
+queries, persistence, network data, shader bindings or palette order. See [the palette notes](docs/architecture/palette.md).
+
+- Seven CPU tests passed in release mode in `tp-render` (`terrain_edits::tests`). For 4096 cells across
+  16 bricks, the first update scheduled 16 rows, an identical list zero, removing one cell one, and clearing
+  the layer 16. The tests cover negative coordinates, packed and uniform sources, a hole, a real cut under
+  a mark and restoring a newer source. These counts measure CPU scheduling only.
+- Three release CPU tests in `tp-game` (`appearance::tests`) passed on a separate archive. They check
+  object motion without another copy, restoration after a real edit, model colours, an unchanged object
+  while terrain changes and deletion of a marked object.
+- No GPU, image, full workspace or frame timing check. Coarse terrain and separate cloth do not carry
+  the marks. A changed skin requests its own asynchronous surface.

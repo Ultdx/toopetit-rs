@@ -147,7 +147,8 @@ Cells are centimetres from the rigid volume's local corner or, with `object: Non
 Use an existing world entry for `tint`. Zero hides a cell. Empty space stays empty. This layer has no simulation,
 picking, save or replication state. A mark moves with its object. A caller that splits or replaces an object
 must reattach its marks. On painted volumes, choose a tint distinct from the original material and outside the
-model's `OwnPalette::cells` bytes. Skinned parts use the existing asynchronous mesh path. Regional objects,
+model's `OwnPalette::cells` bytes. On terrain, avoid bytes reserved by the local region's palette.
+Skinned parts use the existing asynchronous mesh path. Regional objects,
 intact stamped scenery, lattice-deformed objects and cloth drawn only by the renderer are outside this hook.
 
 An unchanged ordered list costs one comparison and a revision check per marked object. On a change, the host
