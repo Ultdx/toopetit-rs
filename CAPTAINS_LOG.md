@@ -6530,3 +6530,14 @@ remain separate. See [characters](docs/architecture/characters.md).
   tests passed, with all five shaders validated by Naga. A 3 m/s and 0.3 m/s bend shared
   1.65 m/s at the joint. The end weights at 0, 1 and 2 m were 0, 0.5 and 1.
   No GPU, full workspace run or end-to-end frame timing in this check.
+
+### Session 90 — 19/12/2026 — Inland river ends
+
+- Free ends keep their running water through the whole round cap. Only a
+  same-level sea mask or lake strip permits the fade to still water. The
+  [upload contract](docs/architecture/lighting.md) keeps the 12 input floats
+  and the same GPU stride. No changes to water levels or the flow solver.
+- Nine release CPU checks passed, including validation of all five water
+  shaders. The synthetic crossing at 30 m kept full silt over a lower lake.
+  Only the wet mouth of a reach at sea level faded. The tests cover the
+  uploaded flags and shader coefficients, without a GPU image comparison.
