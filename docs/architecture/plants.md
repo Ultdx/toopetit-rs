@@ -173,3 +173,55 @@ tie-break for multi-tint trees. If a single wood colour wins but foliage account
 more than half of all occupied samples, use the most represented leaf tint. A bare trunk,
 a tie or a different material keeps the original result. No new entry or cell is created.
 The source volumes, collision geometry and close-ups are unchanged.
+
+## Projected stands (experimental branch)
+
+A native renderer with `far_canopy` enabled can compare two modes in one binary.
+Use `TP_CANOPY_HYBRID=0` for the reference behaviour (also the default), or
+`TP_CANOPY_HYBRID=1` before loading the scene. The scene, physical plants and
+saved world are unchanged. Keep settings, hardware, route, time and warm-up
+identical. For timings, unset `TP_CANOPY_MASK`.
+
+At level 8 (2.56 m cells) and above, mode 1 places tall density profiles first.
+If the input exceeds 96 slots, crowns with the same growing conditions can share
+one projected profile. It sums their optical depths, weights the size by cover and
+keeps one representative colour. Same-colour rules share first. Above 72 profiles,
+different colours with the same growing conditions may share too. The usual
+`TP_CANOPY_REPORT=1` also emits `canopy-member` linking an original rule number to
+its representative. A retained rule is not proof of an occupied or visible pixel.
+
+The probability of covering an eligible column is `1 - exp(-cover * weight)`.
+Stratification in groups of four spreads samples across the terrain. A crown
+shorter than one cell or narrower than half a cell contributes its ground colour.
+A taller one also leaves that colour under its volume. When a pending refinement
+hides the large volume, the ground can still show the stand. Geometry of individual
+plants at levels 0 through 7 still uses the shared variant grids. The fallback is
+a population estimate, not the last image or a persistent instance. Changes in
+zone samples, quantised heights and soil can change the estimate at the next level.
+The 96-profile cap still applies. Thin zones, isolated points, plants around a
+parent or the part of a landscape outside the terrain root window have no
+guaranteed representation. Fog and terrain occlusion still apply.
+
+### Diagnostic distance bands
+
+Set `TP_CANOPY_MASK=all` or a numeric inclusion-zone index before creating the
+renderer. `off` disables the pass. It reserves two renderer alias slots before
+the normal aliases and never renumbers the world's palette. This can leave two
+fewer slots for ordinary crown flags during diagnosis. The tag is assigned only
+after grouping. The mask includes profiles at least 1.92 m tall on levels 8
+and up, both raised volumes and their surface footprints. It excludes finer
+stamped trees. A numeric zone selects its inclusion, not a density modifier.
+
+The last pass reads the first opaque voxel hit and its ray length in metres.
+The output bypasses fog, temporal reconstruction and subsequent water shading.
+Sky and non-terrain are black, other terrain is grey. Hide overlays before
+counting. At reduced resolution several output pixels may share a traced ray.
+
+| Distance (km) | 0–2 | 2–5 | 5–10 | 10–15 | 15–18 | 18–20 | 20 and up |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Colour | Blue | Cyan | Green | Yellow | Red | Magenta | White |
+
+For a headless check, run the ignored `tp-render` test
+`tree_lod::tests::canopy_distance_bands` with `TP_CANOPY_MASK=all`.
+Its camera observes a half-wooded 4,096 m square in five fixed views and
+a retreat of 221 samples. Readbacks make it a coverage test only.

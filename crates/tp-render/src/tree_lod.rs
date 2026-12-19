@@ -3616,6 +3616,123 @@ mod tests {
     use super::*;
     use crate::terrain_gen::GpuGeneratedNodes;
 
+    #[test]
+    #[ignore = "headless GPU diagnostic with TP_CANOPY_MASK=all"]
+    fn canopy_distance_bands() {
+        use serde_json::json;
+        use tp_scene::{MemoryAssetSource, load_scene};
+        assert_eq!(std::env::var("TP_CANOPY_MASK").as_deref(), Ok("all"));
+        let mut scene: serde_json::Value = serde_json::from_str(include_str!("../../../scenes/test-plants.json")).unwrap();
+        scene["models"].as_array_mut().unwrap().retain(|m| m["id"] == "young-pine");
+        scene["environment"]["viewDistance"] = json!(20000);
+        let t = &mut scene["terrain"];
+        t["origin"] = json!([-2048, 0, -2048]);
+        t["extent"] = json!({"min":[0,0],"max":[6400,6400]});
+        t["generator"]["params"] = json!({
+            "seed":9,"base":1375,"amplitude":0,"wavelength":1000,"warp":0,"roughness":3,"octaves":4,
+            "surface":"p-heath","under":"stone","surfaceDepth":10,
+            "zones":[{"id":"grove","polygon":[[0,0],[204800,0],[204800,409600],[0,409600]],"cell":1000}]
+        });
+        t["scatter"] = json!([{
+            "id":"pine","name":"Pine","material":"pine-bark","generator":{"type":"model","params":{"model":"young-pine"}},
+            "density":0.07,"placeMode":"centre","variants":1,"zone":"grove","scale":[1.5,1.5]
+        }]);
+        let mut source = MemoryAssetSource::new();
+        source.insert_text("terrace.json", scene.to_string());
+        source.insert_bytes("models/young-pine.vox.json.gz", include_bytes!("../../../scenes/models/young-pine.vox.json.gz").to_vec());
+        let mut loaded = load_scene("terrace", &source).unwrap();
+        loaded.description.objects.clear();
+        let ctx = GpuContext::new_headless().unwrap();
+        let target = crate::OffscreenTarget::new(&ctx.device, 960, 540);
+        let mut r = crate::VoxelRenderer::new(&ctx, crate::ShaderLibrary::default_dir(), target.format).unwrap();
+        r.options.far_canopy = true;
+        r.options.default_fronds = false;
+        r.options.view_distance_m = Some(20_000.);
+        r.options.post.reconstruct_scale = 1.;
+        r.options.budget.enabled = false;
+        r.options.detail_scale = 1.;
+        r.load_scene(&ctx, &loaded).unwrap();
+        let view = |distance: f64| {
+            let up = distance.min(3900.) * 0.85;
+            let eye = [0., 13.75 + up, (distance * distance - up * up).sqrt()];
+            crate::Camera::look_at(eye, [0., 13.75, 0.], 48.)
+        };
+        let mut total = [0usize; 7];
+        let mut outside_total = 0;
+        for distance in [19000., 16500., 12500., 7500., 3600.] {
+            let mut bands = [0usize; 7];
+            let camera = view(distance);
+            let mut idle = 0;
+            for step in 0..1600 {
+                let frame = r.render_frame(&ctx, &camera, &target.view, 960, 540, 0.).unwrap();
+                idle = if frame.generated_nodes == 0 { idle + 1 } else { 0 };
+                if step >= 100 && idle >= 24 && frame.tree_nodes > 8192
+                    && r.tree_lod.shown_at([0., 13., 0.]).is_some() { break; }
+            }
+            let image = target.read_rgba8(&ctx).unwrap();
+            let (mut terrain, mut forest, mut outside) = (0usize, 0usize, 0usize);
+            for (p, rgb) in image.chunks_exact(4).enumerate() {
+                if rgb[..3] == [0, 0, 0] { continue; }
+                terrain += 1;
+                if rgb[0] == rgb[1] && rgb[1] == rgb[2] && rgb[0] < 254 { continue; }
+                let bits = usize::from(rgb[0] > 250) * 4 + usize::from(rgb[1] > 250) * 2 + usize::from(rgb[2] > 250);
+                let id = [1,3,2,6,4,5,7].iter().position(|&b| b == bits).unwrap();
+                bands[id] += 1;
+                forest += 1;
+                outside += usize::from(p % 960 > 486);
+            }
+            println!("distance={distance} terrain={terrain} forest={forest} outside={outside} bands={bands:?}");
+            for i in 0..7 { total[i] += bands[i]; }
+            outside_total += outside;
+            assert!(terrain > 100, "terrain missing at {distance}");
+        }
+        // Retreat across the already loaded terrace. Count first hits inside
+        // a fixed rectangle well inside its wooded half. The ground projection
+        // is exact at 13.75 m, approximate at the coarser quantised heights.
+        let mut ratios = Vec::<f64>::new();
+        let mut min_samples = usize::MAX;
+        for i in 0..=220 {
+            let distance = 3600. + 70. * f64::from(i);
+            let camera = view(distance);
+            r.render_frame(&ctx, &camera, &target.view, 960, 540, 0.).unwrap();
+            let image = target.read_rgba8(&ctx).unwrap();
+            let f = camera.forward();
+            let up = camera.up();
+            let scale = f64::from(camera.tan_half_fov()) / 270.;
+            let mut samples = 0usize;
+            let mut hits = 0usize;
+            for y in 0..540 {
+                let v = (269.5 - y as f64) * scale;
+                let t = (13.75 - camera.eye[1]) / (f[1] + up[1] * v);
+                if t <= 0. || (camera.eye[2] + t * (f[2] + up[2] * v)).abs() > 680. { continue; }
+                for x in 0..480 {
+                    let wx = (x as f64 - 479.5) * scale * t;
+                    if !(-1650.0..=-300.0).contains(&wx) { continue; }
+                    samples += 1;
+                    let k = (y * 960 + x) * 4;
+                    hits += usize::from(image[k] != image[k+1] || image[k+1] != image[k+2]);
+                }
+            }
+            min_samples = min_samples.min(samples);
+            assert!(samples > 0);
+            let cover = hits as f64 / samples as f64;
+            let level = r.tree_lod.shown_at([-975., 13., 0.]).map(|v| v.0);
+            println!("flight step={i} distance={distance} level={level:?} hits={hits} samples={samples} cover={cover:.5}");
+            ratios.push(cover);
+        }
+        let jump = ratios.windows(2).map(|p| (p[1]-p[0]).abs()).fold(0., f64::max);
+        let empty = ratios.iter().filter(|&&c| c == 0.).count();
+        let mean = ratios.iter().sum::<f64>() / ratios.len() as f64;
+        ratios.sort_by(f64::total_cmp);
+        println!("summary bands={total:?} outside={outside_total} samples_min={min_samples} empty={empty} min={:.5} mean={mean:.5} max={:.5} jump={jump:.5}",
+            ratios[0], ratios.last().unwrap());
+        if std::env::var("TP_CANOPY_HYBRID").as_deref() == Ok("1") {
+            assert!(total[1..6].iter().all(|&n| n > 0), "missing distance band {total:?}");
+            assert_eq!(empty, 0);
+            assert_eq!(outside_total, 0);
+        }
+    }
+
     /// The far canopy (Session 39): past level 7, a forest's nodes hold its crowns as the nodes of level 7 hold its stamped trees, on as
     /// much of the ground (no forest ending in a line where the stamping stops), and none without the option (the oracle's). So for a rule
     /// of two zones and one that scales its density.

@@ -6541,3 +6541,31 @@ remain separate. See [characters](docs/architecture/characters.md).
   shaders. The synthetic crossing at 30 m kept full silt over a lower lake.
   Only the wet mouth of a reach at sea level faded. The tests cover the
   uploaded flags and shader coefficients, without a GPU image comparison.
+
+### Experimental branch — 19/12/2026 — Projected forest coverage
+
+- The [optional projected canopy and first-hit mask](docs/architecture/plants.md)
+  leave the baseline path selected by default. Four targeted release CPU checks passed:
+  preserving 64 inclusion zones and summed cover, the crown height threshold, both
+  terrain shader variants with their feature combinations and the distance pass.
+- A headless RTX 2070 run used a flat 4,096 m square, its western half seeded with one
+  design, target cover 55.81% (optical depth 0.81658). Five fixed views approached
+  from 19 to 3.6 km. A first attempt stopped before roots arrived at 19 km. The
+  final test waits for the terrain at the centre too. Both variants recorded
+  first hits in each band from 2–5 through 18–20 km. Neither showed a tagged hit
+  more than six pixels beyond the planted half. This does not measure fog visibility.
+- After the approach, the camera retreated from 3.6 to 19 km, 70 m of range per
+  sample, at 960 × 540 and a 48° vertical field of view, detail scale 1. Each of the
+  221 readbacks sampled a 1,350 × 1,360 m rectangle inside the stand (at least
+  343 pixels at its projected ground height). The centre passed through levels
+  9–11. The projection is approximate for quantised ground and raised crowns.
+
+| Mode | Mean cover | Minimum | Maximum | Largest step (percentage points) | Empty samples |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 57.75% | 51.10% | 79.43% | 10.57 | 0 |
+| Projected | 55.74% | 50.70% | 61.24% | 8.71 | 0 |
+
+- The projected profile reduced overshoot on this route. Neither mode lost the
+  entire stand. This single paired diagnostic does not establish a frame-time
+  improvement. No workspace suite, multi-species visual comparison, level-13
+  pixel count or close-range transition below level 8 in this check.
