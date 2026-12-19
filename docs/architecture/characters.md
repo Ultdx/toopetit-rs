@@ -203,7 +203,10 @@ rests on that one.
 
 **A frame**, for each cloth, in one workgroup: steps of 1/240 s at most (8 an image). In each step the nodes fall, are taken by the wind and drawn back a
 little to their shape. Then three passes (position-based, Jacobi) take back the stretch, hold each node no farther from its column's top than the column is
-long, and push it out of the limbs. Its wearer's move carries it for `1 - inertia`, the rest it lags behind.
+long, and push it out of the limbs. At each substep, before the velocity baseline, the nodes and their velocities follow a share
+(`1 - inertia`) of the wearer's translation and turn between the same two poses as the limb capsules. Applying the whole frame's
+motion first could push a node through the limb at the start of a long frame. The change of local origin happens just once.
+A frame with no elapsed time carries the cloth once without integrating. A newly laid cloth keeps its separate settling path.
 
 - **Its first row is sewn to the skin**, not to the rigid part: it goes where the skin just above it goes. Otherwise a gap opened over a belt as the back bent.
 - **Laid again** (its first image, its wearer moved 2 m at once, not drawn for 0.25 s) it starts at rest and takes 24 steps as the limbs go from rest to

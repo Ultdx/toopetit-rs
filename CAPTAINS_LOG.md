@@ -6505,3 +6505,14 @@ shader loops are unchanged. See [plants](docs/architecture/plants.md).
 - Seven release terrain generator tests passed, including 240 rules competing for 96 slots,
   13 zones represented for each of the two groups, both single-group cases, a full list below
   the limit and both shader variants. No GPU or end-to-end performance check in this run.
+
+### Session 88 — 19/12/2026 — Cloth on a moving support
+
+The carrier moves the nodes and rotates their velocities at every substep with the
+pins and capsules. The change of local origin, a zero-time frame and the initial settling
+remain separate. See [characters](docs/architecture/characters.md).
+
+- Two release CPU checks passed. Naga validated the shader and the ordering check passed.
+  For a support at 6 m/s carrying half its translation, the old first substep put a trailing
+  point 75, 25 and 0 mm inside the capsule at 30, 60 and 120 frames/s. The translation-only
+  model now leaves it 12.5 mm behind at all three rates. No cloth solver or GPU run here.

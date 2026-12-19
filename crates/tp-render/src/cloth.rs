@@ -314,3 +314,49 @@ pub fn wind_at(p: &crate::params::GpuParams, x: f64, z: f64, time: f64, indoor: 
     let across = w[2] * 0.25 * ((0.0190941 * x - 0.0290014 * z + f[2]).sin() + (-0.0431115 * x - 0.0414326 * z + f[3]).sin());
     DVec3::new(w[0] * along - w[1] * across, 0.0, w[1] * along + w[0] * across)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cloth_transport_precedes_neighbour_reads_and_the_velocity_baseline() {
+        let shader = include_str!("../../../shaders/cloth.wgsl");
+        ShaderLibrary::validate_wgsl("cloth", shader).unwrap();
+        let body = shader.split_once("fn simulate(").unwrap().1.split_once("fn drape(").unwrap().0;
+        let (start, step) = body.split_once("for (var s = 0; s < steps; s++)").unwrap();
+        assert_eq!(body.matches("C.shift.xyz").count(), 1);
+        assert!(start.contains("if (steps == 0) { carry(k, C.at0.xyz, C.turn0, C.at1.xyz, C.turn1); }"));
+        let (move_nodes, predict) = step.split_once("workgroupBarrier();").unwrap();
+        assert!(move_nodes.contains("if (!laid)"));
+        assert!(move_nodes.contains("carry(k, beforeAt, beforeTurn, at, turn)"));
+        assert!(move_nodes.contains("beforeAt = at; beforeTurn = turn;"));
+        assert!(predict.contains("nodes[k].at = vec4f(p, 0.0);"));
+        assert!(predict.contains("mix(q.a0.xyz, q.a1.xyz, f)"));
+    }
+
+    /// The translation-only case. A node initially on the back of a moving
+    /// capsule must not start on the inside before the contact projection.
+    #[test]
+    fn a_moving_support_does_not_run_a_frame_ahead_of_its_capsule() {
+        let radius = 0.09;
+        let speed = 6.0;
+        let share = 0.5;
+        for hz in [30, 60, 120] {
+            let frame = speed / f64::from(hz);
+            let steps = ((frame / speed / STEP).round() as i32).min(STEPS);
+            let first = frame / f64::from(steps);
+            let old_penetration = (frame * share - first).max(0.0);
+            let mut p = -frame - radius;
+            let mut from = -frame;
+            for step in 1..=steps {
+                let to = -frame + frame * f64::from(step) / f64::from(steps);
+                p += (to - from) * share;
+                assert!(((to - p) - radius - 0.0125 * f64::from(step)).abs() < 1e-8);
+                from = to;
+            }
+            assert!((old_penetration - match hz { 30 => 0.075, 60 => 0.025, _ => 0.0 }).abs() < 1e-8);
+            assert!((p + radius + frame * (1.0 - share)).abs() < 1e-8);
+        }
+    }
+}

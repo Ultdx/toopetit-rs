@@ -50,25 +50,39 @@ fn pull(k: i32, o: i32, hold: f32, sum: ptr<function, vec4f>) {
   let w = select(0.5, 1.0, o < C.grid.x);
   *sum += vec4f(d * ((l - l0) / l * w), 1.0) * hold;
 }
+// Move a node and its velocity between the same two poses as its pins and capsules.
+// This precedes the velocity baseline so riding along adds no fictitious impulse.
+fn carry(k: i32, fromAt: vec3f, fromTurn: vec4f, toAt: vec3f, toTurn: vec4f) {
+  let p = now[k]; let v = nodes[k].speed.xyz;
+  let carried = rotateQ(backQ(p - fromAt, fromTurn), toTurn) + toAt;
+  now[k] = mix(p, carried, C.shift.w);
+  nodes[k].speed = vec4f(mix(v, rotateQ(backQ(v, fromTurn), toTurn), C.shift.w), 0.0);
+}
 // (as many at work as a workgroup may have: they wait for each other at every pass)
 @compute @workgroup_size(256) fn simulate(@builtin(local_invocation_index) me: u32) {
   let n = C.grid.x * C.grid.y; let first = i32(me);
-  if (C.more.w > 0.5) {
-    for (var k = first; k < n; k += 256) { now[k] = rotateQ(rest[k].at.xyz, C.turn1) + C.at1.xyz; nodes[k].speed = vec4f(0.0); }
-  }
-  // (carried along with its wearer for a share of its move: the rest of it, the cloth lags behind)
-  for (var k = first; k < n && C.more.w < 0.5; k += 256) {
-    let p = nodes[k].at.xyz + C.shift.xyz;
-    let carried = rotateQ(backQ(p - C.at0.xyz, C.turn0), C.turn1) + C.at1.xyz;
-    now[k] = mix(p, carried, C.shift.w);
-    let v = nodes[k].speed.xyz;
-    nodes[k].speed = vec4f(mix(v, rotateQ(backQ(v, C.turn0), C.turn1), C.shift.w), 0.0);
-  }
-  workgroupBarrier();
   let steps = C.grid.w; let dt = C.step.x; let capsules = i32(C.more.z);
+  let laid = C.more.w > 0.5;
+  if (laid) {
+    for (var k = first; k < n; k += 256) { now[k] = rotateQ(rest[k].at.xyz, C.turn1) + C.at1.xyz; nodes[k].speed = vec4f(0.0); }
+  } else {
+    for (var k = first; k < n; k += 256) {
+      // Changing the local origin happens once, including a frame with no simulation time.
+      now[k] = nodes[k].at.xyz + C.shift.xyz;
+      if (steps == 0) { carry(k, C.at0.xyz, C.turn0, C.at1.xyz, C.turn1); }
+    }
+  }
+  let endTurn = select(C.turn1, -C.turn1, dot(C.turn0, C.turn1) < 0.0);
+  var beforeAt = C.at0.xyz; var beforeTurn = C.turn0;
   for (var s = 0; s < steps; s++) {
     let f = f32(s + 1) / f32(steps);
-    let turn = normalize(mix(C.turn0, select(C.turn1, -C.turn1, dot(C.turn0, C.turn1) < 0.0), f)); let at = mix(C.at0.xyz, C.at1.xyz, f);
+    let turn = normalize(mix(C.turn0, endTurn, f)); let at = mix(C.at0.xyz, C.at1.xyz, f);
+    if (!laid) {
+      for (var k = first; k < n; k += 256) { carry(k, beforeAt, beforeTurn, at, turn); }
+      beforeAt = at; beforeTurn = turn;
+    }
+    // The same invocation owns each node up to this first read of its neighbours.
+    workgroupBarrier();
     for (var k = first; k < n; k += 256) {
       let p = now[k];
       nodes[k].at = vec4f(p, 0.0);
@@ -135,7 +149,6 @@ fn pull(k: i32, o: i32, hold: f32, sum: ptr<function, vec4f>) {
       nodes[k].speed = vec4f(v * min(1.0, 12.0 / max(length(v), 1e-6)), 0.0);
       now[k] = next[k];
     }
-    workgroupBarrier();
   }
   for (var k = first; k < n; k += 256) { nodes[k].at = vec4f(now[k], 0.0); if (C.more.w > 0.5) { nodes[k].speed = vec4f(0.0); } }
 }
