@@ -6418,3 +6418,17 @@ replacement on detailed level-zero terrain. See [terrain](docs/architecture/terr
 - Five CPU tests passed in release mode (`tp-render`, `terrain_edits::tests`), including every cell as a cut
   and a fill, group projection across brick boundaries, the ramp above and Naga validation of the shader.
   No GPU, visual or full workspace run.
+
+### Session 81 — 19/12/2026 — The sky contribution through a moving shadow
+
+A point with a known local sky value jumped to the full sky at three thresholds. The two view shaders now
+blend this contribution at dawn and dusk, where light grazes a face and at the bright edge of a penumbra.
+See [lighting](docs/architecture/lighting.md). No change to shadow map generation, direct visibility or bindings.
+
+- With 20% local sky and full direct visibility, a step of 0.01 hours from 6.40 changed the sky factor
+  by 0.8000 / 0.0186 / 0.8000 / 0.0186 (old / new / old / new). At 8.00 three of 121 successive normals
+  across a curved surface switched in one step. The peak change fell from 0.8000 to 0.0296.
+- On a daylit face, going from 0.9999 to full direct visibility changed the sky factor by less than
+  0.000001 instead of 0.8. The local value remains in shade, at night and on a face turned away.
+- Five release CPU checks passed in `tp-render` (`lighting::grid_edges`), including constant evaluation of the
+  actual WGSL expressions. Naga validated all 62 shaders. No device, visual, timing or full workspace run.

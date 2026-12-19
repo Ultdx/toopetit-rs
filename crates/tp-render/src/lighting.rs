@@ -2817,8 +2817,8 @@ mod grid_edges {
 
     const RAY: &str = include_str!("../../../shaders/ray_phase42.wgsl");
 
-    fn weight_code(src: &str) -> &str {
-        let start = src.find("fn gridWeight(").unwrap();
+    fn blend_code<'a>(src: &'a str, name: &str) -> &'a str {
+        let start = src.find(&format!("fn {name}(")).unwrap();
         src[start..].split_once('}').unwrap().0.split_once('{').unwrap().1
     }
 
@@ -2826,16 +2826,73 @@ mod grid_edges {
     fn weight(dims: [u32; 3], offset: [f32; 3], fade: f32) -> f32 {
         let [x, y, z] = offset;
         let [w, h, d] = dims;
-        let expr = weight_code(RAY).replace("let ", "const ").replace("return ", "const result: f32 = ");
+        let expr = blend_code(RAY, "gridWeight").replace("let ", "const ").replace("return ", "const result: f32 = ");
         let code = format!(
             "const offset = vec3f({x:?}, {y:?}, {z:?}); const dims = vec3f({w}.0, {h}.0, {d}.0); const fade = {fade:?}; {expr}"
         );
-        let m = naga::front::wgsl::parse_str(&code).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&code)));
+        scalar(&code)
+    }
+
+    fn scalar(code: &str) -> f32 {
+        let m = naga::front::wgsl::parse_str(code).unwrap_or_else(|e| panic!("{}", e.emit_to_string(code)));
         let init = m.constants.iter().find(|(_, c)| c.name.as_deref() == Some("result")).unwrap().1.init;
         let naga::Expression::Literal(naga::Literal::F32(value)) = m.global_expressions[init] else {
             panic!("expected a constant blend weight");
         };
         value
+    }
+
+    fn sky(local: f32, visibility: f32, incidence: f32, elevation: f32) -> f32 {
+        let expr = blend_code(RAY, "sunlitSky").replace("let ", "const ").replace("return ", "const result: f32 = ");
+        scalar(&format!(
+            "const local = {local:?}; const visibility = {visibility:?}; const incidence = {incidence:?}; const elevation = {elevation:?}; {expr}"
+        ))
+    }
+
+    #[test]
+    fn one_clock_step_on_a_curved_surface_keeps_the_sky_continuous() {
+        // With a fifth of the sky visible and an unobstructed sun, one clock step used to expose
+        // the entire sky on the ground at dawn, then on successive normals of a curved surface.
+        let change = |hour: f32, normal: Vec3| {
+            let pair = [hour, hour + 0.01].map(|h| {
+                let s = sky_at(Some(h), [0.0; 3], [0.0; 3], 1.0);
+                let d = normal.dot(Vec3::from_array(s.light));
+                let old = if d > 0.05 && s.elevation >= 0.1 { 1.0 } else { 0.2 };
+                (old, sky(0.2, 1.0, d, s.elevation))
+            });
+            (pair[1].0 - pair[0].0, pair[1].1 - pair[0].1)
+        };
+        let dawn = change(6.4, Vec3::Y);
+        assert!(dawn.0 > 0.79 && (0.0..0.02).contains(&dawn.1));
+        let mut crossings = 0;
+        let mut peak = 0.0_f32;
+        for i in 0..=120 {
+            let a = (-30.0 + i as f32 * 0.05).to_radians();
+            let (old, new) = change(8.0, Vec3::new(a.sin(), a.cos(), 0.0));
+            crossings += usize::from(old > 0.79);
+            peak = peak.max(new.abs());
+        }
+        eprintln!("sky change at dawn {dawn:?}, curved surface: {crossings} old switches, peak change {peak}");
+        assert_eq!(crossings, 3);
+        assert!((0.0..0.03).contains(&peak));
+    }
+
+    #[test]
+    fn a_partial_shadow_blends_without_lighting_a_hidden_surface() {
+        let toon = include_str!("../../../shaders/ray_phase42_toon.wgsl");
+        for src in [RAY, toon] {
+            assert_eq!(blend_code(src, "sunlitSky"), blend_code(RAY, "sunlitSky"));
+            assert_eq!(src.matches("skyVis = sunlitSky(worldSky, sunVis, dot(hit.n, P.sunDir.xyz), P.sunColor.w)").count(), 2);
+        }
+        let at = |v| sky(0.2, v, 0.5, 0.7);
+        assert_eq!(at(0.0), 0.2);
+        assert_eq!(at(0.75), 0.2);
+        assert_eq!(at(1.0), 1.0);
+        assert!(at(1.0) - at(0.9999) < 1e-6);
+        assert!((at(0.875) - 0.6).abs() < 1e-6);
+        assert_eq!(sky(0.2, 1.0, -0.01, 0.7), 0.2);
+        assert_eq!(sky(0.2, 1.0, 0.5, -0.01), 0.2);
+        assert_eq!(sky(1.0, 0.8, 0.03, 0.09), 1.0);
     }
 
     #[test]
@@ -2898,7 +2955,7 @@ mod grid_edges {
             ("ray_phase42_toon", include_str!("../../../shaders/ray_phase42_toon.wgsl")),
             ("particle_light", include_str!("../../../shaders/particle_light.wgsl")),
         ] {
-            assert_eq!(weight_code(code), weight_code(RAY));
+            assert_eq!(blend_code(code, "gridWeight"), blend_code(RAY, "gridWeight"));
             assert_eq!(code.matches("let edge = gridWeight(").count(), 3);
             crate::shaders::ShaderLibrary::validate_wgsl(name, code).unwrap();
         }

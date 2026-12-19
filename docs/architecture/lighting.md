@@ -76,6 +76,12 @@ view distance, 6 km at most: the hills and the crowns), and the widest, as far a
 shadows under a low sun or a low moon, texels of 39 m for 20 km. Each tells what casts within its own; the next one is asked from where the rays
 of the one before start, and they melt into one another over their last tenth. A scene that sets `sunMapWorld` has no wider one.
 
+**Sky on a sunlit surface.** A point with a local sky value can receive the full sky when it sees the sun. That
+extra light now fades in over the last quarter of direct visibility, over 0 to 0.10 of the normal's dot product
+with the light, and over 0.02 to 0.18 of the sine of the sun's height. These three smooth transitions replace
+hard thresholds that changed a whole face at dawn or a moving strip along curved rock. The direct light,
+shadow coverage and the local sky in full shade are unchanged. This affects both rendering styles.
+
 **Light at a moving grid edge.** The 16 cm and 1.28 m grids still move in groups of eight cells. Their centers follow the nearest group.
 Sky and torch weights follow the eye continuously. Four cells on each side cover the largest offset to that group, two more keep the
 filter inside the resident texture. At the sample point, the fine grid fades vertically from 4.80 to 6.72 m from the eye, the coarse

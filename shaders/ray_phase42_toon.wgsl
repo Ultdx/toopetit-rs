@@ -1302,6 +1302,13 @@ fn sunWorld(p: vec3f, n: vec3f, ms: f32) -> f32 {
   let edge = clamp(min(min(uv.x, uv.y), min(size - uv.x, size - uv.y)) / (0.1 * size), 0.0, 1.0);
   return ms * mix(1.0, mix(mix(a, b, f.x), mix(c, e, f.x), f.y), edge) * sunWide(p, n, edge);
 }
+// A sunlit surface receives more sky. Blend through sunrise, grazing incidence and the last part of
+// the penumbra. A hard gate at any one of these switched the entire sky contribution in a single frame.
+fn sunlitSky(local: f32, visibility: f32, incidence: f32, elevation: f32) -> f32 {
+  let t = clamp((vec3f(visibility, incidence, elevation) - vec3f(0.75, 0.0, 0.02)) * vec3f(4.0, 10.0, 6.25), vec3f(0.0), vec3f(1.0));
+  let w = t * t * (vec3f(3.0) - 2.0 * t);
+  return local + (1.0 - local) * w.x * w.y * w.z;
+}
 // The light volume moves in eight-cell steps, the blend follows the eye continuously. Keep four cells for the
 // largest offset to the nearest step (lighting.rs:grid_base) and two for the filter footprint on both sides.
 fn gridWeight(offset: vec3f, dims: vec3f, fade: f32) -> f32 {
@@ -1989,7 +1996,7 @@ fn lit(position: vec4f) -> FrameOut {
   if (round > 0) { let a = (acc + vec3f(sunVis, skyVis, lightVis)) / f32(round + 1); sunVis = a.x; skyVis = a.y; lightVis = a.z; }
   // (the world's sky as the pixel's own, cached with it; in full sun the sky counts as open, as where its rays are traced: they
   // are not there)
-  if (worldSky >= 0.0) { skyVis = select(worldSky, 1.0, sunVis >= 1.0 && dot(hit.n, P.sunDir.xyz) > 0.05 && P.sunColor.w >= 0.1); }
+  if (worldSky >= 0.0) { skyVis = sunlitSky(worldSky, sunVis, dot(hit.n, P.sunDir.xyz), P.sunColor.w); }
   // (traced again: averaged with what was cached, less noise once the TAA has its share)
   // (P.fogColor.w modulo 10: the share of what was traced again; >= 100: the cache keeps the pixel's own value)
   let blend = P.fogColor.w % 10.0; let ownKept = P.fogColor.w >= 100.0;
@@ -2008,7 +2015,7 @@ fn lit(position: vec4f) -> FrameOut {
   if (!ownKept) { kept = vec3f(sunVis, skyVis, lightVis); keep = true; }
   // (the cascades chained once per pixel, out of the loop: called in sunMapVis, inside it, the ray pass took 1,1 ms more)
   if (bakedSun >= 0.0) { sunVis = bakedSun; } else if (mapSun >= 0.0) { let ms = sunWorld(p0, hit.n, mapSun * sunChain(p0)); sunVis = select(ms, min(ms, sunVis), bodyRay); }
-  if (worldSky >= 0.0) { skyVis = select(worldSky, 1.0, sunVis >= 1.0 && dot(hit.n, P.sunDir.xyz) > 0.05 && P.sunColor.w >= 0.1); }
+  if (worldSky >= 0.0) { skyVis = sunlitSky(worldSky, sunVis, dot(hit.n, P.sunDir.xyz), P.sunColor.w); }
   // (the characters' skins, once per pixel after the loop)
   if (SKINS && P.grids.y > 0.0 && hit.id >= 0 && sunVis > 0.0 && dot(hit.n, P.sunDir.xyz) > 0.0) { sunVis *= skinShade(p0, hit.n, noise.x); }
   // (the clouds' shadow, phase 32.2: once per pixel, after the loop, where the sun gets through)
