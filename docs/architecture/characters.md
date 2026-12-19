@@ -76,10 +76,15 @@ first named, the others `id.something`; no line in the test where its kind is kn
 
 ## Feet on the ground: `footing` (`models/feet.rs`, `ModelActor::find_its_feet`)
 
-`"footing": true`, given with a character or at any time (`actor/v1`); a player's `CharacterController` asks for it (`footing`, on by default). Each foot goes where the
-ground is under it, its knee bent for it, its sole turned along it; the hips come down for the lower one to reach. All the way standing and walking, less from 1.6 m/s,
-not at all from 4 m/s nor off the ground. Its root, what it walks and what the network tells of it are the same without: each machine finds its characters' feet itself.
+`"footing": true` can be set on a character at any time (`actor/v1`). A player's `CharacterController` enables it by default. Each foot follows the ground under it.
+The knee bends, the sole tilts along the ground and the hips come down to let the lower foot reach. Both feet follow the ground up to 1.6 m/s.
+By 4 m/s only the supporting foot follows it. A foot starts releasing when the animated ankle rises 6 cm above its resting height and fully releases by 12 cm.
+Both feet release in the air. Each machine computes these positions locally. The walker and the network retain the physical root.
 
+- `Footing` remembers the animated ankles before the legs bend. This keeps corrections from feeding back into the next step's contact decision.
+  Replaying an older pose for a hit test leaves these samples intact.
+- At a run the feet follow the ground relative to the eased root. The hips follow the lower foot as it settles or releases.
+  Both apply 20% of the remaining correction per step at 60 Hz. The limit on foot height changes remains 3 m/s.
 - Its legs are found by name: a bone whose name has `foot`, under a shin under a thigh. A model without them is drawn as before.
 - **The height it is drawn at is eased** (`Eased`, `ModelActor::drawn_at`): on broken rock its walker goes up and down by 4 to 11 cm from a step to the next. What is drawn follows in a tenth
   of a second, how fast it rises too, so that a slope leaves no lag (3 cm at most) and a jump none; a step of rock gone up at once is eased though its walker is in the air after it. `CharacterController::feet` tells it: a camera that follows it is as steady. Physics, the network
