@@ -6482,3 +6482,16 @@ incoming swell. The original reference spectrum remains available. See [water mo
 - Four release CPU tests in `tp-physics` (`varied_swell`, `waves_oracle`) and seven in `tp-render`
   (`water::tests`) passed. Naga checked the five water shaders, including constant evaluations
   of the bend and the roller's exposure. No GPU, visual comparison, frame timing or full workspace run.
+
+### Session 86 — 19/12/2026 — Regional planting and distant stands
+
+A density draw once per region for the rule's seed prefix and expected count. Skip a rule only
+where no zone sample can admit it. A distant stand reaches the first free relief cell. Optional
+native coverage report and limitations in [plants](docs/architecture/plants.md).
+
+- Two release CPU placement tests passed. One checks 64 rules over four regions and two masks
+  against independent columns, including an explicit point outside its zone.
+- Six release terrain generator tests passed. The two shader variants covered a two-cell gap
+  below a high crown in the constant evaluation, keeping the top and the relief unchanged.
+  The coverage report lists both retained and omitted candidates in an overflow sample.
+- No GPU capture, frame-time or end-to-end placement timing here. No full workspace run.
