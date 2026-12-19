@@ -247,7 +247,7 @@ pub struct TerrainRuntime {
     /// Absolute root coordinates held by each root slot (`None` = unpopulated).
     pub(crate) slot_coords: Vec<Option<[i32; 3]>>,
     /// Map from node id to `(level, bx, by, bz)` in terrain brick coordinates.
-    node_coords: FxHashMap<usize, (u8, i32, i32, i32)>,
+    pub(crate) node_coords: FxHashMap<usize, (u8, i32, i32, i32)>,
     /// Nodes requested finer by GPU view rays (`node_id -> last asked instant`, 2.0 s TTL matching `tree-lod.ts:503`).
     ray_asked: FxHashMap<usize, Instant>,
     /// The scattered objects being taken out of the tree (`unstamp.rs`).
@@ -1140,6 +1140,8 @@ pub struct RenderTreeLod {
     pub edits: crate::terrain_edits::EditStore,
     pub edit_queue: crate::terrain_edits::EditQueue,
     pub(crate) gpu_normal_ids: FxHashSet<usize>,
+    /// Resident edited nodes with usable relief normals, and the 4³ groups to replace in them.
+    pub(crate) normal_groups: FxHashMap<usize, u64>,
     pub edit_stats: (u64, f64, u64, f64),
     /// The leaves the last readback's rays wanted finer: the image is as sharp as asked near 0 (the oracle's `imageNette`: 12).
     pub asked_coarse: usize,
@@ -1291,6 +1293,7 @@ impl RenderTreeLod {
             edits: Default::default(),
             edit_queue: Default::default(),
             gpu_normal_ids: FxHashSet::default(),
+            normal_groups: FxHashMap::default(),
             edit_stats: (0, 0.0, 0, 0.0),
             asked_coarse: 0,
             trace: LodTrace::default(),
@@ -1362,6 +1365,7 @@ impl RenderTreeLod {
         self.edits = Default::default();
         self.edit_queue = Default::default();
         self.gpu_normal_ids.clear();
+        self.normal_groups.clear();
         self.edit_stats = (0, 0.0, 0, 0.0);
 
         if let Some(spec) = terrain_spec {
@@ -2715,6 +2719,7 @@ impl RenderTreeLod {
         // 1. Release freed brick rows.
         let released: Vec<usize> = self.store.released.drain(..).collect();
         for id in released {
+            self.normal_groups.remove(&id);
             if let Some(row) = self.tree_rows.remove(&id) {
                 atlas.release_row(row);
                 self.surface_rows.remove(&row);
@@ -2753,6 +2758,10 @@ impl RenderTreeLod {
                             }
                             continue;
                         };
+                        // A newly allocated row has no previous occupant we can trust.
+                        if !self.pending_normals.contains_key(&id) {
+                            self.normal_groups.remove(&id);
+                        }
                         self.tree_rows.insert(id, r);
                         self.store.dirty.insert(id);
                         let p = self.store.parent[id];
@@ -2778,6 +2787,8 @@ impl RenderTreeLod {
                         atlas.stage_normals(row, Some(&nrm_surf), cover);
                     } else if let Some(nrm) = self.store.normals.get(&id) {
                         atlas.stage_normals(row, Some(&nrm[..]), cover);
+                    } else if self.normal_groups.contains_key(&id) {
+                        atlas.retain_normals(row);
                     } else {
                         self.trace.bare += u64::from(!self.gpu_normal_ids.contains(&id) && self.terrain.as_ref().is_some_and(|rt| rt.node_coords.contains_key(&id)));
                         atlas.stage_normals(row, None, cover);
@@ -2829,6 +2840,7 @@ impl RenderTreeLod {
                     }
                 }
             } else if let Some(row) = self.tree_rows.remove(&id) {
+                self.normal_groups.remove(&id);
                 atlas.release_row(row);
                 self.surface_rows.remove(&row);
                 self.pending_normals.remove(&id);

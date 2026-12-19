@@ -320,6 +320,12 @@ impl RowAllocator {
     }
 }
 
+/// A resident edit can reuse the normal texture, but must still invalidate its fitted planes and AO.
+enum NormalRow {
+    Keep,
+    Write(Option<Vec<u8>>),
+}
+
 /// GPU brick atlas + companion normal/surface/AO 2D texture arrays.
 pub struct BrickAtlas {
     pub atlas_buf: wgpu::Buffer,
@@ -343,7 +349,7 @@ pub struct BrickAtlas {
     subblocks_cpu: Vec<u32>,
     dirty_subblock_rows: FxHashSet<u32>,
     dirty_bricks: FxHashMap<u32, Vec<u8>>,
-    dirty_normals: FxHashMap<u32, Option<Vec<u8>>>,
+    dirty_normals: FxHashMap<u32, NormalRow>,
     dirty_cover: FxHashMap<u32, [u8; 256]>,
 
     /// What [`Self::flush`] sends, gathered in one buffer and copied from there: `queue.write_texture` and `write_buffer` make a
@@ -683,12 +689,20 @@ impl BrickAtlas {
         cover: Option<&[u8; 256]>,
     ) {
         self.dirty_normals
-            .insert(row, normals_and_surface.map(|s| s.to_vec()));
+            .insert(row, NormalRow::Write(normals_and_surface.map(|s| s.to_vec())));
         if let Some(c) = cover {
             self.dirty_cover.insert(row, *c);
         } else {
             self.dirty_cover.remove(&row);
         }
+    }
+
+    pub(crate) fn retain_normals(&mut self, row: u32) {
+        // A generator upload still pending is also a valid source, including an explicit clear.
+        if let NormalRow::Write(Some(data)) = self.dirty_normals.entry(row).or_insert(NormalRow::Keep) {
+            data.truncate(1024);
+        }
+        self.dirty_cover.remove(&row);
     }
 
     /// Upload all staged bricks, subblock masks, and normal/surface/AO rows to the GPU: gathered in one upload (sent again each
@@ -768,16 +782,25 @@ impl BrickAtlas {
             let mut i = 0;
             while i < rows.len() {
                 let mut j = i;
-                while j + 1 < rows.len() && rows[j + 1] == rows[j] + 1 && (rows[j + 1] & ROW_MASK) != 0 && j + 1 - i < 4096 {
+                let keep = matches!(dirty_normals[&rows[i]], NormalRow::Keep);
+                while j + 1 < rows.len() && rows[j + 1] == rows[j] + 1 && (rows[j + 1] & ROW_MASK) != 0
+                    && j + 1 - i < 4096 && matches!(dirty_normals[&rows[j + 1]], NormalRow::Keep) == keep
+                {
                     j += 1;
                 }
                 let run = &rows[i..=j];
                 let (y, z, n) = (run[0] & ROW_MASK, run[0] >> ROW_BITS, run.len());
                 for (tex, row_bytes, width) in [(AtlasTexture::Normals, 1024, 512), (AtlasTexture::Surface, 512, 512), (AtlasTexture::Cover, 256, 256)] {
+                    if keep && matches!(tex, AtlasTexture::Normals) {
+                        continue;
+                    }
                     let src = batch.room(self, device, queue, n * row_bytes);
                     for (k, r) in run.iter().enumerate() {
                         let out = &mut batch.bytes[src + k * row_bytes..src + (k + 1) * row_bytes];
-                        let data = dirty_normals[r].as_deref();
+                        let data = match &dirty_normals[r] {
+                            NormalRow::Keep => None,
+                            NormalRow::Write(bytes) => bytes.as_deref(),
+                        };
                         match tex {
                             AtlasTexture::Normals => match data {
                                 Some(d) if d.len() >= 1024 => out.copy_from_slice(&d[..1024]),
