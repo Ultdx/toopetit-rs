@@ -308,16 +308,26 @@ fn canopyGrows(j: i32, top: i32, slope: f32) -> bool {
   for (var w = 0u; w < 8u; w++) { if (((g[w >> 2u] >> (8u * (w & 3u))) & 255u) == u32(top)) { return true; } }
   return false;
 }
+// Stratify a projected stand in 2 by 2 blocks. An integer rotation of
+// the four ranks per block keeps even sparse stands from clumping into
+// large patches of bare ground. Each threshold is uniform on [0, 1).
+fn canopySample(x: i32, z: i32, seed: i32) -> f32 {
+  let bits = ruleHash(x >> 1u, z >> 1u, seed);
+  let rank = (u32((x & 1) + 2 * ((x ^ z) & 1)) + (bits & 3u)) & 3u;
+  return (f32(rank) + f32(bits >> 10u) / 4194304.0) * 0.25;
+}
 fn canopyAt(k: i32, gx: i32, gz: i32, hv: f32, top: i32, slope: f32) -> f32 {
   let s = f32(1 << u32(k));
   let wx = (f32(gx) + 0.5) * s - 0.5; let wz = (f32(gz) + 0.5) * s - 0.5;
   var low = 0.0;
+  let projected = R.canopy.z < 0 && k >= R.canopy.y;
   // (a quarter of the zone's node under the land's fresh water: no plant there but those that grow in it)
   var wet = false;
   if (R.canopy.w > 0) { wet = zoneWeight(R.canopy.w - 1, wx, wz) >= 64; }
   for (var j = 0; j < min(R.canopy.x, 96); j++) {
     let a = R.canopyRule[3 * j]; let b = R.canopyRule[3 * j + 1]; let c = R.canopyRule[3 * j + 2];
-    let small = c.y < 0.5 * s;
+    let tall = b.y - a.w >= 0.75 * f32(1 << u32(R.canopy.y));
+    let small = select(c.y < 0.5 * s, !tall || c.y < s || c.x < 0.5 * s, projected);
     if (select(k < R.canopy.y, low < 0.0 || top < 0, small)) { continue; }
     if (wet && ((u32(b.w) >> 8u) & 1u) == 0u) { continue; }
     if (top >= 0 && !canopyGrows(j, top, slope)) { continue; }
@@ -333,6 +343,19 @@ fn canopyAt(k: i32, gx: i32, gz: i32, hv: f32, top: i32, slope: f32) -> f32 {
     if (c.w > 0.0) {
       let e = u32(c.w) - 1u;
       p *= mix(f32((e >> 8u) & 255u), f32(e >> 16u), f32(zoneWeight(i32(e & 255u), wx, wz)) / 255.0) / 255.0;
+    }
+    if (projected && tall) {
+      // The same analytic profile serves all cells of a crown. A broad
+      // crown keeps a high centre and lower shoulders. A sub-cell one
+      // contributes only to the surface, even on the coarsest level.
+      let g = select(max(1, i32(round(c.x / s))), 1, small);
+      let bx = ruleCell(gx, g); let bz = ruleCell(gz, g);
+      if (canopySample(bx, bz, j * 7919 + 17) >= 1.0 - exp(-a.x * p)) { continue; }
+      if (small) { return -f32(j + 1); }
+      let local = (vec2f(vec2i(gx - g * bx, gz - g * bz)) + 0.5) * (2.0 / f32(g)) - 1.0;
+      let jitter = f32(ruleHash(bx, bz, j * 7919 + 18) >> 8u) / 16777216.0;
+      let shape = clamp(1.0 - 0.46 * dot(local, local), 0.0, 1.0);
+      return f32(j + 1) + 0.999 * jitter * shape;
     }
     let g = select(max(1, i32(round(c.x / s))), 1, small);
     let bx = ruleCell(gx, g); let bz = ruleCell(gz, g);
@@ -2099,7 +2122,7 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   }
   // (the far canopy's columns, the node's and its apron's, where the relief's own were read: RAW is free once the structure is decided;
   // none on the pyramid nor in a river's bed)
-  let canopied = R.canopy.x > 0 && nd.x >= min(R.canopy.y, R.canopy.z);
+  let canopied = R.canopy.x > 0 && nd.x >= min(R.canopy.y, abs(R.canopy.z));
   if (canopied) {
     for (var i = li; i < 324u; i += 256u) {
       let gx = nd.y * 16 + i32(i % 18u) - 1; let gz = nd.w * 16 + i32(i / 18u) - 1;
@@ -2165,7 +2188,11 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
     if (BU[ci] == 0u && (R.riverN == 0 || riverMatter((f32(nd.y * 16 + x) + 0.5) * s - 0.5, (f32(nd.w * 16 + z) + 0.5) * s - 0.5) <= 0)) { v = canopyAt(nd.x, nd.y * 16 + x, nd.w * 16 + z, h * s, top, slope); }
     RAW[ci] = v;
   }
-  if (canopied && RAW[ci] <= -1.0) { top = (i32(R.canopyRule[3 * (i32(-RAW[ci]) - 1) + 1].w) >> 9) & 255; }
+  // A coarse cell can hide the entire volume above it. The ground keeps
+  // its projected footprint while the first ray awaits finer children.
+  if (canopied && (RAW[ci] <= -1.0 || (R.canopy.z < 0 && RAW[ci] >= 1.0))) {
+    top = (i32(R.canopyRule[3 * (i32(abs(RAW[ci])) - 1) + 1].w) >> 9) & 255;
+  }
   TOPS[x + 16 * z] = u32(top) | (u32(soilM) << 8u) | (u32(underM) << 16u) | (cmask << 24u);
   SOILD[x + 16 * z] = soilDepth;
   // Caves in cells of 16 voxels or less; closed ones (roof fraction 1) only at 1 cm, but for an eye inside the caves

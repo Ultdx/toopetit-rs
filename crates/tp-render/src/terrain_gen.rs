@@ -81,6 +81,47 @@ fn canopy_order(rules: &[tp_scene::scatter::CanopyRule], cell: f64) -> Vec<&tp_s
     crowns.into_iter().chain(ground).chain(rest).chain(tail).map(|(_, r)| r).collect()
 }
 
+/// The experiment shares a projected crown between compatible density rules.
+/// Combining their optical depths preserves 1 - exp(-sum(cover) * weight).
+/// A different soil, altitude, slope, exclusion or density response stays separate.
+fn projected_crowns(
+    rules: &[tp_scene::scatter::CanopyRule],
+    cell: f64,
+) -> (Vec<tp_scene::scatter::CanopyRule>, Vec<(usize, usize)>) {
+    use tp_scene::scatter::CanopyRule;
+    let mut ranked = canopy_order(rules, cell);
+    let tall = |r: &CanopyRule| r.crown[1] - r.sink >= 0.75 * cell;
+    ranked.sort_by_key(|r| !tall(r));
+    let mut profiles: Vec<CanopyRule> = Vec::new();
+    let mut shared = Vec::new();
+    for r in ranked {
+        // Keep the dominant species' look. Prefer sharing an identical look
+        // before dropping any species in an over-subscribed forest.
+        let same = |p: &CanopyRule| {
+            tall(p) && p.zone == r.zone && p.outside == r.outside && p.density == r.density
+                && p.base == r.base && p.slope == r.slope && p.on == r.on
+                && p.in_water == r.in_water && p.sink == r.sink
+        };
+        if tall(r) && rules.len() > CANOPY_RULES {
+            let at = profiles.iter().position(|p| same(p) && p.carpet == r.carpet)
+                .or_else(|| (profiles.len() >= CANOPY_RULES * 3 / 4)
+                    .then(|| profiles.iter().position(same)).flatten());
+            if let Some(i) = at {
+                let p = &mut profiles[i];
+                let w = r.cover / (p.cover + r.cover);
+                p.width += (r.width - p.width) * w;
+                for k in 0..2 { p.crown[k] += (r.crown[k] - p.crown[k]) * w; }
+                p.max_dim = p.max_dim.max(r.max_dim);
+                p.cover += r.cover;
+                shared.push((r.rule_index, p.rule_index));
+                continue;
+            }
+        }
+        profiles.push(r.clone());
+    }
+    (profiles, shared)
+}
+
 /// Width alone cannot make a flat ground cover a tall silhouette. Keep
 /// the original small-plant cutoff for every finer, still stamped level.
 fn canopy_dimension(r: &tp_scene::scatter::CanopyRule, cell: f64) -> f32 {
@@ -1124,16 +1165,42 @@ impl GpuTerrainGen {
     /// `terrain_gen.wgsl`), up to `CANOPY_RULES` by zone, stature and coverage. None: the oracle's nodes, which
     /// draw no scattered object past the stamping. `water`: the zone of the land's fresh water, where those that are not `in_water` do not grow.
     pub fn set_canopy(&mut self, rules: &[tp_scene::scatter::CanopyRule], water: Option<u8>, from: u8) {
+        self.set_canopy_debug(rules, water, from, None);
+    }
+
+    pub(crate) fn set_canopy_debug(
+        &mut self,
+        rules: &[tp_scene::scatter::CanopyRule],
+        water: Option<u8>,
+        from: u8,
+        mask: Option<(Option<usize>, [u8; 2])>,
+    ) {
         let cell = 2.0_f64.powi(i32::from(from));
-        let mut by_cover = canopy_order(rules, cell);
+        #[cfg(not(target_arch = "wasm32"))]
+        let hybrid = std::env::var_os("TP_CANOPY_HYBRID").is_some_and(|v| v == "1");
+        #[cfg(target_arch = "wasm32")]
+        let hybrid = false;
+        let projected = hybrid.then(|| projected_crowns(rules, cell));
+        let mut by_cover = match &projected {
+            Some((profiles, _)) => profiles.iter().collect(),
+            None => canopy_order(rules, cell),
+        };
         #[cfg(not(target_arch = "wasm32"))]
         if std::env::var_os("TP_CANOPY_REPORT").is_some_and(|v| v == "1") {
+            eprintln!("canopy-mode hybrid={} input={} first_level={from}", u8::from(hybrid), rules.len());
+            if let Some((_, shared)) = &projected {
+                for (member, profile) in shared {
+                    eprintln!("canopy-member rule={member} profile={profile}");
+                }
+            }
             eprint!("{}", canopy_report(&by_cover));
         }
         by_cover.truncate(CANOPY_RULES);
         self.params[CANOPY_OFF] = by_cover.len() as u32;
         self.params[CANOPY_OFF + 1] = from as u32;
-        self.params[CANOPY_OFF + 2] = CARPETS_FROM;
+        // Negative first carpet level selects projected profiles without
+        // changing the uniform layout or the baseline generator.
+        self.params[CANOPY_OFF + 2] = if hybrid { CARPETS_FROM.wrapping_neg() } else { CARPETS_FROM };
         self.params[CANOPY_OFF + 3] = water.map_or(0, |k| k as u32 + 1);
         for (j, c) in by_cover.iter().enumerate() {
             // (alone, the zone it keeps out of is the first one's word with 256 over it; beside another, the tenth word)
@@ -1147,6 +1214,11 @@ impl GpuTerrainGen {
                 let [none, whole] = share.map(|s| (s.clamp(0.0, 1.0) * 255.0).round() as u32);
                 (1 + (k as u32 | none << 8 | whole << 16)) as f32
             });
+            // Mark only selected tall profiles, after grouping. Diagnostic
+            // aliases are separate from all palette and regular crown bytes.
+            let [entry, carpet] = mask.filter(|(zone, _)| {
+                c.crown[1] - c.sink >= 0.75 * cell && (zone.is_none() || *zone == c.zone)
+            }).map_or([c.entry, c.carpet], |(_, tags)| tags);
             let v = [
                 c.cover as f32,
                 c.base[0] as f32,
@@ -1156,7 +1228,7 @@ impl GpuTerrainGen {
                 c.crown[1] as f32,
                 zone,
                 // (its crown's entry; 256 over it: it grows in the water too; its carpet's from the tenth bit on)
-                (u32::from(c.entry) | u32::from(c.in_water) << 8 | u32::from(c.carpet) << 9) as f32,
+                (u32::from(entry) | u32::from(c.in_water) << 8 | u32::from(carpet) << 9) as f32,
                 c.width as f32,
                 canopy_dimension(c, cell),
                 outside,
@@ -2564,6 +2636,30 @@ mod tests {
             assert_eq!(ranked.iter().map(|r| r.rule_index).collect::<rustc_hash::FxHashSet<_>>().len(), 120);
         }
         assert_eq!(canopy_order(&rules[119..121], 256.)[0].rule_index, 119);
+    }
+
+    #[test]
+    fn projected_crowns_preserve_rare_zones_and_optical_depth() {
+        let rules: Vec<_> = (0..256).map(|i| {
+            let mut r = test_crown();
+            r.rule_index = i;
+            r.zone = Some(i % 64);
+            r.cover = 0.025;
+            if i >= 192 { r.cover = 1.0; r.crown = [2., 12.]; }
+            r
+        }).collect();
+        let (p, links) = projected_crowns(&rules, 256.);
+        assert_eq!(links.len(), 128);
+        for z in 0..64 {
+            let c = p[..CANOPY_RULES].iter().find(|r| r.zone == Some(z) && r.crown[1] > 192.).unwrap();
+            assert!((c.cover - 0.075).abs() < 1e-12);
+            assert!(links.iter().filter(|l| l.1 == c.rule_index).count() == 2);
+        }
+        let mut restricted = rules;
+        restricted[0].slope = [10., 35.];
+        restricted[64].on = vec![19];
+        let (p, _) = projected_crowns(&restricted, 256.);
+        assert_eq!(p.iter().filter(|r| r.zone == Some(0) && r.crown[1] > 192.).count(), 3);
     }
 
     #[test]

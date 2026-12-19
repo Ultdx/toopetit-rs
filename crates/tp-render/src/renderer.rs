@@ -23,6 +23,9 @@ use tp_scene::{
 };
 use tp_voxel::{Palette, SparseVolume};
 
+#[path = "canopy_mask.rs"]
+mod canopy_mask;
+
 use crate::programs::Programs;
 use crate::atlas::BrickAtlas;
 use crate::context::GpuContext;
@@ -538,6 +541,7 @@ pub struct VoxelRenderer {
     region_map: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
     /// The far canopy's crowns: the entry each is drawn with, and its own (`farCrownAir`).
     pub far_crowns: Vec<(u8, u8)>,
+    canopy_mask: Option<canopy_mask::CanopyMask>,
     /// Grains, debris and dust in flight (`setParticles`): traced light, then cubes over the rays' image.
     pub particles: ParticlePassGpu,
     /// Fire, steam and the dust of collapses and blasts (`flames.ts`, `dust.ts`), after the water.
@@ -694,6 +698,7 @@ impl VoxelRenderer {
         let clouds = CloudPassGpu::new(device, &mut shaders)?;
         let precip = PrecipPassGpu::new(device, &mut shaders)?;
         let post = PostPipeline::new(device, &mut shaders, output_format)?;
+        let canopy_mask = canopy_mask::CanopyMask::requested(device, &mut shaders, output_format)?;
         let skins = SkinsGpu::new(device, &mut shaders)?;
 
         let params = GpuParams::default();
@@ -745,6 +750,7 @@ impl VoxelRenderer {
             crown_aliases: Vec::new(),
             region_map: None,
             far_crowns: Vec::new(),
+            canopy_mask,
             particles,
             effects,
             blades,
@@ -1135,7 +1141,8 @@ impl VoxelRenderer {
                 if std::env::var_os("TP_CANOPY_REPORT").is_some_and(|v| v == "1") {
                     report = Some(map);
                 }
-                rt.gpu_gen.set_canopy(&rules, water, crate::tree_lod::STAMPED_MOST + 1);
+                let mask = self.canopy_mask.as_mut().map(|m| m.reserve(&mut slots)).transpose()?;
+                rt.gpu_gen.set_canopy_debug(&rules, water, crate::tree_lod::STAMPED_MOST + 1, mask);
             }
         }
         self.flag_crowns(queue);
@@ -1253,7 +1260,8 @@ impl VoxelRenderer {
     /// The crowns drawn in fronds near the eye marked in the palette's table (`entries[e].w`: 4), which is sent with the palette, not with
     /// each frame. Copies each crown alias entry from its original material entry and updates `mixes_buf` identically.
     fn flag_crowns(&mut self, queue: &wgpu::Queue) {
-        if self.crowns.iter().all(Option::is_none) && self.far_crowns.is_empty() {
+        if let Some(mask) = &self.canopy_mask { mask.flag(&mut self.params); }
+        if self.crowns.iter().all(Option::is_none) && self.far_crowns.is_empty() && self.canopy_mask.is_none() {
             return;
         }
         // (an alias drawn as its entry is, and told apart: 4 a crown drawn in fronds near the eye, 64 a far crown)
@@ -2810,6 +2818,10 @@ impl VoxelRenderer {
             pixel.then_some(&self.options.style),
             &mut self.timer,
         );
+
+        if let Some(mask) = &self.canopy_mask {
+            mask.draw(ctx, &mut encoder, target_view, [&self.view_a, &self.view_b], [w, h]);
+        }
 
         // Queue zero-stall async `treeAsked` copy inside the main encoder.
         if self.tree_lod.terrain.is_some() && (self.frame & ask_mask) == ask_mask {
