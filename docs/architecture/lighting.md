@@ -111,6 +111,11 @@ takes the place of what is lost, lit by the sun and the sky (0.46 at noon). So:
 - What is left of the red then is the sky, mirrored: 2 % of it seen from above, all of it at a grazing look.
 - A marsh: `riverLook` of `{"absorption": [2, 2.2, 4], "color": [0.06, 0.05, 0.02]}`.
 
+**Reflections on water.** The reflected ray searches the image for a surface beyond the water. Each of its four shorter steps checks the
+same depth bounds as the first hit (`reflectionHit` in the five water shaders). A nearer object can hide the bank from the eye. If its depth
+falls outside the current step, the ray keeps its last valid hit on the bank. Where the image offers no hit, the sky takes its place.
+The check in `glow_over_water.rs` uses a single row of foreground pixels against a bank and a column of open sky.
+
 ## The sea's surface
 
 - `water.sea.foam` (0, the default, to 1): **foam at the foot of the rocks that stand in the sea**, a metre or two of it, wider as a crest comes in, gone 120 m

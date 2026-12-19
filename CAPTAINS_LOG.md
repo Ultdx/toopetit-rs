@@ -6335,3 +6335,17 @@ same bound now changes nothing (`Atlas::bound`).
 **The regions' bytes a scene gives stay** (`terrain.regionBytes`, the game's ask). The regional bytes followed the scene's own entries: the game's
 21 new common matters would have moved them all, and its saves read another matter in each. A scene may now give each its byte by name, past its
 own entries; one entry more of its own or of a region moves none, and what a region needs more is refused by name with the next byte free.
+
+### Session 76 — 19/12/2026 · Refining a Reflection on Water
+
+A narrow object close to the eye appeared twice, once against the far bank and once on the water just below it. The first step of
+`waterReflection` rejected a sample too close to the eye or too far from the ray. Its four refinements accepted anything in front of the ray.
+All five water shaders now use the same test at each step and keep the last valid pixel. No scene field, buffer or API changed.
+
+- `glow_over_water.rs` tests the shared shader against four columns of colour and depth. Before the fix a red strip at 2 or 12 m replaced
+  the green bank at 20 m in both cases. After it both return the bank. The clear bank and open sky controls still pass.
+- The visual test now gives the renderer its sea map, centres the ring in its bounds and sets a wall beyond it. Inspected both pairs of
+  960 × 540 images, with and without emission. In the water rectangle [447,498) × [339,353) the bright copy occupied 431 warm pixels
+  (red > 170 and at least 30 above blue) before, zero after. The ring itself and the reflection of the wall remain.
+- Four targeted tests passed including the manual capture. `tp-bench shaders` validated all 62 shaders in Naga and created all 62 modules
+  on an RTX 2070 using Vulkan. No frame time claim. The full workspace suite, other graphics backends and a live application remain unchecked.

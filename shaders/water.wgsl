@@ -287,6 +287,13 @@ fn pixelNoise(pix: vec2f) -> f32 {
   let q = pix + 5.588238 * P.jitter.z;
   return fract(52.9829189 * fract(dot(q, vec2f(0.06711056, 0.00583715))));
 }
+// The visible surface must lie within the step the reflected ray has just taken, with the same depth tolerance
+// at every refinement. A nearer object can hide the bank from the eye without lying on the ray from the water.
+fn reflectionHit(px: vec2f, point: vec3f, d: f32, span: f32) -> bool {
+  let seen = abs(textureLoad(sceneCopy, vec2i(px), 0).w);
+  let gap = distance(point, P.eye.xyz) - seen;
+  return seen < 60000.0 && seen >= d * 0.98 && gap > 0.0 && gap <= span + seen * 0.02;
+}
 // Reflection of the scene in the water (phase 26.3, P.extras.y): the reflected ray from the surface walked in the image copy (screen
 // space), 16 steps growing by half from a tenth of a metre plus 1 % of the distance, then 4 halvings of the step where it went behind
 // what the image shows there (within the step and 2 % of that distance: a thin trunk in front of the far hills is no wall); its colour
@@ -301,16 +308,12 @@ fn waterReflection(world: vec3f, rv: vec3f, d: f32, jitter: f32) -> vec4f {
   for (var i = 0; i < 16; i++) {
     let px = seenAt(world + rv * s, size);
     if (px.x < 0.0) { break; }
-    let seen = abs(textureLoad(sceneCopy, vec2i(px), 0).w); let dq = distance(world + rv * s, P.eye.xyz);
-    // Reject foreground occluders strictly closer than the water surface point (`seen < d * 0.98`) so foreground trees never ghost into reflections.
-    if (seen < 60000.0 && seen >= d * 0.98 && dq > seen && dq - seen <= (s - prev) + seen * 0.02) {
-      var a = prev; var b = s;
+    if (reflectionHit(px, world + rv * s, d, s - prev)) {
+      var a = prev; var b = s; var pb = px;
       for (var k = 0; k < 4; k++) {
         let m = (a + b) * 0.5; let pm = seenAt(world + rv * m, size);
-        if (pm.x >= 0.0 && distance(world + rv * m, P.eye.xyz) > abs(textureLoad(sceneCopy, vec2i(pm), 0).w)) { b = m; } else { a = m; }
+        if (pm.x >= 0.0 && reflectionHit(pm, world + rv * m, d, m - a)) { b = m; pb = pm; } else { a = m; }
       }
-      let pb = seenAt(world + rv * b, size);
-      if (pb.x < 0.0) { break; }
       let uv = pb / size; let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
       return vec4f(textureLoad(sceneCopy, vec2i(pb), 0).xyz, smoothstep(0.0, 0.06, edge) * (1.0 - smoothstep(10.0, 16.0, f32(i))));
     }
