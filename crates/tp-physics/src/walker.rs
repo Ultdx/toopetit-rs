@@ -106,6 +106,8 @@ pub trait WalkerQueries {
     /// Prepare static/dynamic candidates in `walker_area(w, dt)`. Returns true if only generated
     /// heightfield relief exists in the area (allowing upper wall rays to skip static voxels).
     fn area(&mut self, w: &WalkerState, dt: f64) -> bool;
+    /// The horizontal displacement allowed by dynamic obstacles before checking the static walls.
+    fn displacement(&self, _w: &WalkerState, _axis: usize, d: f64) -> f64 { d }
     /// True when the box swept by wall rays along `axis` (`0` = X, `2` = Z) is definitely clear.
     fn sweep_clear(&mut self, w: &WalkerState, axis: usize, d: f64) -> bool;
     /// Cast a ray from `origin` along unit `dir` up to `length`. `include_statics = false` tests
@@ -231,7 +233,7 @@ fn on_its_feet(w: &mut WalkerState, q: &mut impl WalkerQueries, dt: f64) {
 pub(crate) fn advance(w: &mut WalkerState, q: &mut impl WalkerQueries, motion: [f64; 2], relief_only: bool, r: f64) {
     let bounded = w.max_slope.is_finite();
     for axis in [0usize, 2usize] {
-        let d = motion[axis >> 1];
+        let d = q.displacement(w, axis, motion[axis >> 1]);
         if d == 0.0 {
             continue;
         }
@@ -274,7 +276,8 @@ pub(crate) fn advance(w: &mut WalkerState, q: &mut impl WalkerQueries, motion: [
                     [-0.75 * r, 0.0, 0.75 * r].into_iter().all(|s| q.ray(w.position + dir * s + DVec3::Y * h, aside, r + by, true).is_none_or(|t| t < WITHIN))
                 });
                 if clear {
-                    w.position += aside * by;
+                    let across = 2 - axis;
+                    w.position[across] += q.displacement(w, across, aside[across] * by);
                 }
                 continue;
             }
@@ -592,6 +595,7 @@ impl Character {
         let body = bodies.insert(rb);
         let half_h = ((height * 0.5 - radius) as f32).max(0.01);
         let col = ColliderBuilder::capsule_y(half_h, radius as f32)
+            .collision_groups(rapier3d::prelude::InteractionGroups::all().with_memberships(crate::walker_contacts::WALKER))
             .friction(0.2)
             .build();
         let collider = colliders.insert_with_parent(col, body, bodies);

@@ -266,6 +266,7 @@ pub struct PhysicsEngine {
     pub collider_objects: FxHashMap<ColliderHandle, ObjectId>,
     /// Per-object collision filter metadata.
     pub filter_meta: FxHashMap<ObjectId, CollisionFilterMeta>,
+    pub(crate) walker_bodies: crate::walker_contacts::WalkerBodies,
     /// Voxel-read static contacts & proxy pool.
     pub contacts: VoxelContacts,
     /// Active player/NPC walking characters.
@@ -323,6 +324,7 @@ impl PhysicsEngine {
             anchor_body,
             collider_objects: FxHashMap::default(),
             filter_meta: FxHashMap::default(),
+            walker_bodies: Default::default(),
             contacts: VoxelContacts::new(),
             characters: Vec::new(),
             grabs: FxHashMap::default(),
@@ -463,6 +465,10 @@ impl PhysicsEngine {
                 .friction(0.65)
                 .restitution(0.0)
                 .active_hooks(hooks);
+            if self.walker_bodies.ignored.contains(&body) {
+                let groups = rapier3d::prelude::InteractionGroups::all();
+                cb = cb.collision_groups(groups.with_filter(groups.filter - crate::walker_contacts::WALKER));
+            }
             if felled && airy_box(s.mass, s.min, s.max) {
                 cb = cb.sensor(true);
             }
@@ -525,6 +531,7 @@ impl PhysicsEngine {
         self.calm_anchors.remove(&handle);
         self.dozing.remove(&handle);
         self.jolt_history.remove(&handle);
+        self.walker_bodies.remove(handle);
         self.bodies.remove(
             handle,
             &mut self.islands,
@@ -1007,6 +1014,7 @@ impl PhysicsEngine {
         self.dozing.retain(|h, _| bodies.get(*h).is_some_and(|rb| rb.is_sleeping()));
 
         // 4. In-process Rapier step (`simd8` + `parallel` on native).
+        self.walker_bodies.before_solve(&self.bodies);
         let t_rapier = Instant::now();
         {
             let hooks = VoxelPhysicsHooks {

@@ -6371,3 +6371,20 @@ There is a trade-off on continuous 20° slopes at 4.2 m/s. Mean supporting ankle
 (previous record 0.3, 2.8 and 1.3 cm). All remain within the 3 cm limit.
 
 Checks passed in release mode for `tp-sdk` (`feet`, `stride`) and `tp-world` (`model_actors::eased`). No visual review, full workspace run or timing benchmark.
+
+### Session 78 — 19/12/2026 — Per-body walker contacts
+
+Added opt-in `WalkerResponse::Ignore` and `Block` in `tp-physics`. The default remains `Push`. Both world actor controllers apply the displacement
+limit before reading the ground. `PhysicsEngine::walker_impact` reports a solved incoming contact on blocking bodies, with the point velocity
+before the impulse and the closing speed relative to the walker. See [characters](docs/architecture/characters.md) for use and limits.
+
+- A capsule walking at 1.5 m/s displaced a 16 cm cube by 1.052 m along X in the original run and again with the default. Measuring from
+  the settled pose gave 1.05022 m total motion by default and 0.00012 m with either option. The cube stayed on the voxel floor. A ray still
+  hit it after the walk, and a moving projectile imparted velocity to a body ignored by walkers.
+- The model controller stopped at X = −0.383 m against a 32 cm wide beam, then passed to X = 0.792 m after switching to `Ignore`.
+  The beam moved 0.2 mm. On a 15° incline a cylinder travelled 0.395 m horizontally and reached 7.314 rad/s in 0.7 s with either `Block` or the default.
+- A 0.5 m drop hit the capsule at 3.106 m/s. A rotating bar with zero centre velocity hit at 3.4 m/s at its tip, closing at 2.4 m/s when
+  the walker descended at 1 m/s. The separated, stationary and departing cases reported no hit.
+
+Release checks passed for `tp-physics` (`walker_contacts` and `walker_slope`) and `tp-sdk` (`walker_contacts`).
+No full workspace, visual, multiplayer or performance run. No change to save data or the protocol.

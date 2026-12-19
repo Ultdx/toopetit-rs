@@ -2231,7 +2231,7 @@ impl ModelActors {
         }
         // (its body's own step: the walker; its feet read at the next)
         if let Some(b) = a.body.as_mut() {
-            let mut q = StaticWalkerQueries { cursor: w.statics.cursor() };
+            let mut q = StaticWalkerQueries { cursor: w.statics.cursor(), physics: w.physics };
             b.state.max_slope = a.max_slope.map_or(f64::INFINITY, |d| d.to_radians().tan());
             let m = &mut b.state.moves;
             (m.hoist, m.climb, m.swim, m.traverse, m.rise) = (a.moves.hoist, a.moves.climb, a.moves.swim, a.moves.traverse, a.rise);
