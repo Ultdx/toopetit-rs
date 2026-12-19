@@ -1089,6 +1089,9 @@ impl VoxelRenderer {
         #[cfg(not(target_arch = "wasm32"))]
         let mut report = None;
         let mut slots = crate::own::alias_slots(&self.palette).into_iter();
+        // Debug entries come from the normal alias pool before any distant
+        // or fronded crowns claim it. World palette indices never move.
+        let mask = self.canopy_mask.as_mut().map(|m| m.reserve(&mut slots)).transpose()?;
         if let Some(rt) = self.tree_lod.terrain.as_mut() {
             rt.job.volumes = scene.volumes.clone();
             // (a scene with trees and no fronds of its own: their default ones)
@@ -1101,7 +1104,6 @@ impl VoxelRenderer {
             //  for coarse crown entries so non-fronded bushes/ferns sharing `foliage` are never hidden by `crownAir`)
             if self.options.near_crowns {
                 raw_crowns = rt.job.set_bare(self.foliage.fronded());
-                slots = crate::own::alias_slots(&self.palette).into_iter();
                 let mut map: rustc_hash::FxHashMap<u8, u8> = rustc_hash::FxHashMap::default();
                 let mut rule_aliases: Vec<Option<(u8, u8)>> = Vec::with_capacity(raw_crowns.len());
                 for &c in &raw_crowns {
@@ -1141,7 +1143,6 @@ impl VoxelRenderer {
                 if std::env::var_os("TP_CANOPY_REPORT").is_some_and(|v| v == "1") {
                     report = Some(map);
                 }
-                let mask = self.canopy_mask.as_mut().map(|m| m.reserve(&mut slots)).transpose()?;
                 rt.gpu_gen.set_canopy_debug(&rules, water, crate::tree_lod::STAMPED_MOST + 1, mask);
             }
         }
