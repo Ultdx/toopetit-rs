@@ -491,7 +491,9 @@ pub struct Footing {
     legs: Vec<Leg>,
     places: Vec<FootPlace>,
     eased: Eased,
-    /// The ground under each foot, from its root's level (m).
+    /// Last animated ankles before planting. A foot lifted by the ground must not count as taking off.
+    clip_ankles: Vec<DVec3>,
+    /// The ground under each foot, from the eased height it is drawn at (m).
     under: Vec<f64>,
     down: f64,
     /// Its root at the last step, and how fast it goes (m/s).
@@ -626,20 +628,20 @@ const FOOT_OVER: f64 = 0.4;
 const FOOT_UNDER: f64 = 0.45;
 const SOLE: f64 = 0.09;
 const SOLE_SLOPE: f64 = 0.75;
-/// How fast its hips and its soles come to what they go to (a share a second), how fast the ground under a foot may change (m/s: a slope walked passes under
-/// it as it is, a step's edge in a few images), the pace up to which its feet are all on the ground, and the one from which its clip is left to itself (m/s).
+/// How fast hips, feet and soles follow a change of support (a share a second). Slow steps track the ground directly up to this speed (m/s).
 const FOOT_COMES: f64 = 12.0;
 const FOOT_RISES: f64 = 3.0;
 /// Running, a foot is on the ground while its clip has its ankle no higher than this over where it is standing, and wholly up past this (m): a run's
 /// clip keeps it 2 to 7 cm over it all the while it stands on it.
 const RUN_FOOT_DOWN: f64 = 0.06;
 const RUN_FOOT_UP: f64 = 0.12;
+/// The transition from both feet following the ground to only the supporting foot (m/s).
 const FOOT_PACES: [f64; 2] = [1.6, 4.0];
 
 impl Footing {
     fn of(s: &tp_scene::models::skeleton::SkeletonData) -> Option<Self> {
         let legs = tp_scene::models::feet::legs_of(s);
-        (!legs.is_empty()).then(|| Self { places: vec![FootPlace::default(); legs.len()], eased: Eased::default(), under: vec![0.0; legs.len()], legs, down: 0.0, root: None, pace: 0.0, over: None })
+        (!legs.is_empty()).then(|| Self { places: vec![FootPlace::default(); legs.len()], eased: Eased::default(), clip_ankles: Vec::with_capacity(legs.len()), under: vec![0.0; legs.len()], legs, down: 0.0, root: None, pace: 0.0, over: None })
     }
 }
 
@@ -934,12 +936,17 @@ pub struct ModelActor {
 impl ModelActor {
     /// The skin poses for its clips' times and its aim, then each part's pose for root `p` turned by `yaw` (`posesOf`).
     #[allow(clippy::too_many_arguments)]
-    fn poses_with(&mut self, clip: usize, time: f64, from: i32, from_time: f64, w: f64, p: [f64; 3], yaw: f64, aim: Option<[f64; 2]>, tick: f64) -> Vec<Pose> {
+    fn poses_with(&mut self, clip: usize, time: f64, from: i32, from_time: f64, w: f64, p: [f64; 3], yaw: f64, aim: Option<[f64; 2]>, tick: f64, current: bool) -> Vec<Pose> {
         self.aim_of(aim);
         let posed = match self.poser.as_mut() {
             Some(ps) => {
                 ps.pose(clip, time, from, from_time, w, self.data.scale, &mut self.skin_p, &mut self.skin_q);
-                if let Some(f) = &self.footing {
+                if let Some(f) = &mut self.footing {
+                    // A historical pose for a hit test must not change the next step's support.
+                    if current {
+                        f.clip_ankles.clear();
+                        f.clip_ankles.extend(f.legs.iter().map(|l| ps.head(l.foot, self.data.scale)));
+                    }
                     ps.plant(&f.legs, &f.places, self.data.scale, &mut self.skin_p, &mut self.skin_q);
                 }
                 true
@@ -975,7 +982,7 @@ impl ModelActor {
     fn poses_now(&mut self, tick: u64) -> Vec<Pose> {
         let from = if self.fade_left > 0.0 { self.from } else { -1 };
         let w = if self.fade_left > 0.0 && self.fade > 0.0 { 1.0 - self.fade_left / self.fade } else { 1.0 };
-        self.poses_with(self.clip, self.time, from, self.from_time, w, self.p, self.yaw, self.aim, tick as f64)
+        self.poses_with(self.clip, self.time, from, self.from_time, w, self.p, self.yaw, self.aim, tick as f64, true)
     }
     /// Whether its feet are being put over something, or coming back from it.
     pub(crate) fn goes_over(&self) -> bool {
@@ -1013,11 +1020,13 @@ impl ModelActor {
         let share = if holds { ((FOOT_PACES[1] - f.pace) / (FOOT_PACES[1] - FOOT_PACES[0])).clamp(0.0, 1.0) } else { 0.0 };
         // (running, the foot it stands on: as low as its clip puts it standing, or nearly; the one in the air as its clip has it. Left to the clip at a
         // run, the foot it stood on floated over a slope or went into it)
+        let ankle = |i, leg: &Leg| f.clip_ankles.get(i).copied().unwrap_or_else(|| ps.head(leg.foot, self.data.scale));
         let shares: Vec<f64> = f
             .legs
             .iter()
-            .map(|leg| {
-                let up = ps.head(leg.foot, self.data.scale).y - ps.rest(leg.foot, self.data.scale).y;
+            .enumerate()
+            .map(|(i, leg)| {
+                let up = ankle(i, leg).y - ps.rest(leg.foot, self.data.scale).y;
                 let on = 1.0 - ((up - RUN_FOOT_DOWN) / (RUN_FOOT_UP - RUN_FOOT_DOWN)).clamp(0.0, 1.0);
                 if holds { share.max(on * on * (3.0 - 2.0 * on)) } else { 0.0 }
             })
@@ -1033,11 +1042,11 @@ impl ModelActor {
                 let t = cur.ray(DVec3::new(at.x, root.y + FOOT_OVER, at.z), DVec3::NEG_Y, FOOT_OVER + FOOT_UNDER, false)?.t;
                 (t > 1e-6).then_some(FOOT_OVER - t)
             };
-            for ((leg, to), &share) in f.legs.iter().zip(&mut to).zip(&shares) {
+            for (i, ((leg, to), &share)) in f.legs.iter().zip(&mut to).zip(&shares).enumerate() {
                 if share <= 0.0 {
                     continue;
                 }
-                let at = root + q * ps.head(leg.foot, self.data.scale).with_y(0.0);
+                let at = root + q * ankle(i, leg).with_y(0.0);
                 // (over the edge of what it stands on, its foot stays where its clip has it)
                 let Some(under) = ground(at) else { continue };
                 // (its height the mean of the sole's, a cell's steps smoothed; a step's edge is no slope)
@@ -1051,21 +1060,21 @@ impl ModelActor {
                     (sum, n) = (sum + a + b, n + 2.0);
                     s.clamp(-SOLE_SLOPE, SOLE_SLOPE)
                 });
-                *to = FootPlace { lift: sum / n * share, slope: slopes.map(|s| s * share), ..Default::default() };
+                *to = FootPlace { lift: (sum / n - f.eased.over) * share, slope: slopes.map(|s| s * share), ..Default::default() };
             }
         }
+        // Filter contact changes in the drawn frame. Applying the walker's raw steps after filtering would put the jolts back in.
+        let come = (FOOT_COMES * dt).min(1.0);
+        let plant = share + (1.0 - share) * come;
         for (is, to) in f.under.iter_mut().zip(&to) {
-            *is += (to.lift - *is).clamp(-FOOT_RISES * dt, FOOT_RISES * dt);
+            *is += ((to.lift - *is) * plant).clamp(-FOOT_RISES * dt, FOOT_RISES * dt);
         }
-        // (three times as fast at a run: a step stands 0.15 s on the ground, and the body had not come down when it left it)
-        let come = (FOOT_COMES * (3.0 - 2.0 * share) * dt).min(1.0);
-        // (the body as low as the feet it stands on need: a foot in the air at a run lowers it none)
-        let down = f.under.iter().zip(&shares).fold(0.0f64, |d, (u, s)| d.max(-u * s));
+        // A foot taking off has its target back at zero. Let the hips follow that release at the same rate.
+        let down = f.under.iter().fold(0.0f64, |d, u| d.max(-u));
         f.down += (down - f.down) * come;
-        for (((is, to), under), &share) in f.places.iter_mut().zip(&to).zip(&f.under).zip(&shares) {
+        for ((is, to), under) in f.places.iter_mut().zip(&to).zip(&f.under) {
             // (from its hips as they are now)
-            // (on the ground itself where they are put there; with the body where the clip is left to itself)
-            is.lift = under + f.down - f.eased.over * share;
+            is.lift = under + f.down;
             (0..2).for_each(|k| is.slope[k] += (to.slope[k] - is.slope[k]) * come);
         }
         // Over something: where it goes over it, then little by little its clip's.
@@ -1253,7 +1262,7 @@ impl ModelActor {
         };
         let dt = (tick - v[e]) / 60.0;
         let aim = if v[e + 11].is_nan() { None } else { Some([v[e + 11], v[e + 12]]) };
-        Some(self.poses_with(v[e + 5] as usize, v[e + 6] + dt * v[e + 7], v[e + 8] as i32, v[e + 9] + dt * v[e + 7], v[e + 10], p, v[e + 4] + turn * f, aim, tick))
+        Some(self.poses_with(v[e + 5] as usize, v[e + 6] + dt * v[e + 7], v[e + 8] as i32, v[e + 9] + dt * v[e + 7], v[e + 10], p, v[e + 4] + turn * f, aim, tick, false))
     }
     /// Part `k`'s index by name.
     pub fn part_index(&self, name: &str) -> Option<usize> {
@@ -2946,7 +2955,7 @@ impl ModelActors {
             return;
         }
         a.time += dt * a.speed;
-        let poses = a.poses_with(a.follow as usize, a.time, -1, 0.0, 1.0, a.p, a.yaw, a.aim, tick as f64);
+        let poses = a.poses_with(a.follow as usize, a.time, -1, 0.0, 1.0, a.p, a.yaw, a.aim, tick as f64, false);
         for k in 0..a.parts.len() {
             let up = a.parents[k];
             if up < 0 {

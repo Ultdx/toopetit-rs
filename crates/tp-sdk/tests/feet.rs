@@ -175,3 +175,75 @@ fn on_level_ground_and_unasked_its_clips_are_left_as_they_are() {
     // (its root stays where its walker has it: what it walks, hits and is told by does not change)
     assert_eq!(parts(true, 0.6).1, parts(false, 0.6).1);
 }
+
+/// A run over 25 cm slabs, level, up and down. Subtract the grade to measure the motion that the step adds to the clip.
+#[test]
+fn running_over_shallow_steps_keeps_the_hips_and_legs_steady() {
+    let source = FsAssetSource::new(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes")));
+    let mut scene = load_scene("test-shore", &source).unwrap();
+    let d = &mut scene.description;
+    (d.actors, d.water, d.terrain) = (None, None, None);
+    let slab = d.objects[0].clone();
+    let peak = |heights: &[[f64; 5]]| {
+        [0, 1, 2, 3, 4].map(|i| heights.windows(3).map(|w| (w[2][i] - 2.0 * w[1][i] + w[0][i]).abs()).fold(0.0, f64::max))
+    };
+    let mut sample = |rise: f64, rewind: bool| {
+        scene.description.objects = (-5..=36).map(|k| {
+            let mut s = slab.clone();
+            s.id = format!("slab-{k}");
+            s.dims = Some([25, 20, 200]);
+            s.position = [k as f64 * 0.25, k as f64 * rise - 0.2, -1.0];
+            s
+        }).collect();
+        let mut world = VoxelWorld::from_loaded_scene(&scene);
+        world.focus = DVec3::ZERO;
+        world.refresh_statics();
+        spawn_character(&mut world, "hero", "human", Some("idle"), DVec3::Y * 0.1, 90.0).unwrap();
+        let mut ctl = CharacterController::new("hero");
+        ctl.paces.run = 4.5;
+        run(&mut world, &mut ctl, &Controls::default(), 0.5);
+        let c = Controls { forward: 1.0, yaw: std::f64::consts::FRAC_PI_2, ..Default::default() };
+        // Keep the clip at its authored cadence. The test model has no pace metadata.
+        run(&mut world, &mut ctl, &c, FIXED_DT);
+        world.model_actors.list[0].speed = 1.0;
+        run(&mut world, &mut ctl, &c, 23.0 * FIXED_DT);
+        let a = &world.model_actors.list[0];
+        let parts = ["hips", "legR"].map(|name| a.parts[a.part_index(name).unwrap()]);
+        let start = a.p[0];
+        let mut heights = Vec::with_capacity(82);
+        for _ in 0..82 {
+            run(&mut world, &mut ctl, &c, FIXED_DT);
+            let a = &world.model_actors.list[0];
+            let [hips, leg] = parts.map(|i| {
+                let o = &world.objects[i];
+                o.position + o.rotation * (o.volume.dims.as_dvec3() * 0.005)
+            });
+            // The test model has no separate foot part. Track its ankle and the centres of the two rigid parts.
+            let points = [DVec3::from_array(a.p), a.drawn_at(), hips, leg, a.ankles()[1]];
+            heights.push(points.map(|p| (p.y - p.x * rise / 0.25) * 1000.0));
+            if rewind {
+                world.model_actors.list[0].poses_at(world.tick as f64 - 6.5).unwrap();
+            }
+        }
+        let speed = (world.model_actors.list[0].p[0] - start) / (82.0 * FIXED_DT);
+        assert!(speed > 4.45, "grade {}: {speed} m/s", rise / 0.25);
+        let peaks = peak(&heights);
+        println!("grade {:.2}, peak second differences in mm (walker, eased, hips, right shin and ankle): {peaks:.2?}", rise / 0.25);
+        heights
+    };
+    let [flat, up, down] = [0.0, 0.05, -0.05].map(|rise| sample(rise, false));
+    // A hit test that poses the actor several frames in the past must not change its next support.
+    let rewound = sample(0.05, true);
+    for (a, b) in up.iter().zip(&rewound) {
+        assert_eq!(a, b);
+    }
+    for grade in [up, down] {
+        // Subtract the same frame on level ground. The clip has sharp changes of its own at its keyframes.
+        let delta: Vec<_> = grade.iter().zip(&flat).map(|(a, b)| std::array::from_fn(|i| a[i] - b[i])).collect();
+        let [walker, eased, hips, shin, ankle] = peak(&delta);
+        println!("extra motion in mm: walker {walker:.2}, eased {eased:.2}, hips {hips:.2}, shin {shin:.2}, ankle {ankle:.2}");
+        assert!((walker - 50.0).abs() < 1.0 && eased < 7.0);
+        assert!(peak(&grade)[2] <= peak(&flat)[2] + 5.0, "hips: {:?}", peak(&grade));
+        assert!(hips < 12.0 && shin < 20.0 && ankle < 20.0, "extra motion: {:?}", peak(&delta));
+    }
+}

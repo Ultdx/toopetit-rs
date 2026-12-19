@@ -6335,3 +6335,25 @@ same bound now changes nothing (`Atlas::bound`).
 **The regions' bytes a scene gives stay** (`terrain.regionBytes`, the game's ask). The regional bytes followed the scene's own entries: the game's
 21 new common matters would have moved them all, and its saves read another matter in each. A scene may now give each its byte by name, past its
 own entries; one entry more of its own or of a region moves none, and what a region needs more is refused by name with the next byte free.
+
+### Session 77 — 19/12/2026 — Steady footing on shallow steps
+
+The previous step's bent legs could make the next step release support. `Footing` now samples the animation before planting the feet and filters ground
+height relative to the eased root. An old pose queried between steps leaves the next support unchanged. The public API and the walker's path are unchanged.
+
+`tp-sdk/tests/feet.rs` runs the built-in humanoid at 4.5 m/s, at its clip's native cadence, over 25 cm slabs with 0 or ±5 cm rise. After 24 steps,
+82 samples at 60 Hz give the peak absolute second difference of height in mm, with the grade removed. The foot shares the shin's part, so the last
+measurement uses the ankle. The first two measurements use the centres of the parts.
+
+| Part | Level, before → after | Up, before → after | Down, before → after |
+| --- | --- | --- | --- |
+| Hips | 8.39 → 8.47 | 43.07 → 9.46 | 44.12 → 11.17 |
+| Right shin | 30.88 → 30.87 | 46.46 → 42.97 | 52.84 → 26.74 |
+| Right ankle | 44.60 → 44.60 | 59.58 → 58.10 | 62.16 → 40.07 |
+
+Subtracting the matching frame of the level run isolates the additional motion. Its peaks uphill and downhill are 7.75 and 7.69 mm at the hips,
+17.89 and 11.90 mm at the shin, 13.97 and 15.85 mm at the ankle. The walker still steps 50 mm. A faster response left a peak of 18.98 mm at the hips uphill.
+There is a trade-off on continuous 20° slopes at 4.2 m/s. Mean supporting ankle height differs from level by 1.2 cm across, 1.1 cm up and 2.7 cm down
+(previous record 0.3, 2.8 and 1.3 cm). All remain within the 3 cm limit.
+
+Checks passed in release mode for `tp-sdk` (`feet`, `stride`) and `tp-world` (`model_actors::eased`). No visual review, full workspace run or timing benchmark.
