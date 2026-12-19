@@ -20,6 +20,42 @@ The same keys are read in a scene's model, in a baked file (`voxel-model/1`: a s
 **What the world knows stays the rigid parts.** Physics, ragdolls, cuts, blasts, queries and the network have nothing of a skin or of a cloth. Each
 machine draws its own, and nothing is read back from the GPU.
 
+## Walking capsules and dynamic bodies
+
+A game's simulation can choose how a live dynamic body responds to all walkers. Set the response on the authoritative world before its next step.
+For a jointed assembly, set it on each body that needs it. The call returns false for a missing or non-dynamic handle.
+
+```rust
+use tp_physics::WalkerResponse;
+
+if let Some(body) = world.objects[id].body {
+    world.physics.set_walker_response(body, WalkerResponse::Block);
+}
+```
+
+| Response | Effect |
+| --- | --- |
+| `Push` (default) | Ordinary kinematic capsule. The walker can push the body. Also restores the default after a change. |
+| `Ignore` | All walking capsules pass through the body. Voxel ground contacts, other bodies, dynamic projectiles and rays still work. |
+| `Block` | A horizontal capsule sweep stops a walk 3 mm short of the body's solid shapes. Gravity, rotation and impacts on the walker still apply. |
+
+The choice survives rebuilding a body's voxel shapes. Removing a body clears it. Apply it again to new handles, including after loading.
+Walking capsules use Rapier group 32 as their sole membership. Reserve that bit when supplying custom collision groups.
+Both actor controllers call `PhysicsEngine::walker_displacement` from `WalkerQueries::displacement`. Custom query providers can forward the call in the same way.
+The trait default returns the requested displacement. The sweep uses the last Rapier broad phase. New shapes become visible after a physics step.
+It limits ordinary horizontal motion, including sliding sideways. It provides no moving platforms, vertical support, or special traversal over dynamic bodies.
+
+After stepping, call `world.physics.walker_impact(walker, body)` for a blocking body and a `&tp_physics::Character`
+(for example, `actor.body.as_ref()` when present). Read it before the next step or a change of response. The result is the contact with greatest
+closing speed in the last step. It requires a positive solver impulse and an approaching body. A speculative contact also has to close within
+that step. The point is the solver location in world metres and the unit normal points from the body toward the walker.
+
+- `normal_speed` projects the body's incoming point velocity, including angular velocity crossed with the lever arm, onto the normal (m/s).
+- `closing_speed` also subtracts the capsule velocity along that normal (m/s).
+- `impulse` is the normal impulse at this contact (N s). The game chooses thresholds and handles repeated contacts over consecutive steps.
+
+The response and contact sample are local to the physics engine. See [networking](networking.md) for what travels to the client.
+
 ## Off the ground: `hoist`, `climb`, `swim`, `traverse` (`tp_physics::walker_moves`, `crossing`)
 
 What a character may do where walking ends, each one `null` by default: given with it (`actor-spawn/v1`, a scene's actor), changed at any time (`actor/v1`), or

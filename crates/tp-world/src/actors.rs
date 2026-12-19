@@ -93,6 +93,7 @@ impl Actor {
 
 pub(crate) struct StaticWalkerQueries<'a> {
     pub(crate) cursor: StaticCursor<'a>,
+    pub(crate) physics: &'a PhysicsEngine,
 }
 
 impl<'a> WalkerQueries for StaticWalkerQueries<'a> {
@@ -100,6 +101,10 @@ impl<'a> WalkerQueries for StaticWalkerQueries<'a> {
         let (lo, hi) = walker_area(w, dt);
         self.cursor.prepare(lo, hi, true, |_| false, true);
         self.cursor.relief_only(lo, hi)
+    }
+
+    fn displacement(&self, w: &WalkerState, axis: usize, d: f64) -> f64 {
+        self.physics.walker_displacement(w, axis, d)
     }
 
     fn sweep_clear(&mut self, w: &WalkerState, axis: usize, d: f64) -> bool {
@@ -550,6 +555,7 @@ impl Actors {
                     };
                     let mut q = StaticWalkerQueries {
                         cursor: static_matter.cursor(),
+                        physics,
                     };
                     walk_step(&mut actor.character.state, &mut q, dt);
                     actor

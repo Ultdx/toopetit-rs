@@ -40,6 +40,7 @@ pub mod structure;
 pub mod vehicles;
 pub mod voxel_contacts;
 pub mod walker;
+mod walker_contacts;
 pub mod crossing;
 pub mod walker_moves;
 pub mod water_particles;
@@ -144,6 +145,7 @@ pub use voxel_contacts::{
 };
 pub use crossing::{CROSSED_HEIGHT, CROSSED_THICK, Cross, Gesture, TRAVERSES, Traverse};
 pub use walker_moves::{Climb, Haul, Medium, Moves, Swim};
+pub use walker_contacts::{WalkerImpact, WalkerResponse};
 pub use walker::{
     Character, InputSchedule, WalkerInput, WalkerQueries, WalkerState, capsule_near, capsule_ray,
     sweep_box, walk_step, walker_area,

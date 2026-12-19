@@ -37,6 +37,7 @@ in millimetres from the client's origin. Kinds: server→client `state`, `welcom
 | Scene and scattered objects changed (cut, blasted, felled) | `objects` whole once, then `object-bricks` | reliable | the client's own made again in place (its id kept) |
 | Regional objects (the galleon, the lighthouse, players' constructions) | `regional` (their edited bricks only), `regional-bricks` | reliable | `load_bricks` on the client's own; a construction another made is made first |
 | Object bricks changed | `object-bricks` | reliable | replaced in the mirror's volume (revision bumped: drawn again) |
+| Walker response and impact sample ([characters](characters.md)) | local to live rigid bodies | none | The server applies the response again on body creation or reload. Mirrors and late joiners receive the resulting poses. Predicted blocking needs a corresponding local body and policy. |
 | Poses of what moves (not an animated actor's parts) | `poses` | latest value, priority + dead reckoning | interpolated (below) |
 | Objects gone | `end` | reliable | removed |
 | The relief displaced in volume (`displacement`, Session 50) | never | — | made again, cell for cell (`tests/cliffs.rs`) |
