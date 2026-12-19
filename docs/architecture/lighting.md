@@ -133,7 +133,22 @@ The check in `glow_over_water.rs` uses a single row of foreground pixels against
 The scene controls water through its existing `environment.weather` fields. `wind` is the speed in m/s,
 `windDir` the angle in radians from +X toward +Z, and `gust` the dimensionless modulation. The defaults
 are 0, 0.3 and 0.4. Setting `sea` fixes the swell multiplier independently of wind speed. The prevailing
-direction still turns the physical swell. Changing `windDir` can therefore change how a boat moves.
+direction sets the direction of travel of the physical swell. For example, 0.3 radians carries the
+crests approximately along (+0.955, +0.296) in the XZ plane. The individual waves spread about that
+heading. Set the base direction once for the whole sea.
+
+`VoxelWorld::play_water` enables `ShallowWater::varied_swell`. The game host uses this mode and copies the
+flag to the renderer during the initial sync. With this mode the four longest waves keep their offshore
+phase, k·p − ωt, even where the nearest shore changes. A point at least 6 m from land has its open-water
+height. Over the final 6 m a small change in path bends the swell. For distance d in metres, the extra
+path is 0.30 × (1 − d/6)² m. Its slope vanishes at the outer edge. This uses distance as a proxy for
+shallow water. The model has no depth survey or simulated diffraction around an island.
+
+The same phases reach `VoxelWorld::sea_wave_at`, floating bodies, the immersion test and the sea mesh
+at its resolved wavelengths. The mean level, offshore amplitudes and fade to still water are unchanged.
+Inside the previous 90 m band, instantaneous heights can change. Outside it they are unchanged.
+Standalone callers of `tp_physics::sea_wave` and `sea_wave_varied(..., false)` keep the reference spectrum
+with concentric coastal waves. Use `sea_wave_varied(..., true)` for the playable swell.
 
 The three scales of small ripples use the weather's integrated drift in world metres. Each noise domain
 and its motion rotate together. The same two gust phases used along the wind by grass vary their strength.
@@ -144,9 +159,9 @@ per 1080 lines of image height.
 
 - On the sea the twelve waves still displace the same vertices. Their optical normals use a finite crest
   length and two irregular bands. A wave seen at fraction f contributes f² of its slope variance. The
-  remaining 1 − f² widens the solar glint. A short incoming roller uses the shore distance field within
-  six metres. Its crest contributes to the local foam set by `water.sea.foam`. It changes only the
-  drawing, leaving hulls, buoyancy, water depth and the test for an immersed eye unchanged.
+  remaining 1 − f² widens the solar glint. A short optical roller appears within 6 m of shore where
+  the swell approaches land. Its crest contributes to the local foam set by `water.sea.foam`.
+  This roller adds no displacement to the physical wave or the mesh.
 - Lakes use smaller ripples and omit beach lapping. A slow flow blends into the still field. Standing
   river segments turn through the bisector at each bend. Speed still follows each segment's slope.
   The water tiles keep their simulated currents when available. Turbidity follows the scene's existing

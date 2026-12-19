@@ -2,16 +2,16 @@
 //! renderer (the same terms in `sea.wgsl`, their phases by `wave_phases`). Each wave: its direction (radians), its wavelength (m),
 //! its amplitude (m) and its phase; its speed from deep water's dispersion (ω = √(g k)). Time in seconds, never wrapped.
 //!
-//! Near the shore (its distance d, m, from the sea's map: `SeaMap::distance`) the `SHORE_WAVES` longest turn toward it, their
-//! crests along the lines of equal distance, coming in, and every wave dies over the last `SHORE_CALM` metres.
+//! In play the swell crosses the map on its offshore heading, bending a little
+//! in the final six metres. All waves fade to zero as they meet the shore.
 
 use std::sync::OnceLock;
 
 const G: f64 = 9.81;
 /// The wind's direction (radians): the waves spread around it.
 pub const SEA_WIND: f64 = 0.3;
-/// The waves turned toward the shore (the swell), between `SHORE_NEAR` and `SHORE_FAR` m from it, all gone at the shore over
-/// `SHORE_CALM` m.
+/// The longest waves. Only the original reference model aligns these to
+/// shore contours between `SHORE_NEAR` and `SHORE_FAR` metres.
 pub const SHORE_WAVES: usize = 4;
 pub const SHORE_NEAR: f64 = 30.0;
 pub const SHORE_FAR: f64 = 90.0;
@@ -104,14 +104,20 @@ pub fn sea_wave(x0: f64, z0: f64, t: f64, shore: f64, wind: Option<[f64; 3]>) ->
     sea_wave_varied(x0, z0, t, shore, wind, false)
 }
 
-/// [`sea_wave`], its swell changing over the sea when `varied` ([`swell_fields`]; the port's: the oracle's waves are the same everywhere).
+/// With `varied`, use the travelling swell of play ([`swell_fields`]).
+/// Otherwise preserve the reference [`sea_wave`] at every shore distance.
 pub fn sea_wave_varied(x0: f64, z0: f64, t: f64, shore: f64, wind: Option<[f64; 3]>, varied: bool) -> f64 {
     let (x, z) = match wind {
         Some([c, s, _]) => (x0 * c + z0 * s, z0 * c - x0 * s),
         None => (x0, z0),
     };
     let scale = 2.0 / (1.0 - (-2.0f64).exp());
-    let near = 1.0 - smooth(SHORE_NEAR, SHORE_FAR, shore);
+    let oracle_mix = if varied { 0.0 } else { 1.0 - smooth(SHORE_NEAR, SHORE_FAR, shore) };
+    // A continuous extra path (m), not a second clock tied to the nearest
+    // coast. Its slope is at most 0.10 per metre of shore distance and
+    // zero at the outer edge (sea.wgsl:shoalPath, shoalSlope).
+    let u = if varied { (1.0 - shore / SHORE_CALM).clamp(0.0, 1.0) } else { 0.0 };
+    let path = 0.30 * u * u;
     let calm = smooth(0.0, SHORE_CALM, shore);
     let mut h = 0.0;
     // (the same fields finer, about 70 m for the swell's four and 20 m for the others: each wave's phase wanders by its own mix of them and
@@ -138,9 +144,10 @@ pub fn sea_wave_varied(x0: f64, z0: f64, t: f64, shore: f64, wind: Option<[f64; 
         let (g, m, a, b) = if i < SHORE_WAVES { (long, mid, 1.3, 0.3) } else { (short, fine, 1.5, 0.6) };
         let dot = |v: [f64; 3]| m[0] * v[0] + m[1] * v[1] + m[2] * v[2];
         let (gain, shift) = ((1.0 + 0.45 * g[i % 3]) * (1.0 + b * dot(ENVELOPE[i])).max(0.0), 1.6 * g[(i + 1) % 3] + a * dot(WANDER[i]));
-        let mut e = (tp_math::js_sin(q.dx * x + q.dz * z - q.w * t + q.phase + shift) - 1.0).exp() - MEAN;
-        if i < SHORE_WAVES && near > 0.0 {
-            e = e * (1.0 - near) + ((tp_math::js_sin(q.k * shore + q.w * t + q.phase + shift) - 1.0).exp() - MEAN) * near;
+        let bend = if i < SHORE_WAVES { q.k * path } else { 0.0 };
+        let mut e = (tp_math::js_sin(q.dx * x + q.dz * z - q.w * t + bend + q.phase + shift) - 1.0).exp() - MEAN;
+        if i < SHORE_WAVES && oracle_mix > 0.0 {
+            e = e * (1.0 - oracle_mix) + ((tp_math::js_sin(q.k * shore + q.w * t + q.phase + shift) - 1.0).exp() - MEAN) * oracle_mix;
         }
         h += q.amp * scale * e * gain;
     }

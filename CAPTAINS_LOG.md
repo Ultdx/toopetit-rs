@@ -6466,3 +6466,19 @@ currents and camera-relative refraction share the existing optics. See [water mo
 - No changes to buoyancy, the water level, terrain masks, hull tests, reflection tracing or absorption.
   No device, frame timing, full workspace or visual test. Check a low sun offshore, a shallow cove,
   lake and river boundaries, moving hulls and the waterline in both directions on the target device.
+
+### Session 85 — 19/12/2026 — Offshore swell through a channel
+
+In play the four long waves keep their offshore phase. A small continuous path correction bends
+them over the last six metres, with its derivative in the optical slope. The short roller faces the
+incoming swell. The original reference spectrum remains available. See [water motion](docs/architecture/lighting.md).
+
+- Two islands, 32 m apart at the narrowest point, seven stations and 96 times. Before the change the
+  average heading relative to the wind was −72.15° and +84.78° on either side of the channel and
+  −179.92° and −173.40° in the lee. The maximum difference from open-water height was 0.249630 m.
+  After the change the largest average error was 2.58°, or 5.46° with the test rotated by 90°.
+  No reversals in 56 intervals of 24 samples. Open-water height was identical from six metres out.
+  In a separate shore sample the bend itself changed the faded height by at most 2.844 mm.
+- Four release CPU tests in `tp-physics` (`varied_swell`, `waves_oracle`) and seven in `tp-render`
+  (`water::tests`) passed. Naga checked the five water shaders, including constant evaluations
+  of the bend and the roller's exposure. No GPU, visual comparison, frame timing or full workspace run.

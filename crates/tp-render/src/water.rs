@@ -988,13 +988,40 @@ mod tests {
     fn scalar(name: &str, inputs: &str) -> f32 {
         let start = SEA.find(&format!("fn {name}(")).unwrap();
         let body = SEA[start..].split_once('{').unwrap().1.split_once('}').unwrap().0;
-        let code = format!("{} {}", inputs, body.replace("return ", "const result: f32 = "));
+        let code = format!("{} {}", inputs, body.replace("let ", "const ").replace("return ", "const result: f32 = "));
         let module = naga::front::wgsl::parse_str(&code).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&code)));
         let init = module.constants.iter().find(|(_, c)| c.name.as_deref() == Some("result")).unwrap().1.init;
         let naga::Expression::Literal(naga::Literal::F32(value)) = module.global_expressions[init] else {
             panic!("expected a constant scalar");
         };
         value
+    }
+
+    #[test]
+    fn shallow_refraction_keeps_the_incoming_phase_and_the_roller_faces_the_swell() {
+        let path = |d: f32| scalar("shoalPath", &format!("const d = {d:?};"));
+        let slope = |d: f32| scalar("shoalSlope", &format!("const d = {d:?};"));
+        for d in [6.0, 10.0, 30.0, 60.0, 90.0, 150.0] {
+            assert_eq!(path(d), 0.0);
+            assert_eq!(slope(d), 0.0);
+        }
+        for d in [0.25, 1.0, 3.0, 5.75] {
+            let measured = (path(d + 0.01) - path(d - 0.01)) / 0.02;
+            assert!((slope(d) - measured).abs() < 1e-5);
+            assert!((-0.10..0.0).contains(&measured));
+        }
+        let exposure = |x: f32, z: f32, c: f32, s: f32| {
+            scalar("rollerIncidence", &format!("const gradient = vec2f({x:?}, {z:?}); const turn = vec2f({c:?}, {s:?});"))
+        };
+        assert!(exposure(-1.0, 0.0, 1.0, 0.0) > 0.95);
+        assert!(exposure(1.0, 0.0, 1.0, 0.0) < 0.0);
+        assert!(exposure(0.0, -1.0, 0.0, 1.0) > 0.95);
+        assert!(exposure(0.0, 1.0, 0.0, 1.0) < 0.0);
+        // The four displaced heights keep the offshore clock's sign.
+        assert_eq!(SEA.matches(" * path").count(), 4);
+        assert_eq!(SEA.matches(" * bend)").count(), 4);
+        assert_eq!(SEA.matches(" - V.waves[0]").count(), 4);
+        assert!(SEA.contains("let oracleMix = select(1.0 - smoothstep(30.0, 90.0, shore.x), 0.0, varied);"));
     }
 
     #[test]

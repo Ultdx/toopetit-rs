@@ -622,11 +622,18 @@ fn seaFacets(p: vec2f, foot: vec2f, k: f32, w: vec4f) -> vec3f {
   let lost = 0.5 * (lostPower(a) + lostPower(b)) * 0.016251 * k * k;
   return vec3f(ordered * w.yz + sqrt(scattered) * 0.043 * k * slope, mix(lost, w.w, ordered * ordered));
 }
-// A short incoming roller. Its optical slope and foam share the same broken
-// crest. There is no displacement of the surface used by the depth pass.
+// The prevailing heading is the turn of the reference spectrum (0.3 rad
+// from +X towards +Z). The distance gradient points away from land.
+fn rollerIncidence(gradient: vec2f, turn: vec2f) -> f32 {
+  let heading = vec2f(0.9553365 * turn.x - 0.2955202 * turn.y, 0.2955202 * turn.x + 0.9553365 * turn.y);
+  return -dot(heading, gradient);
+}
+// A short local roller on the exposed side of a shore. Its optical slope
+// and foam share the same broken crest, with no change to depth.
 fn shoreRoll(p: vec2f, shore: vec3f, foot: f32, wind: f32) -> vec3f {
   let reach = smoothstep(0.12, 0.85, shore.x) * (1.0 - smoothstep(2.5, 6.0, shore.x));
-  let amount = reach * (1.0 - smoothstep(0.18, 0.7, foot)) * min(1.0, wind * 1.8);
+  let exposed = smoothstep(0.0, 0.65, rollerIncidence(shore.yz, P.seaWind.xy));
+  let amount = reach * exposed * (1.0 - smoothstep(0.18, 0.7, foot)) * min(1.0, wind * 1.8);
   if (amount <= 0.0) { return vec3f(0.0); }
   let breakup = snoise(p * 0.29 + V.drift[4].zw).x;
   let phase = 1.68 * shore.x + V.waves[1].x + 1.2 * breakup;
@@ -634,6 +641,16 @@ fn shoreRoll(p: vec2f, shore: vec3f, foot: f32, wind: f32) -> vec3f {
   let strength = amount * smoothstep(-0.45, 0.33, breakup + 0.18);
   let normal = shore.yz / max(1.0, length(shore.yz));
   return vec3f(0.16 * strength * wave * wave * cos(phase) * normal, strength * smoothstep(0.72, 0.99, wave));
+}
+// Extra path in metres and its derivative with respect to distance from
+// land. As in tp_physics::sea_wave_varied, both vanish at the outer edge.
+// One continuous phase keeps the swell travelling across narrow channels.
+fn shoalPath(d: f32) -> f32 {
+  let u = clamp(1.0 - d / 6.0, 0.0, 1.0);
+  return 0.30 * u * u;
+}
+fn shoalSlope(d: f32) -> f32 {
+  return -0.10 * clamp(1.0 - d / 6.0, 0.0, 1.0);
 }
 // The sea's waves at p0: height, slope (x, z) and the slope's variance of the waves too fine for the pixel (w). foot: the pixel's footprint
 // across the view and along it (m) and the view's direction on the water (z, w); each wave faded by the footprint along its own direction
@@ -647,11 +664,15 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   let shore = vec3f(shore0.x, shore0.y * wc + shore0.z * ws, shore0.z * wc - shore0.y * ws);
   let fr = vec2f(foot.z * wc + foot.w * ws, foot.w * wc - foot.z * ws);
   let a2 = foot.x * foot.x; let b2 = max(foot.y * foot.y - a2, 0.0);
-  let near = 1.0 - smoothstep(30.0, 90.0, shore.x);
+  // Only the original, unvaried reference spectrum uses concentric waves.
+  let varied = V.swell.x > 0.0;
+  let oracleMix = select(1.0 - smoothstep(30.0, 90.0, shore.x), 0.0, varied);
+  let path = select(0.0, shoalPath(shore.x), varied);
+  let bend = select(0.0, shoalSlope(shore.x), varied) * shore.yz;
   let calm = smoothstep(0.0, 6.0, shore.x);
   var gl = vec3f(0.0); var gs = vec3f(0.0);
   var gm = vec3f(0.0); var gf = vec3f(0.0);
-  if (V.swell.x > 0.0) {
+  if (varied) {
     gl = swellFields(p0); gs = swellFields(p0 * 2.7);
     // (the same fields finer, about 70 m for the swell's four, 20 m for the others: each wave's phase wanders by its own mix of them and its height
     // with another, so no two waves stay in step: the swell's beats were straight lines meeting at one point on the horizon, the shorter waves'
@@ -671,13 +692,13 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
     let g = 1.0 + 0.45 * gl.x;
     lost += lostPower(f) * g * g * 8.343e-4;
     if (f > 0.0) {
-      let ph = 0.421710 * p.x + 0.153562 * p.y - V.waves[0][0] + 1.276995 + 1.6 * gl.y + 1.3 * dot(gm, vec3f(0.8798, 0.0000, 0.4754));
+      let ph = 0.421710 * p.x + 0.153562 * p.y - V.waves[0][0] + 0.448799 * path + 1.276995 + 1.6 * gl.y + 1.3 * dot(gm, vec3f(0.8798, 0.0000, 0.4754));
       let e = exp(sin(ph) - 1.0) * 0.196170;
-      var w = vec3f(e - 0.091368, 0.421710 * cos(ph) * e, 0.153562 * cos(ph) * e);
-      if (near > 0.0) {
+      var w = vec3f(e - 0.091368, (vec2f(0.421710, 0.153562) + 0.448799 * bend) * cos(ph) * e);
+      if (oracleMix > 0.0) {
         let sp = 0.448799 * shore.x + V.waves[0][0] + 1.276995 + 1.6 * gl.y + 1.3 * dot(gm, vec3f(0.8798, 0.0000, 0.4754));
         let se = exp(sin(sp) - 1.0) * 0.196170;
-        w = mix(w, vec3f(se - 0.091368, 0.448799 * cos(sp) * se * shore.yz), near);
+        w = mix(w, vec3f(se - 0.091368, 0.448799 * cos(sp) * se * shore.yz), oracleMix);
       }
       h += f * g * (1.0 + 0.30 * dot(gm, vec3f(0.3840, 0.5980, -0.7035))) * w;
     }
@@ -688,13 +709,13 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
     let g = 1.0 + 0.45 * gl.y;
     lost += lostPower(f) * g * g * 9.047e-4;
     if (f > 0.0) {
-      let ph = 0.480560 * p.x + 0.338704 * p.y - V.waves[0][1] + 3.399549 + 1.6 * gl.z + 1.3 * dot(gm, vec3f(-0.5520, 0.5057, 0.6629));
+      let ph = 0.480560 * p.x + 0.338704 * p.y - V.waves[0][1] + 0.587927 * path + 3.399549 + 1.6 * gl.z + 1.3 * dot(gm, vec3f(-0.5520, 0.5057, 0.6629));
       let e = exp(sin(ph) - 1.0) * 0.155938;
-      var w = vec3f(e - 0.072630, 0.480560 * cos(ph) * e, 0.338704 * cos(ph) * e);
-      if (near > 0.0) {
+      var w = vec3f(e - 0.072630, (vec2f(0.480560, 0.338704) + 0.587927 * bend) * cos(ph) * e);
+      if (oracleMix > 0.0) {
         let sp = 0.587927 * shore.x + V.waves[0][1] + 3.399549 + 1.6 * gl.z + 1.3 * dot(gm, vec3f(-0.5520, 0.5057, 0.6629));
         let se = exp(sin(sp) - 1.0) * 0.155938;
-        w = mix(w, vec3f(se - 0.072630, 0.587927 * cos(sp) * se * shore.yz), near);
+        w = mix(w, vec3f(se - 0.072630, 0.587927 * cos(sp) * se * shore.yz), oracleMix);
       }
       h += f * g * (1.0 + 0.30 * dot(gm, vec3f(-0.9654, -0.2551, 0.0540))) * w;
     }
@@ -705,13 +726,13 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
     let g = 1.0 + 0.45 * gl.z;
     lost += lostPower(f) * g * g * 9.810e-4;
     if (f > 0.0) {
-      let ph = 0.732581 * p.x + 0.237716 * p.y - V.waves[0][2] + 5.415655 + 1.6 * gl.x + 1.3 * dot(gm, vec3f(0.0816, -0.9295, -0.3597));
+      let ph = 0.732581 * p.x + 0.237716 * p.y - V.waves[0][2] + 0.770184 * path + 5.415655 + 1.6 * gl.x + 1.3 * dot(gm, vec3f(0.0816, -0.9295, -0.3597));
       let e = exp(sin(ph) - 1.0) * 0.123957;
-      var w = vec3f(e - 0.057734, 0.732581 * cos(ph) * e, 0.237716 * cos(ph) * e);
-      if (near > 0.0) {
+      var w = vec3f(e - 0.057734, (vec2f(0.732581, 0.237716) + 0.770184 * bend) * cos(ph) * e);
+      if (oracleMix > 0.0) {
         let sp = 0.770184 * shore.x + V.waves[0][2] + 5.415655 + 1.6 * gl.x + 1.3 * dot(gm, vec3f(0.0816, -0.9295, -0.3597));
         let se = exp(sin(sp) - 1.0) * 0.123957;
-        w = mix(w, vec3f(se - 0.057734, 0.770184 * cos(sp) * se * shore.yz), near);
+        w = mix(w, vec3f(se - 0.057734, 0.770184 * cos(sp) * se * shore.yz), oracleMix);
       }
       h += f * g * (1.0 + 0.30 * dot(gm, vec3f(0.6263, -0.3287, 0.7069))) * w;
     }
@@ -722,13 +743,13 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
     let g = 1.0 + 0.45 * gl.x;
     lost += lostPower(f) * g * g * 1.064e-3;
     if (f > 0.0) {
-      let ph = 0.986753 * p.x + 0.210428 * p.y - V.waves[0][3] + 0.460402 + 1.6 * gl.y + 1.3 * dot(gm, vec3f(0.4405, 0.5745, -0.6898));
+      let ph = 0.986753 * p.x + 0.210428 * p.y - V.waves[0][3] + 1.008941 * path + 0.460402 + 1.6 * gl.y + 1.3 * dot(gm, vec3f(0.4405, 0.5745, -0.6898));
       let e = exp(sin(ph) - 1.0) * 0.098535;
-      var w = vec3f(e - 0.045894, 0.986753 * cos(ph) * e, 0.210428 * cos(ph) * e);
-      if (near > 0.0) {
+      var w = vec3f(e - 0.045894, (vec2f(0.986753, 0.210428) + 1.008941 * bend) * cos(ph) * e);
+      if (oracleMix > 0.0) {
         let sp = 1.008941 * shore.x + V.waves[0][3] + 0.460402 + 1.6 * gl.y + 1.3 * dot(gm, vec3f(0.4405, 0.5745, -0.6898));
         let se = exp(sin(sp) - 1.0) * 0.098535;
-        w = mix(w, vec3f(se - 0.045894, 1.008941 * cos(sp) * se * shore.yz), near);
+        w = mix(w, vec3f(se - 0.045894, 1.008941 * cos(sp) * se * shore.yz), oracleMix);
       }
       h += f * g * (1.0 + 0.30 * dot(gm, vec3f(-0.3366, 0.9340, 0.1199))) * w;
     }
@@ -836,7 +857,7 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
 @group(0) @binding(3) var seaMask: texture_2d<f32>;
 @group(0) @binding(4) var seaShore: texture_2d<f32>;
 // (the distance to the shore at p (m) and its gradient, from VoxelWorld.seaShore's field (V.shore: corner x, z, cell; w 0: none),
-// between its cells' centres as SeaMap.distance reads it: the waves turned toward it, waves.ts)
+// between its cells' centres as SeaMap.distance reads it)
 fn shoreAt(p: vec2f) -> vec3f {
   if (V.shore.w <= 0.0) { return vec3f(1e6, 0.0, 0.0); }
   let n = vec2i(textureDimensions(seaShore));
