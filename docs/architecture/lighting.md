@@ -165,8 +165,11 @@ per 1080 lines of image height.
 - Lakes use smaller ripples and omit beach lapping. The sea uses this same still-water ripple field
   at zero distance from shore and reaches full exposure at 6 m, leaving the optical roller local.
 - A standing river turns through the bisector at each bend. Both sides share the average signed
-  grade and speed at their joint. Each segment retains its own speed in the middle. At free ends,
-  current, tilt, silt, colour and downward absorption blend into still water. The transition extends
+  grade and speed at their joint. Each segment retains its own speed in the middle. A free end
+  keeps its river colour and flow, including on a tributary's round cap. Only an end inside a
+  lake strip or a wet cell of the sea mask, within 5 cm of its level, blends current, tilt, silt,
+  colour and downward absorption into still water. Set the sea maps before uploading the rivers.
+  Upload the rivers again when the location of their mouths changes. The transition extends
   one width, clamped to 1–6 m and at most half a segment. A continuous river must supply consecutive
   segments with shared endpoints and neighbour directions, as in `StandingRivers::segments`.
   `set_rivers` keeps the same 12 floats per segment. The GPU copy adds two floats at upload.

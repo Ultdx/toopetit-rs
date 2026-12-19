@@ -714,6 +714,15 @@ fn channelBlend(along: f32, reach: f32) -> f32 {
   let u = clamp(along / max(reach, 1e-4), 0.0, 1.0);
   return u * u * (3.0 - 2.0 * u);
 }
+// A free end without an adjacent lake or sea keeps the channel's rates.
+// Only at a free end does its second input carry a still-water flag.
+fn channelJoint(direction: vec2f, gradeOrStill: f32, middle: vec2f, manning: f32) -> vec2f {
+  if (dot(direction, direction) == 0.0) { return middle * (1.0 - gradeOrStill); }
+  return 0.5 * (middle + vec2f(gradeOrStill, channelSpeed(gradeOrStill, manning)));
+}
+fn channelSilt(linked: bool, endpointSpeed: f32, blend: f32) -> f32 {
+  return select(1.0, blend, !linked && endpointSpeed == 0.0);
+}
 @vertex fn vs_river(@builtin(vertex_index) v: u32, @location(0) a0: vec4f, @location(1) a1: vec4f, @location(2) a2: vec4f, @location(3) grades: vec2f) -> River {
   var o: River;
   let part = v / 6u; let k = v % 6u;
@@ -731,7 +740,8 @@ fn channelBlend(along: f32, reach: f32) -> f32 {
   let grade = (a0.z - a1.z) / l;
   o.middle = vec2f(grade, channelSpeed(grade, V.swell.y));
   // Both sides agree even where a steep reach meets a flat one.
-  o.joins = 0.5 * (o.middle.xyxy + vec4f(grades.x, channelSpeed(grades.x, V.swell.y), grades.y, channelSpeed(grades.y, V.swell.y)));
+  o.joins = vec4f(channelJoint(a2.xy, grades.x, o.middle, V.swell.y),
+                  channelJoint(a2.zw, grades.y, o.middle, V.swell.y));
   o.position = V.viewProjection * vec4f(o.world - P.eye.xyz, 1.0);
   o.position.z = 0.0;
   return o;
@@ -760,10 +770,11 @@ fn channelBlend(along: f32, reach: f32) -> f32 {
   let width = select(i.b.w, i.a.w, start || i.b.w <= 0.0);
   let reach = min(0.5 * lengthM, clamp(2.0 * width, 1.0, 6.0));
   let blend = channelBlend(min(t, 1.0 - t) * lengthM, reach);
-  // A free end meets the still field. Interior vertices retain full silt
-  // and use the same signed speed and slope on both sides of the joint.
-  let river = select(blend, 1.0, dot(joint, joint) > 0.0);
-  let rates = river * mix(select(i.joins.zw, i.joins.xy, start), i.middle, blend);
+  // A tributary's round cap remains running water. A joint where opposite
+  // currents cancel retains its silt too, even though its speed is zero.
+  let endpoint = select(i.joins.zw, i.joins.xy, start);
+  let river = channelSilt(dot(joint, joint) > 0.0, endpoint.y, blend);
+  let rates = mix(endpoint, i.middle, blend);
   let normal = normalize(vec3f(tangent.x * rates.x, 1.0, tangent.y * rates.x));
   return waterShade(i.world, normal, i.position.xy, -river, tangent * rates.y, 0.0, V.current.x, 0.0, false, 0.0);
 }

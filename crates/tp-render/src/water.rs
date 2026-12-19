@@ -21,9 +21,27 @@ pub const FLOW_FLOATS: usize = tp_physics::FLOW_FLOATS;
 pub const RIVER_FLOATS: usize = 12;
 const RIVER_VERTEX: usize = RIVER_FLOATS + 2;
 
-/// The public input keeps its original shape. Add neighbouring signed
-/// grades once at upload, never by looking up segments in the pixel loop.
-fn river_vertices(segments: &[[f32; RIVER_FLOATS]]) -> Vec<[f32; RIVER_VERTEX]> {
+/// Half a decimetre allows for rounding at a shared water line.
+const JOINT_LEVEL: f32 = 0.05;
+
+/// Keep the public input unchanged. The two private floats carry a neighbour's
+/// signed grade or, for an unpaired end, whether it touches still water.
+/// Do this once per upload. Most lakes lie outside each end's elevation range.
+fn river_vertices(
+    segments: &[[f32; RIVER_FLOATS]],
+    sea: Option<f64>,
+    over_sea: impl Fn(f64, f64) -> bool,
+) -> Vec<[f32; RIVER_VERTEX]> {
+    let mut strips: Vec<_> = segments.iter().filter(|s| s[7] < 0.0).collect();
+    strips.sort_unstable_by(|a, b| a[2].total_cmp(&b[2]));
+    let still = |x: f32, z: f32, y: f32| {
+        let marine = sea.is_some_and(|level| (level - y as f64).abs() <= JOINT_LEVEL as f64
+            && over_sea(x as f64, z as f64));
+        let lo = strips.partition_point(|s| s[2] < y - JOINT_LEVEL);
+        let calm = marine || strips[lo..].iter().take_while(|s| s[2] <= y + JOINT_LEVEL)
+            .any(|s| (s[1] - z).abs() <= s[3] && (s[0]..=s[4]).contains(&x));
+        if calm { 1.0 } else { 0.0 }
+    };
     let grade = |s: &[f32; RIVER_FLOATS]| {
         (s[2] - s[6]) / (s[4] - s[0]).hypot(s[5] - s[1]).max(1e-3)
     };
@@ -35,8 +53,8 @@ fn river_vertices(segments: &[[f32; RIVER_FLOATS]]) -> Vec<[f32; RIVER_VERTEX]> 
                 .filter(|p| p[7] >= 0.0 && p[4..7] == s[0..3] && s[8..10] != [0.0; 2]);
             let next = segments.get(i + 1)
                 .filter(|p| p[7] >= 0.0 && p[0..3] == s[4..7] && s[10..12] != [0.0; 2]);
-            v[12] = grade(prev.unwrap_or(s));
-            v[13] = grade(next.unwrap_or(s));
+            v[12] = if s[8..10] == [0.0; 2] { still(s[0], s[1], s[2]) } else { grade(prev.unwrap_or(s)) };
+            v[13] = if s[10..12] == [0.0; 2] { still(s[4], s[5], s[6]) } else { grade(next.unwrap_or(s)) };
         }
         v
     }).collect()
@@ -622,7 +640,8 @@ impl WaterPassGpu {
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            queue.write_buffer(&buf, 0, bytemuck::cast_slice(&river_vertices(segments)));
+            let vertices = river_vertices(segments, self.sea_level(), |x, z| self.eye_over_sea(x, z));
+            queue.write_buffer(&buf, 0, bytemuck::cast_slice(&vertices));
             (buf, segments.len() as u32)
         });
     }
@@ -1131,9 +1150,9 @@ mod tests {
             [10., 0., 2., 1., 10., 8., 2., 1., 1., 0., 0., 0.],
             [10., 8., 2., 1., 12., 8., 2., -1., 0., 0., 0., 0.],
         ];
-        let v = river_vertices(&data);
-        assert_eq!(&v[0][12..], &[0.1, 0.0]);
-        assert_eq!(&v[1][12..], &[0.1, 0.0]);
+        let v = river_vertices(&data, None, |_, _| false);
+        assert_eq!(&v[0][12..], &[0.0, 0.0]);
+        assert_eq!(&v[1][12..], &[0.1, 1.0]);
         assert_eq!(&v[2][12..], &[0.0, 0.0]);
         for (row, old) in v.iter().zip(data) { assert_eq!(row[..12], old); }
         let shader = include_str!("../../../shaders/water.wgsl");
@@ -1147,6 +1166,29 @@ mod tests {
         assert_eq!([0., 1., 2., 3.].map(fade), [0., 0.5, 1., 1.]);
         assert!(shader.contains("let river = clamp(-crest, 0.0, 1.0);"));
         assert!(shader.contains("mix(V.absorb.xyz, V.riverDown.xyz, river)"));
+    }
+
+    #[test]
+    fn free_inland_ends_keep_river_colour_even_over_a_sea_mask() {
+        let data = [
+            [0., 0., 32., 2., 12., 0., 30., 2., 0., 0., 0., 0.],
+            [12., -12., 30., 4., 12., 12., 30., 4., 0., 0., 0., 0.],
+            [10., 0., 20., 2., 14., 0., 20., -1., 0., 0., 0., 0.],
+            [0., 1., 0., 1., 12., 1., 0., 1., 0., 0., 0., 0.],
+        ];
+        let v = river_vertices(&data, Some(0.), |x, _| x > 0.);
+        assert_eq!(&v[0][12..], &[0., 0.], "tributary over a lower lake");
+        assert_eq!(&v[1][12..], &[0., 0.], "inland main channel");
+        assert_eq!(&v[3][12..], &[0., 1.], "only the wet end at sea level");
+        let shader = include_str!("../../../shaders/water.wgsl");
+        let silt = |linked: bool, speed: f32, blend: f32| shader_scalar(shader, "channelSilt",
+            &format!("const linked = {linked}; const endpointSpeed = {speed:?}f; const blend = {blend:?}f;"));
+        for x in [0., 0.5, 1.] {
+            assert_eq!(silt(false, 0.3, x), 1.);
+            assert_eq!(silt(false, -0.3, x), 1.);
+            assert_eq!(silt(true, 0., x), 1.);
+            assert_eq!(silt(false, 0., x), x);
+        }
     }
 
     #[test]
