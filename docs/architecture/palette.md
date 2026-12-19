@@ -130,3 +130,29 @@ matter of a uniform node (a negative `i32`), so a ray pays a shift. A coarse nod
 others their nearest look in it. In the world, ids of 16 bits (`region << 8 | cell`) beside the `u8`, which stays right by the rule of step 1:
 the entry of the common part under it. What it needs outside this step: both terrain generators, `scatter.rs`, the reduction, 12 reads of columns.
 Then the scene's 400 layers move out of their uniform, as a model's.
+
+## Temporary cell appearance
+
+The optional `tp_game::Game::draw_cells(&mut self, world: &tp_world::VoxelWorld, out: &mut Vec<tp_game::CellAppearance>)`
+runs once after `frame_update`. Append the complete current set, in stable order when convenient. An empty set
+restores the current source, including subsequent edits. The last valid entry for a cell wins.
+
+```rust,ignore
+out.push(tp_game::CellAppearance { object: Some(id), cell: [2, 4, 1], entry: tint });
+out.push(tp_game::CellAppearance { object: Some(id), cell: [2, 5, 1], entry: 0 });
+out.push(tp_game::CellAppearance { object: None, cell: [-11, 0, 3], entry: tint });
+```
+
+Cells are centimetres from the rigid volume's local corner or, with `object: None`, from the terrain origin.
+Use an existing world entry for `tint`. Zero hides a cell. Empty space stays empty. This layer has no simulation,
+picking, save or replication state. A mark moves with its object. A caller that splits or replaces an object
+must reattach its marks. On painted volumes, choose a tint distinct from the original material and outside the
+model's `OwnPalette::cells` bytes. Skinned parts use the existing asynchronous mesh path. Regional objects,
+intact stamped scenery, lattice-deformed objects and cloth drawn only by the renderer are outside this hook.
+
+An unchanged ordered list costs one comparison and a revision check per marked object. On a change, the host
+regroups cells and copies only affected volumes with effective edits, at most once per changed object. This
+can be expensive on large volumes or with constantly changing skins. Group nearby marks and update in batches.
+Terrain changes restage the affected resident 16³ rows from their current contents and never enter the edit
+store. Uniform rows are temporary. Terrain marks appear only at centimetre detail. Coarser levels, terrain
+normal generation and world queries use the underlying shape. Choose object volumes for deep visual cuts.

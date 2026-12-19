@@ -214,7 +214,53 @@ fn cells_from(content: NodeContent) -> Cells {
     }
 }
 
+/// Visual edits are overlaid on the atlas upload only. The generator, parent reductions
+/// and edit store always read the real cells, even after an eviction or a new dig.
+#[derive(Default)]
+pub(crate) struct TerrainAppearance {
+    pub cells: FxHashMap<[i32; 3], Vec<(usize, u8)>>,
+    pub refresh: FxHashSet<[i32; 3]>,
+    /// A solid uniform node normally uses no atlas row. Its temporary row belongs
+    /// here, separate from the detailed rows released by the brick tree.
+    pub uniform: FxHashMap<usize, ([i32; 3], u32)>,
+}
+
+impl TerrainAppearance {
+    fn replace(&mut self, cells: impl IntoIterator<Item = ([i32; 3], u8)>) {
+        let mut next = FxHashMap::<_, Vec<_>>::default();
+        for (c, entry) in cells {
+            let b = c.map(|v| v.div_euclid(16));
+            let [x, y, z] = c.map(|v| v.rem_euclid(16) as usize);
+            next.entry(b).or_default().push((tp_voxel::brick::Brick::index(x, y, z), entry));
+        }
+        for (&b, v) in &next {
+            if self.cells.get(&b) != Some(v) {
+                self.refresh.insert(b);
+            }
+        }
+        self.refresh.extend(self.cells.keys().filter(|b| !next.contains_key(*b)).copied());
+        self.cells = next;
+    }
+
+    pub fn apply(&self, b: [i32; 3], cells: &mut [u8; BRICK_CELLS]) {
+        if let Some(edits) = self.cells.get(&b) {
+            for &(i, entry) in edits {
+                if cells[i] != 0 {
+                    cells[i] = entry;
+                }
+            }
+        }
+    }
+}
+
 impl RenderTreeLod {
+    /// Replace the complete visual layer on resident centimetre terrain. Supply
+    /// unique cells relative to the terrain origin, with a palette entry or 0
+    /// to hide. An empty set restores the current terrain, including later edits.
+    pub fn draw_terrain_cells(&mut self, cells: impl IntoIterator<Item = ([i32; 3], u8)>) {
+        self.appearance.replace(cells);
+    }
+
     /// Level-0 bricks of the terrain written by the world (`editColumns`): queued, the latest content of each kept, applied
     /// by `flush_terrain_edits`.
     pub fn queue_terrain_edits(&mut self, edits: Vec<([i32; 3], NodeContent)>) {
@@ -632,6 +678,62 @@ fn changed_octants(after: &[u8; BRICK_CELLS], before: &[u8; BRICK_CELLS], octant
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appearance_is_a_reversible_copy_even_after_real_edits() {
+        let mut a = TerrainAppearance::default();
+        let b = [-2, 0, 1];
+        // Last x, first y, second z. The next x falls in the next brick.
+        let marks = [([-17, 0, 17], 7), ([-16, 0, 17], 0), ([-17, 1, 17], 8)];
+        let mut base = [2; BRICK_CELLS];
+        base[287] = 0;
+        a.replace(marks);
+        assert_eq!(a.refresh.len(), 2);
+        assert!(a.refresh.contains(&b));
+        a.refresh.clear();
+        let mut staged = base;
+        a.apply(b, &mut staged);
+        assert_eq!((staged[271], staged[287]), (7, 0));
+        assert_eq!(base[271], 2);
+        // A uniform source can also have a temporary hole.
+        let mut neighbour = [3; BRICK_CELLS];
+        a.apply([-1, 0, 1], &mut neighbour);
+        assert_eq!(neighbour[256], 0);
+        assert_eq!(neighbour.iter().filter(|&&m| m == 0).count(), 1);
+        // Switching to a packed source, a new excavation and a new material.
+        let packed = tp_voxel::PackedCells::of(&base);
+        let mut staged = packed.cells();
+        a.apply(b, &mut staged);
+        assert_eq!(staged[271], 7);
+        assert_eq!(packed[271], 2);
+        base[271] = 0;
+        let mut staged = base;
+        a.apply(b, &mut staged);
+        assert_eq!(staged[271], 0);
+        base[271] = 4;
+        a.replace([]);
+        assert_eq!(a.refresh.len(), 2);
+        let mut staged = base;
+        a.apply(b, &mut staged);
+        assert_eq!(staged, base);
+    }
+
+    #[test]
+    fn appearance_refreshes_only_the_affected_rows() {
+        let mut a = TerrainAppearance::default();
+        let marks: Vec<_> = (0..4096).map(|i| ([i % 64, 0, i / 64], 5)).collect();
+        a.replace(marks.iter().copied());
+        assert_eq!(a.refresh.len(), 16);
+        a.refresh.clear();
+        a.replace(marks.iter().copied());
+        assert!(a.refresh.is_empty());
+        a.replace(marks.iter().skip(1).copied());
+        assert_eq!(a.refresh.len(), 1);
+        assert!(a.refresh.contains(&[0; 3]));
+        a.replace([]);
+        assert_eq!(a.refresh.len(), 16);
+        assert!(a.cells.is_empty());
+    }
 
     #[test]
     fn every_cut_and_its_gradient_neighbours_get_fresh_normals() {

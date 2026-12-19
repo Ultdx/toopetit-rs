@@ -13,6 +13,7 @@ use web_time::Instant;
 
 /// What the renderer was last given of a world.
 pub struct WorldSync {
+    pub(crate) appearance: crate::appearance::Appearance,
     /// Each object drawn: its name and the revision of its volume drawn.
     revisions: HashMap<ObjectId, (String, u64)>,
     /// Previous fixed-step poses of moving objects for sub-step render interpolation (`alpha`).
@@ -39,7 +40,7 @@ impl WorldSync {
         sync_water(ctx, renderer, world, &mut splashes, &mut actor_water, camera, aspect, true, true);
         let revisions = world.objects.iter().map(|(id, o)| (id, (o.name.clone(), o.revision))).collect();
         let sea_revision = world.sea_map_revision();
-        let mut me = Self { revisions, prev_poses: HashMap::new(), softs: Default::default(), splashes, sea_revision, skins: HashMap::new(), cloths: HashMap::new(), actor_water };
+        let mut me = Self { appearance: Default::default(), revisions, prev_poses: HashMap::new(), softs: Default::default(), splashes, sea_revision, skins: HashMap::new(), cloths: HashMap::new(), actor_water };
         me.sync_skins(world, renderer);
         me
     }
@@ -111,10 +112,10 @@ impl WorldSync {
                     rotation: [q.x, q.y, q.z, q.w],
                     dims: [d.x, d.y, d.z],
                 };
-                let changed = self.revisions.get(&oid).is_none_or(|(_, rev)| *rev != obj.revision);
+                let changed = self.appearance.changed(oid) || self.revisions.get(&oid).is_none_or(|(_, rev)| *rev != obj.revision);
                 let moving = !matches!(obj.mode, tp_world::Mode::Static);
                 let (ip, iq) = if moving { interp(oid, obj.position, obj.rotation) } else { (obj.position, obj.rotation) };
-                renderer.draw_scattered(&o, &obj.volume, ip.to_array(), [iq.x, iq.y, iq.z, iq.w], changed, moving);
+                renderer.draw_scattered(&o, self.appearance.volume(oid, &obj.volume), ip.to_array(), [iq.x, iq.y, iq.z, iq.w], changed, moving);
                 self.revisions.insert(oid, (obj.name.clone(), obj.revision));
                 continue;
             }
@@ -122,7 +123,7 @@ impl WorldSync {
             let (ip, iq) = if moving { interp(oid, obj.position, obj.rotation) } else { (obj.position, obj.rotation) };
             let pos = ip.to_array();
             let rot = [iq.x, iq.y, iq.z, iq.w];
-            let needs_upload = self.revisions.get(&oid).is_none_or(|(_, rev)| *rev != obj.revision);
+            let needs_upload = self.appearance.changed(oid) || self.revisions.get(&oid).is_none_or(|(_, rev)| *rev != obj.revision);
             // (a regional object: its tree sampled from its document, fed its edited bricks below, never the world's volume; one made
             // at run time, a player's construction, given its tree first)
             if let Some(part) = obj.regional.as_deref() {
@@ -141,7 +142,7 @@ impl WorldSync {
             }
             if needs_upload {
                 // (by the bricks that changed when it is drawn already: grains laid on a bush rebuilt it whole at every step)
-                renderer.update_object_volume(&obj.name, &obj.volume, pos, rot);
+                renderer.update_object_volume(&obj.name, self.appearance.volume(oid, &obj.volume), pos, rot);
                 self.revisions.insert(oid, (obj.name.clone(), obj.revision));
             } else if moving {
                 renderer.sync_object_pose(&obj.name, pos, rot);
@@ -202,7 +203,9 @@ impl WorldSync {
             let objects: Option<Vec<_>> = a.parts.iter().map(|&o| world.objects.get(o)).collect();
             let Some(objects) = objects else { continue };
             let now: Vec<(ObjectId, u64)> = a.parts.iter().zip(&objects).map(|(id, o)| (*id, o.revision)).collect();
-            if self.skins.get(&a.id).is_some_and(|(r, cut)| *r == now && *cut == a.cut) {
+            if self.skins.get(&a.id).is_some_and(|(r, cut)| *r == now && *cut == a.cut)
+                && !a.parts.iter().any(|&id| self.appearance.changed(id))
+            {
                 continue;
             }
             // (each cloth an object of the renderer's, rigid, what is drawn of it where the cloth is not)
@@ -233,13 +236,14 @@ impl WorldSync {
                 }
                 its
             });
-            let hurt = objects.iter().enumerate().any(|(k, o)| a.part_changed(k, &o.volume));
+            let volumes = a.parts.iter().zip(&objects).map(|(&id, o)| self.appearance.volume(id, &o.volume));
+            let hurt = volumes.clone().enumerate().any(|(k, v)| a.part_changed(k, v));
             renderer.set_skin(tp_render::SkinActor {
                 id: a.id.clone(),
                 data: std::sync::Arc::clone(&a.data),
                 parts: objects.iter().map(|o| o.name.clone()).collect(),
                 garments,
-                hurt: hurt.then(|| objects.iter().map(|o| std::sync::Arc::clone(&o.volume)).collect()),
+                hurt: hurt.then(|| volumes.cloned().collect()),
                 cut: a.cut.clone(),
             });
             self.skins.insert(a.id.clone(), (now, a.cut.clone()));

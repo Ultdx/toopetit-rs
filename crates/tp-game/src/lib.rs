@@ -3,6 +3,7 @@
 //! 60 Hz around a [`Game`]'s hooks. A game's own code uses the game SDK ([`tp_sdk::game`]); this crate holds what needs the renderer,
 //! the window and the GPU.
 
+mod appearance;
 mod frames;
 pub mod host;
 mod hour;
@@ -12,6 +13,7 @@ pub mod soft;
 pub mod sync;
 pub mod video;
 
+pub use appearance::CellAppearance;
 pub use host::{Game, GameContext, HostOptions, HostSettings, Keys, NetLine, NetMode, Notice, Session, SteamFriend, run};
 pub use sync::{WorldSync, shake_camera};
 pub use tp_render::{AaMode, ClearPlants};

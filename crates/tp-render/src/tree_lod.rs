@@ -1111,6 +1111,7 @@ pub struct RenderTreeLod {
     gpu_node_cap: usize,
     gpu_roots_cap: usize,
 
+    pub(crate) appearance: crate::terrain_edits::TerrainAppearance,
     pub tree_rows: FxHashMap<usize, u32>,
     pub tree_table: Vec<i32>,
     tree_mask: Vec<u32>,
@@ -1274,6 +1275,7 @@ impl RenderTreeLod {
             rows_room: usize::MAX,
             gpu_node_cap: init_cap,
             gpu_roots_cap: 4,
+            appearance: Default::default(),
             tree_rows: FxHashMap::default(),
             tree_table: vec![0; init_cap * 4],
             tree_mask: vec![0; init_cap * 2],
@@ -1353,6 +1355,7 @@ impl RenderTreeLod {
         }
         // (the tree before freed on a thread of its own)
         crate::drop_later(std::mem::replace(&mut self.store, BrickTree::new(0, IVec3::ONE, IVec3::ZERO)));
+        self.appearance = Default::default();
         self.tree_rows.clear();
         self.dirty_nodes.clear();
         self.dirty_masks.clear();
@@ -2707,6 +2710,74 @@ impl RenderTreeLod {
         Ok(generated)
     }
 
+    /// Restage just the changed level-zero rows, using the current source each time.
+    /// A mask that can only remove solid cells leaves tree occupancy conservative.
+    fn stage_terrain_appearance(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, atlas: &mut BrickAtlas) {
+        if self.appearance.cells.is_empty() && self.appearance.refresh.is_empty() && self.appearance.uniform.is_empty() {
+            return;
+        }
+        // A uniform row can disappear without a tree release notification.
+        let mut retired = Vec::new();
+        for (&id, &(b, row)) in &self.appearance.uniform {
+            let resident = self.node_at(0, b) == id;
+            if !resident || self.store.kind[id] <= 0 || !self.appearance.cells.contains_key(&b) {
+                retired.push(id);
+                atlas.release_row(row);
+                self.surface_rows.remove(&row);
+                if resident {
+                    self.store.dirty.insert(id);
+                }
+            }
+        }
+        for id in retired {
+            self.appearance.uniform.remove(&id);
+        }
+        if let Some(rt) = &self.terrain {
+            for id in &self.store.dirty {
+                if let Some(&(0, x, y, z)) = rt.node_coords.get(id) {
+                    if self.appearance.cells.contains_key(&[x, y, z]) {
+                        self.appearance.refresh.insert([x, y, z]);
+                    }
+                }
+            }
+        }
+        if self.appearance.refresh.is_empty() {
+            return;
+        }
+        for b in std::mem::take(&mut self.appearance.refresh) {
+            let id = self.node_at(0, b);
+            if id == 0 || self.store.kind[id] == 0 {
+                continue;
+            }
+            let (row, mut cells) = if self.store.kind[id] < 0 {
+                let Some(&row) = self.tree_rows.get(&id) else { continue };
+                let Some(source) = self.store.cells(id) else { continue };
+                (row, source.into_owned())
+            } else {
+                if !self.appearance.cells.contains_key(&b) {
+                    continue;
+                }
+                let row = if let Some(&(_, row)) = self.appearance.uniform.get(&id) {
+                    row
+                } else {
+                    let Some(row) = atlas.alloc_row(device, queue) else {
+                        self.appearance.refresh.insert(b);
+                        continue;
+                    };
+                    self.appearance.uniform.insert(id, (b, row));
+                    self.store.dirty.insert(id);
+                    atlas.stage_normals(row, None, None);
+                    row
+                };
+                (row, [self.store.kind[id] as u8; tp_voxel::BRICK_CELLS])
+            };
+            self.appearance.apply(b, &mut cells);
+            // The source's packed data and masks no longer describe the staged bytes.
+            atlas.stage_brick(device, queue, row, &cells, None);
+            self.surface_rows.insert(row);
+        }
+    }
+
     /// Synchronize all modified/released/dirty `BrickTree` nodes into [`BrickAtlas`] and GPU buffers.
     pub fn sync_nodes(
         &mut self,
@@ -2799,6 +2870,9 @@ impl RenderTreeLod {
                     // Queue GPU contact AO for terrain levels 0 and 1, and mark dirty box for sun shadow retracing.
                     if let Some(ref rt) = self.terrain {
                         if let Some(&(k, bx, by, bz)) = rt.node_coords.get(&id) {
+                            if k == 0 && self.appearance.cells.contains_key(&[bx, by, bz]) {
+                                self.appearance.refresh.insert([bx, by, bz]);
+                            }
                             let side = 16i32 << k;
                             // (a node written with edited cells: its normals from its cells and the tree around it)
                             if self.gpu_normal_ids.remove(&id) {
@@ -2847,6 +2921,7 @@ impl RenderTreeLod {
             }
         }
         self.store.modified.extend(waiting);
+        self.stage_terrain_appearance(device, queue, atlas);
         self.pack_sent();
 
         // 3. Grow CPU & GPU node/mask tables if store capacity expanded.
@@ -2902,6 +2977,8 @@ impl RenderTreeLod {
             let at = id * 4;
             self.tree_table[at] = if k < 0 {
                 self.tree_rows.get(&id).map_or(0, |&r| (r + 1) as i32)
+            } else if let Some(&(_, row)) = self.appearance.uniform.get(&id) {
+                (row + 1) as i32
             } else {
                 -k
             };

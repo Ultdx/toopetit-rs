@@ -282,6 +282,10 @@ pub trait Game: 'static {
     fn after_step(&mut self, _cx: &mut GameContext) {}
     /// Each frame, after the steps and the events: where the camera is now (`None`: where it was), `dt` s after the last frame.
     fn frame_update(&mut self, cx: &mut GameContext, dt: f64) -> Option<View>;
+    /// After frame_update, append the complete set of temporary visual changes to an empty buffer.
+    /// Omit a cell to show its current source again. If repeated, the last valid entry wins.
+    /// This hook never edits the simulation. See [crate::CellAppearance] for coordinates and scope.
+    fn draw_cells(&mut self, _world: &VoxelWorld, _out: &mut Vec<crate::CellAppearance>) {}
     /// What happened in the world since the last frame.
     fn on_event(&mut self, _cx: &mut GameContext, _event: &GameEvent) {}
     /// A session asked for while one runs ([`GameContext::play`]) could not start (the server does not answer, refuses this player, plays
@@ -1034,6 +1038,10 @@ impl Running {
         // Always sync moving poses at sub-step `alpha` so animated characters, held tools, and
         // vehicles glide smoothly in lockstep with `CameraRig` at high refresh rates.
         let _ = std::mem::take(&mut self.touched);
+        let world = &*self.world;
+        if let Some(cells) = self.sync.appearance.update(world, |out| self.game.draw_cells(world, out)) {
+            self.gpu.renderer.tree_lod.draw_terrain_cells(cells);
+        }
         self.sync.objects_at(&mut self.world, &mut self.gpu.renderer, alpha);
         self.sync.terrain(&mut self.world, &mut self.gpu.renderer);
         self.gpu.renderer.options.time_of_day = self.hour.at(self.world.sun_hour, dt);
