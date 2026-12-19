@@ -6495,3 +6495,13 @@ native coverage report and limitations in [plants](docs/architecture/plants.md).
   below a high crown in the constant evaluation, keeping the top and the relief unchanged.
   The coverage report lists both retained and omitted candidates in an overflow sample.
 - No GPU capture, frame-time or end-to-end placement timing here. No full workspace run.
+
+### Session 87 — 19/12/2026 — Keeping the skyline on a crowded map
+
+Prioritize tall crowns and give distinct zones a turn before repeats at overflow. A low wide
+carpet no longer gets counted as a tall plant by width alone. The upload capacity and the
+shader loops are unchanged. See [plants](docs/architecture/plants.md).
+
+- Seven release terrain generator tests passed, including 240 rules competing for 96 slots,
+  13 zones represented for each of the two groups, both single-group cases, a full list below
+  the limit and both shader variants. No GPU or end-to-end performance check in this run.

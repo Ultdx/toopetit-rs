@@ -150,11 +150,18 @@ own placement paths. No change to instance identifiers, the stamping distance or
 
 Above the stamping levels, the canopy shader represents a stand rather than individual trunks.
 Its occupied cells reach down to the first free relief cell. The upper extent and coverage
-threshold still use the crown. This is a distant visual approximation only.
+threshold still use the crown. Height above ground limits the visible size. A broad, flat
+cover colours the ground instead of blocking a tree. This is a distant visual approximation only.
+
+When more rules compete than fit, three quarters of the slots go to silhouettes at least
+three quarters of a cell tall at the first unstamped level. The rest preserve ground variation.
+Either group can use unused slots. Within each, prefer one rule per inclusion zone before
+repeating a zone. Prefer full-cell crowns first, then larger coverage. Without overflow the
+original descending coverage order is unchanged.
 
 On native builds, set `TP_CANOPY_REPORT=1` to print a summary and one line per eligible
 canopy rule to standard error when the renderer receives the canopy. `rule` is the original
-scatter index and `rank` is its position in descending coverage order, both from zero.
+scatter index and `rank` is its position in selection order, both from zero.
 `kept=0` denotes overflow. A zone or exclusion of -1 means none. `entry` is the crown
 entry, `palette` its ground colour. Width, bottom, top and maximum dimension are in voxels.
 No report is constructed when disabled.

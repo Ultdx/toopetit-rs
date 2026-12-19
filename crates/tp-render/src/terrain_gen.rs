@@ -53,6 +53,40 @@ const CANOPY_OFF: usize = FAR_OFF + 48;
 /// Its rules at most (three `vec4f` each).
 pub const CANOPY_RULES: usize = 96;
 
+/// Preserve the old coverage ordering when every rule fits. Otherwise first
+/// reserve a representative of each zone among the taller crowns and among
+/// the ground colours. Either group may use the other's unclaimed capacity.
+fn canopy_order(rules: &[tp_scene::scatter::CanopyRule], cell: f64) -> Vec<&tp_scene::scatter::CanopyRule> {
+    let mut ranked: Vec<_> = rules.iter().collect();
+    ranked.sort_by(|a, b| b.cover.total_cmp(&a.cover));
+    if ranked.len() <= CANOPY_RULES {
+        return ranked;
+    }
+    let mut seen = rustc_hash::FxHashSet::default();
+    let mut crowns = Vec::new();
+    let mut ground = Vec::new();
+    // Prefer a complete cell over a marginal one when both represent the same zone.
+    ranked.sort_by_key(|r| r.crown[1] - r.sink < cell);
+    for r in ranked {
+        let tall = r.crown[1] - r.sink >= 0.75 * cell;
+        let first = seen.insert((tall, r.zone));
+        let group = if tall { &mut crowns } else { &mut ground };
+        group.push((!first, r));
+    }
+    crowns.sort_by_key(|&(repeat, _)| repeat);
+    ground.sort_by_key(|&(repeat, _)| repeat);
+    let count = crowns.len().min((CANOPY_RULES * 3 / 4).max(CANOPY_RULES.saturating_sub(ground.len())));
+    let rest = crowns.split_off(count);
+    let tail = ground.split_off(CANOPY_RULES - count);
+    crowns.into_iter().chain(ground).chain(rest).chain(tail).map(|(_, r)| r).collect()
+}
+
+/// Width alone cannot make a flat ground cover a tall silhouette. Keep
+/// the original small-plant cutoff for every finer, still stamped level.
+fn canopy_dimension(r: &tp_scene::scatter::CanopyRule, cell: f64) -> f32 {
+    (r.max_dim as f64).min((r.crown[1] - r.sink).max(0.25 * cell)) as f32
+}
+
 #[cfg(any(test, not(target_arch = "wasm32")))]
 fn canopy_report(rules: &[&tp_scene::scatter::CanopyRule]) -> String {
     use std::fmt::Write;
@@ -1087,11 +1121,11 @@ impl GpuTerrainGen {
     }
 
     /// The far canopy (the port's own, Session 39): from level `from` on, the crowned rules drawn as their forest (`canopyAt` in
-    /// `terrain_gen.wgsl`), those whose crowns cover the most ground first, `CANOPY_RULES` at most. None: the oracle's nodes, which
+    /// `terrain_gen.wgsl`), up to `CANOPY_RULES` by zone, stature and coverage. None: the oracle's nodes, which
     /// draw no scattered object past the stamping. `water`: the zone of the land's fresh water, where those that are not `in_water` do not grow.
     pub fn set_canopy(&mut self, rules: &[tp_scene::scatter::CanopyRule], water: Option<u8>, from: u8) {
-        let mut by_cover: Vec<&tp_scene::scatter::CanopyRule> = rules.iter().collect();
-        by_cover.sort_by(|a, b| b.cover.total_cmp(&a.cover));
+        let cell = 2.0_f64.powi(i32::from(from));
+        let mut by_cover = canopy_order(rules, cell);
         #[cfg(not(target_arch = "wasm32"))]
         if std::env::var_os("TP_CANOPY_REPORT").is_some_and(|v| v == "1") {
             eprint!("{}", canopy_report(&by_cover));
@@ -1124,7 +1158,7 @@ impl GpuTerrainGen {
                 // (its crown's entry; 256 over it: it grows in the water too; its carpet's from the tenth bit on)
                 (u32::from(c.entry) | u32::from(c.in_water) << 8 | u32::from(c.carpet) << 9) as f32,
                 c.width as f32,
-                c.max_dim as f32,
+                canopy_dimension(c, cell),
                 outside,
                 density,
             ];
@@ -2493,13 +2527,48 @@ mod tests {
         }
     }
 
-    #[test]
-    fn canopy_report_includes_overflow_and_the_source_index() {
-        let c = tp_scene::scatter::CanopyRule {
+    fn test_crown() -> tp_scene::scatter::CanopyRule {
+        tp_scene::scatter::CanopyRule {
             rule_index: 7, cover: 0.2, base: [0., 1.], sink: 0., crown: [200., 400.], width: 250.,
             zone: Some(3), outside: None, density: None, entry: 45, carpet: 4, on: Vec::new(), slope: [0., 90.],
             max_dim: 400, in_water: false,
-        };
+        }
+    }
+
+    #[test]
+    fn overflow_reserves_silhouettes_and_ground_per_zone() {
+        let mut rules = Vec::new();
+        for i in 0..240 {
+            let mut r = test_crown();
+            r.rule_index = i;
+            r.zone = Some(if i % 120 < 108 { 0 } else { i % 120 - 107 });
+            if i < 120 {
+                r.cover = 2.0;
+                r.crown = [1., 8.];
+            }
+            rules.push(r);
+        }
+        let order = canopy_order(&rules, 256.);
+        let kept = &order[..CANOPY_RULES];
+        assert_eq!(kept.iter().filter(|r| r.rule_index >= 120).count(), CANOPY_RULES * 3 / 4);
+        for zone in 0..=12 {
+            for tall in [false, true] {
+                assert!(kept.iter().any(|r| r.zone == Some(zone) && (r.rule_index >= 120) == tall));
+            }
+        }
+        assert_eq!(canopy_dimension(&rules[0], 256.), 64.);
+        assert_eq!(canopy_dimension(&rules[120], 256.), 400.);
+        for subset in [&rules[..120], &rules[120..]] {
+            let ranked = canopy_order(subset, 256.);
+            assert_eq!(ranked.len(), 120);
+            assert_eq!(ranked.iter().map(|r| r.rule_index).collect::<rustc_hash::FxHashSet<_>>().len(), 120);
+        }
+        assert_eq!(canopy_order(&rules[119..121], 256.)[0].rule_index, 119);
+    }
+
+    #[test]
+    fn canopy_report_includes_overflow_and_the_source_index() {
+        let c = test_crown();
         let report = canopy_report(&[&c; CANOPY_RULES + 1]);
         assert_eq!(report.lines().count(), CANOPY_RULES + 2);
         assert!(report.starts_with(&format!("canopy total={} kept={CANOPY_RULES} limit={CANOPY_RULES}", CANOPY_RULES + 1)));
