@@ -116,8 +116,93 @@ struct FromAbove {
     dims: [i32; 3],
 }
 
+/// Several leaf colours can each lose a vote to one bark colour even when
+/// the crown covers most of the view. Only change a wood winner when a
+/// strict majority of the occupied samples are foliage. Keep a real tint.
+struct CrownVote {
+    wood: [bool; 256],
+    leaf: [bool; 256],
+}
+
+impl CrownVote {
+    fn new(palette: &Palette) -> Self {
+        let kind = |e| palette.material(palette.matter_of(e as u8)).map(|m| m.id.as_str());
+        Self {
+            wood: std::array::from_fn(|e| kind(e) == Some("wood")),
+            leaf: std::array::from_fn(|e| kind(e) == Some("foliage")),
+        }
+    }
+
+    fn from_counts(&self, original: u8, votes: impl Iterator<Item = (u8, u32)>) -> u8 {
+        if !self.wood[original as usize] {
+            return original;
+        }
+        let (mut all, mut leaves, mut most, mut best) = (0, 0, 0, 0);
+        for (m, count) in votes {
+            all += count;
+            if self.leaf[m as usize] {
+                leaves += count;
+                if count > most || (count == most && m < best) {
+                    (most, best) = (count, m);
+                }
+            }
+        }
+        if leaves > all - leaves { best } else { original }
+    }
+
+    /// The ordinary reduction decides occupancy. Revisit only occupied wood
+    /// winners in the coarser display grids. Never edit a full resolution cell.
+    fn mixed_cells(&self, grid: &mut VariantCells, finer: &VariantCells) {
+        let [dx, dy, _] = grid.dims;
+        let [w, h, d] = finer.dims;
+        for (i, m) in grid.cells.iter_mut().enumerate() {
+            if !self.wood[*m as usize] { continue; }
+            let (x, y, z) = (2 * (i % dx), 2 * ((i / dx) % dy), 2 * (i / (dx * dy)));
+            let mut ids = [0u8; 8];
+            let mut counts = [0u32; 8];
+            let mut n = 0;
+            for k in z..d.min(z + 2) {
+                for j in y..h.min(y + 2) {
+                    for a in x..w.min(x + 2) {
+                        let e = finer.cells[a + w * (j + h * k)];
+                        if e == 0 { continue; }
+                        let at = ids[..n].iter().position(|&id| id == e).unwrap_or(n);
+                        if at == n { ids[n] = e; n += 1; }
+                        counts[at] += 1;
+                    }
+                }
+            }
+            *m = self.from_counts(*m, ids.into_iter().zip(counts).take(n));
+        }
+    }
+}
+
+#[cfg(test)]
+mod crown_tests {
+    use super::*;
+
+    #[test]
+    fn leaves_vote_together_without_painting_bare_wood_or_empty_cells() {
+        let mut vote = CrownVote { wood: [false; 256], leaf: [false; 256] };
+        vote.wood[3] = true;
+        for i in 4..=6 { vote.leaf[i] = true; }
+        let before = [(3, 5), (4, 3), (5, 4), (6, 2)];
+        assert_eq!(vote.from_counts(3, before.into_iter()), 5);
+        assert_eq!(vote.from_counts(3, [(3, 5), (4, 2), (5, 3)].into_iter()), 3);
+        assert_eq!(vote.from_counts(3, [(3, 7)].into_iter()), 3);
+        assert_eq!(vote.from_counts(9, before.into_iter()), 9);
+        let fine = VariantCells {
+            dims: [5, 2, 2], cells: vec![3,3,3,3,0, 3,4,3,3,0, 5,4,3,3,0, 5,6,3,3,0], chance: None,
+        };
+        let mut grid = VariantCells { dims: [3, 1, 1], cells: vec![3, 3, 0], chance: Some(vec![7, 0, 0]) };
+        vote.mixed_cells(&mut grid, &fine);
+        assert_eq!(grid.cells, [4, 3, 0]);
+        assert_eq!(grid.chance.unwrap(), [7, 0, 0]);
+    }
+}
+
 /// `g` seen from above, its box `dims` read by columns some 48 a side, each at three places every few cells down it. `None`: nothing seen.
-fn seen_from_above(g: &crate::procedural::BuiltGenerator, dims: [i32; 3]) -> Option<FromAbove> {
+fn seen_from_above(g: &crate::procedural::BuiltGenerator, dims: [i32; 3], vote: &CrownVote) -> Option<FromAbove> {
     use tp_voxel::VoxelGenerator;
     let step = (dims[0].max(dims[2]) / 48).clamp(1, 8);
     let down = (dims[1] / 96).clamp(1, 4);
@@ -126,7 +211,7 @@ fn seen_from_above(g: &crate::procedural::BuiltGenerator, dims: [i32; 3]) -> Opt
     let mut shown: FxHashMap<u8, u32> = FxHashMap::default();
     for z in (0..dims[2]).step_by(step as usize) {
         for x in (0..dims[0]).step_by(step as usize) {
-            let mut at = |y: i32| [(1, 1), (2, 3), (3, 2)].into_iter().map(|(i, j)| g.at((x + step * i / 4).min(dims[0] - 1), y, (z + step * j / 4).min(dims[2] - 1))).find(|&m| m != 0);
+            let at = |y: i32| [(1, 1), (2, 3), (3, 2)].into_iter().map(|(i, j)| g.at((x + step * i / 4).min(dims[0] - 1), y, (z + step * j / 4).min(dims[2] - 1))).find(|&m| m != 0);
             let ys = || (0..dims[1]).step_by(down as usize);
             let Some((top, m)) = ys().rev().find_map(|y| at(y).map(|m| (y, m))) else { continue };
             let bottom = ys().find(|&y| at(y).is_some()).unwrap_or(top);
@@ -135,7 +220,8 @@ fn seen_from_above(g: &crate::procedural::BuiltGenerator, dims: [i32; 3]) -> Opt
             (lo, hi) = ([lo[0].min(x), lo[1].min(z)], [hi[0].max(x + step), hi[1].max(z + step)]);
         }
     }
-    let entry = shown.into_iter().max_by_key(|&(m, n)| (n, std::cmp::Reverse(m)))?.0;
+    let original = shown.iter().max_by_key(|&(&m, &n)| (n, std::cmp::Reverse(m))).map(|(&m, _)| m)?;
+    let entry = vote.from_counts(original, shown.into_iter());
     let area = f64::from(n) * f64::from(step * step) * 1e-4;
     let wide = f64::from((hi[0] - lo[0]).max(hi[1] - lo[1]));
     Some(FromAbove { profile: [area, low / f64::from(n), high / f64::from(n), wide], entry, dims })
@@ -2144,12 +2230,13 @@ impl TerrainChunkJob {
     fn sown_from_above(&mut self, trees: &[Option<TreeTraits>]) -> Vec<Option<FromAbove>> {
         let rules = self.spec.scatter.clone().unwrap_or_default();
         let by_density = |r: usize| rules[r].density > 0.0 && rules[r].around.is_none() && rules[r].points.as_ref().is_none_or(Vec::is_empty);
+        let vote = CrownVote::new(&self.palette);
         let one = |r: usize| -> Option<FromAbove> {
             if trees.get(r).is_some_and(Option::is_some) || !by_density(r) {
                 return None;
             }
             let (built, dims) = self.build_rule_generator(&rules[r], self.seed, false).ok()?;
-            seen_from_above(&built, dims)
+            seen_from_above(&built, dims, &vote)
         };
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -2808,6 +2895,9 @@ impl TerrainChunkJob {
             cells: halved.cells,
             chance: None,
         };
+        if k >= 3 {
+            CrownVote::new(&self.palette).mixed_cells(&mut c, &finer);
+        }
         let cf = self.cover_from();
         if k == 2 && cf <= STAMP_MOST {
             let has_proj = self
@@ -2838,6 +2928,7 @@ impl TerrainChunkJob {
         k: u32,
         given: Option<&VariantCells>,
     ) {
+        let vote = CrownVote::new(&self.palette);
         let top = k.max(STAMP_MOST);
         let fine = match given {
             Some(g) => g.clone(),
@@ -2927,7 +3018,7 @@ impl TerrainChunkJob {
                                 best = entries[m];
                             }
                         }
-                        entry[i] = best;
+                        entry[i] = vote.from_counts(best, entries.iter().copied().zip(hist[e0 * i..].iter().copied()));
                         if best != 0 {
                             let x0 = xk * n;
                             let y0 = yk * n;
@@ -4890,6 +4981,7 @@ fn build_variant_base(inputs: &VariantInputs, rule_index: usize, seed: i32) -> O
         let grid = build_variant_grid(&vol);
         let mut levels = FxHashMap::default();
         let _grid = GridPermit::of(&vol);
+        let vote = CrownVote::new(&inputs.palette);
         let mut finer = build_level1_cells(&vol);
         let matters = matters_of(&finer.cells);
         if let Some((orig, alias)) = inputs.crown_alias.get(rule_index).copied().flatten() {
@@ -4924,8 +5016,11 @@ fn build_variant_base(inputs: &VariantInputs, rule_index: usize, seed: i32) -> O
                 cells: halved.cells,
                 chance: None,
             };
+            if k >= 3 {
+                vote.mixed_cells(&mut c, finer);
+            }
             if k == 2 && cf <= STAMP_MOST {
-                projections = build_projections(&c, cf, cf.max(STAMP_MOST));
+                projections = build_projections(&c, cf, cf.max(STAMP_MOST), &vote);
             }
             if k >= cf {
                 let proj = projections.remove(&k).flatten();
@@ -5180,7 +5275,7 @@ fn build_level1_cells(vol: &SparseVolume) -> VariantCells {
     }
 }
 
-fn build_projections(fine: &VariantCells, k: u32, top: u32) -> FxHashMap<u32, Option<Projection>> {
+fn build_projections(fine: &VariantCells, k: u32, top: u32, vote: &CrownVote) -> FxHashMap<u32, Option<Projection>> {
     let mut out = FxHashMap::default();
     let [x_dim, y_dim, z_dim] = fine.dims;
     let cells = &fine.cells;
@@ -5260,7 +5355,7 @@ fn build_projections(fine: &VariantCells, k: u32, top: u32) -> FxHashMap<u32, Op
                             best = entries[m];
                         }
                     }
-                    entry[i] = best;
+                    entry[i] = vote.from_counts(best, entries.iter().copied().zip(hist[e0 * i..].iter().copied()));
                     if best != 0 {
                         let x0 = xk * n;
                         let y0 = yk * n;

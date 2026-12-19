@@ -164,4 +164,12 @@ canopy rule to standard error when the renderer receives the canopy. `rule` is t
 scatter index and `rank` is its position in selection order, both from zero.
 `kept=0` denotes overflow. A zone or exclusion of -1 means none. `entry` is the crown
 entry, `palette` its ground colour. Width, bottom, top and maximum dimension are in voxels.
-No report is constructed when disabled.
+A separate `canopy-colour` line per distinct entry gives its actual matter, look and linear
+base RGB from the renderer tables after resolving aliases. Lighting, patterns and regional
+overrides can change the final pixel. No report is constructed when disabled.
+
+The top view, the projected coverage votes and display grids from 8 cm use a common
+tie-break for multi-tint trees. If a single wood colour wins but foliage accounts for
+more than half of all occupied samples, use the most represented leaf tint. A bare trunk,
+a tie or a different material keeps the original result. No new entry or cell is created.
+The source volumes, collision geometry and close-ups are unchanged.

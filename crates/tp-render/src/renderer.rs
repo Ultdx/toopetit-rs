@@ -439,6 +439,16 @@ impl RenderStats {
     }
 }
 
+/// Resolve the same alias, matter and base colour as a distant crown's shader.
+#[cfg(any(test, not(target_arch = "wasm32")))]
+fn canopy_colour(palette: &Palette, gpu: &GpuParams, source: u8, entry: u8) -> String {
+    let row = gpu.entries[entry as usize];
+    let [r, g, b, _] = gpu.looks[4 * row[0] as usize];
+    let matter = palette.material(row[2] as u8).map_or("unknown", |m| m.id.as_str());
+    let look = palette.look(row[0] as u8).map_or("unknown", |l| l.id.as_str());
+    format!("canopy-colour palette={source} entry={entry} matter={matter:?} look={look:?} rgb={r:.5},{g:.5},{b:.5}")
+}
+
 /// The far sun map's world sheet (m around the eye) for a scene that sets none (`RenderOptions::default_sun_world`): `0.6 ×` its view
 /// distance, from the far map's range to 6 km (`test-landscape`: 6 km for 10), none when the far map reaches as far as the view.
 pub fn default_sun_world(view_distance: f32, far_range: f32) -> f32 {
@@ -1070,6 +1080,8 @@ impl VoxelRenderer {
         self.crown_aliases.clear();
         self.far_crowns.clear();
         let mut raw_crowns: Vec<Option<u8>> = Vec::new();
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut report = None;
         let mut slots = crate::own::alias_slots(&self.palette).into_iter();
         if let Some(rt) = self.tree_lod.terrain.as_mut() {
             rt.job.volumes = scene.volumes.clone();
@@ -1119,10 +1131,22 @@ impl VoxelRenderer {
                         slot
                     });
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                if std::env::var_os("TP_CANOPY_REPORT").is_some_and(|v| v == "1") {
+                    report = Some(map);
+                }
                 rt.gpu_gen.set_canopy(&rules, water, crate::tree_lod::STAMPED_MOST + 1);
             }
         }
         self.flag_crowns(queue);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(colours) = report {
+            let mut rows: Vec<_> = colours.into_iter().collect();
+            rows.sort_unstable();
+            for (source, entry) in rows {
+                eprintln!("{}", canopy_colour(&self.palette, &self.params, source, entry));
+            }
+        }
         self.objects.crowns = raw_crowns;
         self.objects.crown_aliases.clone_from(&self.crowns);
         self.tree_lod.set_crowns(device, &self.crowns);
@@ -3261,6 +3285,18 @@ fn create_frame_targets(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canopy_colour_reports_the_uploaded_alias() {
+        let palette = Palette::new();
+        let mut gpu = GpuParams::default();
+        gpu.write_palette(&palette);
+        let id = palette.material_index("foliage").unwrap();
+        gpu.entries[240] = gpu.entries[id as usize];
+        let row = canopy_colour(&palette, &gpu, id, 240);
+        assert!(row.contains(r#"entry=240 matter="foliage""#));
+        assert!(row.contains("rgb=0.16000,0.44000,0.14000"));
+    }
 
     #[test]
     fn a_scene_without_a_world_sheet_gets_one_from_its_view_distance() {
