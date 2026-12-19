@@ -6388,3 +6388,15 @@ before the impulse and the closing speed relative to the walker. See [characters
 
 Release checks passed for `tp-physics` (`walker_contacts` and `walker_slope`) and `tp-sdk` (`walker_contacts`).
 No full workspace, visual, multiplayer or performance run. No change to save data or the protocol.
+
+### Session 79 — 19/12/2026 — Continuous light at moving grid edges
+
+The window of each light grid advanced eight cells at once, more than the six-cell blend above and below the eye. A fixed sample
+7.52 m below the eye in the fine grid or 24.32 m below it in the coarse grid could lose its entire weight in 1 mm of travel.
+The grids now snap to the nearest group. Their weights follow the eye inside the area all possible alignments cover.
+See [lighting](docs/architecture/lighting.md) for the change in reach. No new settings or shader bindings.
+
+Three CPU tests passed in release mode (tp-render, lighting::grid_edges). Naga evaluated the shader expression with fixed inputs.
+At the old thresholds both weights stay zero across that millimetre. At half weight the changes are 0.000521 and 0.000130.
+The tests also check filter margins through positive and negative grid moves and validate all three active shaders.
+No GPU, visual, timing or full workspace run. Shadow map updates and the solar cycle are unchanged.

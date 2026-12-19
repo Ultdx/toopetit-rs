@@ -1303,15 +1303,17 @@ fn sunWorld(p: vec3f, n: vec3f, ms: f32) -> f32 {
   let edge = clamp(min(min(uv.x, uv.y), min(size - uv.x, size - uv.y)) / (0.1 * size), 0.0, 1.0);
   return ms * mix(1.0, mix(mix(a, b, f.x), mix(c, e, f.x), f.y), edge) * sunWide(p, n, edge);
 }
-// A light grid at point p (normal n, read off along it): its sky and torches, and how far inside its window (0 at its edge, 1 six
-// cells in). cubic: a cubic B-spline over the cells around (8 filtered reads): the coarse grid's cells of 1,28 m read linearly
-// drew a far torch's light, gone within 3 cells, in big facets.
-// (fade: the cells over which it fades out across its window's sides; phase 30h.11: the fine grid over P.grids.x (gridFade): over 6,
-// a line 13 m from the eye where the coarse grid, its cells of 1,28 m not stopped by the crowns, took over, lighter at night)
-fn gridAt(t: texture_3d<f32>, p: vec3f, n: vec3f, lo: vec4f, info: vec4f, wrap: vec4f, off: f32, cubic: bool, fade: f32) -> vec3f {
-  let q = (vec3f(P.treeEye.xyz) + P.treeEyeFrac.xyz + (p + n * off - P.eye.xyz) * 100.0) / info.w; let rel = q - lo.xyz;
-  let side = min(min(rel.x, rel.z), min(info.x - rel.x, info.z - rel.z)); let height = min(rel.y, info.y - rel.y);
-  let edge = clamp(min((side - 2.0) / fade, (height - 2.0) / 6.0), 0.0, 1.0);
+// The light volume moves in eight-cell steps, the blend follows the eye continuously. Keep four cells for the
+// largest offset to the nearest step (lighting.rs:grid_base) and two for the filter footprint on both sides.
+fn gridWeight(offset: vec3f, dims: vec3f, fade: f32) -> f32 {
+  let margin = dims * 0.5 - abs(offset) - vec3f(6.0);
+  return clamp(min(min(margin.x, margin.z) / fade, margin.y / min(fade, 12.0)), 0.0, 1.0);
+}
+// Sky, torch and blend weight. Coarse cells of 1.28 m use a cubic B-spline (eight filtered reads).
+fn gridAt(t: texture_3d<f32>, p: vec3f, n: vec3f, info: vec4f, wrap: vec4f, off: f32, cubic: bool, fade: f32) -> vec3f {
+  let offset = (p + n * off - P.eye.xyz) * 100.0;
+  let q = (vec3f(P.treeEye.xyz) + P.treeEyeFrac.xyz + offset) / info.w;
+  let edge = gridWeight(offset / info.w, info.xyz, fade);
   if (edge <= 0.0) { return vec3f(0.0); }
   let at = q + wrap.xyz;
   if (!cubic) { let g = textureSampleLevel(t, skySampler, at / info.xyz, 0.0); return vec3f(g.r, g.g, edge); }
@@ -1334,8 +1336,9 @@ fn gridAt(t: texture_3d<f32>, p: vec3f, n: vec3f, lo: vec4f, info: vec4f, wrap: 
 fn gridOcclusion(p: vec3f, n: vec3f) -> f32 {
   if (P.skyGridInfo.w <= 0.0) { return 1.0; }
   let dims = P.skyGridInfo.xyz;
-  let q = (vec3f(P.treeEye.xyz) + P.treeEyeFrac.xyz + (p + n * 0.24 - P.eye.xyz) * 100.0) / 16.0; let rel = q - P.skyGridLo.xyz;
-  let edge = clamp((min(min(rel.x, rel.y), min(rel.z, min(min(dims.x - rel.x, dims.y - rel.y), dims.z - rel.z))) - 2.0) / 6.0, 0.0, 1.0);
+  let offset = (p + n * 0.24 - P.eye.xyz) * 100.0;
+  let q = (vec3f(P.treeEye.xyz) + P.treeEyeFrac.xyz + offset) / 16.0;
+  let edge = gridWeight(offset / 16.0, dims, 12.0);
   if (edge <= 0.0) { return 1.0; }
   let t1 = normalize(cross(n, select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(n.x) > 0.7))) * 1.5; let t2 = cross(n, t1);
   let at = q + P.skyGridWrap.xyz;
@@ -1351,9 +1354,9 @@ fn torchTint() -> vec3f {
 }
 fn gridLight(p: vec3f, n: vec3f) -> vec2f {
   var sky = 1.0; var torch = 0.0;
-  let f = gridAt(skyGrid, p, n, vec4f(P.skyGridLo.xyz, 1.0), vec4f(P.skyGridInfo.xyz, 16.0), P.skyGridWrap, 0.12, false, P.grids.x);
+  let f = gridAt(skyGrid, p, n, vec4f(P.skyGridInfo.xyz, 16.0), P.skyGridWrap, 0.12, false, P.grids.x);
   // (the coarse grid only where the fine one does not cover the point)
-  if (P.coarseLo.w > 0.0 && f.z < 1.0) { let c = gridAt(coarseGrid, p, n, P.coarseLo, P.coarseInfo, P.coarseWrap, 0.7, P.coarseLo.w > 1.5, 6.0); sky = mix(sky, c.x, c.z); torch = c.y * c.z; }
+  if (P.coarseLo.w > 0.0 && f.z < 1.0) { let c = gridAt(coarseGrid, p, n, P.coarseInfo, P.coarseWrap, 0.7, P.coarseLo.w > 1.5, 6.0); sky = mix(sky, c.x, c.z); torch = c.y * c.z; }
   sky = mix(sky, f.x, f.z); torch = mix(torch, f.y, f.z);
   return vec2f(sky, torch * P.skyGridLo.w / 4.0);
 }
@@ -1362,8 +1365,10 @@ fn gridLight(p: vec3f, n: vec3f) -> vec2f {
 // sideways (ceilings, walls, the underside of overhangs and crowns) and not the ground itself (a floor lit by its own light).
 fn gridBounce(p: vec3f, n: vec3f) -> vec3f {
   if (P.extras.z <= 0.0) { return vec3f(0.0); }
-  let q = (vec3f(P.treeEye.xyz) + P.treeEyeFrac.xyz + (p + n * 0.12 - P.eye.xyz) * 100.0) / 16.0; let rel = q - P.skyGridLo.xyz; let dims = P.skyGridInfo.xyz;
-  let edge = clamp((min(min(rel.x, rel.y), min(rel.z, min(min(dims.x - rel.x, dims.y - rel.y), dims.z - rel.z))) - 2.0) / 6.0, 0.0, 1.0);
+  let dims = P.skyGridInfo.xyz;
+  let offset = (p + n * 0.12 - P.eye.xyz) * 100.0;
+  let q = (vec3f(P.treeEye.xyz) + P.treeEyeFrac.xyz + offset) / 16.0;
+  let edge = gridWeight(offset / 16.0, dims, 12.0);
   if (edge <= 0.0) { return vec3f(0.0); }
   return textureSampleLevel(skyBounce, skySampler, (q + P.skyGridWrap.xyz) / dims, 0.0).rgb * (edge * P.extras.z * clamp(0.5 - 0.5 * n.y, 0.0, 1.0));
 }

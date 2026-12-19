@@ -29,6 +29,12 @@ const SURFACE_JOBS_MAX: usize = 512;
 const AO_JOBS_MAX: usize = 256;
 const GRID_SETTLE_FRAMES: u32 = 20;
 
+/// Center the toroidal volume to within four cells of the eye on each axis. The lighting shaders
+/// reserve that offset when fading to the next grid, independently of this eight-cell alignment.
+fn grid_base(eye_voxels: i32, cell: i32, corner: i32, eye_at: i32) -> i32 {
+    (eye_voxels.div_euclid(cell) + corner - eye_at + 4).div_euclid(8) * 8 - corner
+}
+
 /// Light that gives a torch's whole light to the light grids (the largest of its colour's three; a lamp of the built-in light's matter gives 1.8).
 const TORCH_FULL: f32 = 0.5;
 /// The light grids' torches' own colour (`ray_phase42.wgsl`: `torchTint`), that of a fire, and the colour of the lights it is kept for.
@@ -1922,11 +1928,7 @@ impl LightingSystem {
                 (corner_roots[1] * root_size) / cell,
                 (corner_roots[2] * root_size) / cell,
             ];
-            let base = [
-                (eye_iv[0].div_euclid(cell) + corner[0] - g.eye_at[0]).div_euclid(8) * 8 - corner[0],
-                (eye_iv[1].div_euclid(cell) + corner[1] - g.eye_at[1]).div_euclid(8) * 8 - corner[1],
-                (eye_iv[2].div_euclid(cell) + corner[2] - g.eye_at[2]).div_euclid(8) * 8 - corner[2],
-            ];
+            let base: [i32; 3] = std::array::from_fn(|i| grid_base(eye_iv[i], cell, corner[i], g.eye_at[i]));
             let wrap = [
                 corner[0].rem_euclid(dims[0]),
                 corner[1].rem_euclid(dims[1]),
@@ -2804,6 +2806,100 @@ fn build_volume_pipes(
         cache: None,
     });
     Ok((march, apply))
+}
+
+#[cfg(test)]
+mod grid_edges {
+    use super::*;
+
+    const RAY: &str = include_str!("../../../shaders/ray_phase42.wgsl");
+
+    fn weight_code(src: &str) -> &str {
+        let start = src.find("fn gridWeight(").unwrap();
+        src[start..].split_once('}').unwrap().0.split_once('{').unwrap().1
+    }
+
+    /// Have naga evaluate the shader's own blend with constant inputs. No device or shader interpreter.
+    fn weight(dims: [u32; 3], offset: [f32; 3], fade: f32) -> f32 {
+        let [x, y, z] = offset;
+        let [w, h, d] = dims;
+        let expr = weight_code(RAY).replace("let ", "const ").replace("return ", "const result: f32 = ");
+        let code = format!(
+            "const offset = vec3f({x:?}, {y:?}, {z:?}); const dims = vec3f({w}.0, {h}.0, {d}.0); const fade = {fade:?}; {expr}"
+        );
+        let m = naga::front::wgsl::parse_str(&code).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&code)));
+        let init = m.constants.iter().find(|(_, c)| c.name.as_deref() == Some("result")).unwrap().1.init;
+        let naga::Expression::Literal(naga::Literal::F32(value)) = m.global_expressions[init] else {
+            panic!("expected a constant blend weight");
+        };
+        value
+    }
+
+    #[test]
+    fn a_fixed_surface_fades_through_a_vertical_window_change() {
+        for (dims, cell_m, fade) in [(SKY_GRID_DIMS, 0.16_f32, 40.0_f32), (COARSE_GRID_DIMS, 1.28, 6.0)] {
+            let half = dims[1] as f32 * 0.5;
+            let mm = 0.001 / cell_m;
+            // A fixed sample one cell above the old window's next bottom. Crossing an eight-cell
+            // boundary in one millimetre used to remove its entire weight (six-cell fade).
+            let old = |eye: f32| {
+                let bottom = ((eye - half) / 8.0).floor() * 8.0;
+                ((1.0 - bottom - 2.0) / 6.0).clamp(0.0, 1.0)
+            };
+            let pair = [half - mm * 0.5, half + mm * 0.5];
+            assert_eq!(pair.map(old), [1.0, 0.0]);
+            let at = |dy| weight(dims, [0.0, dy, 0.0], fade);
+            assert_eq!(pair.map(|eye| at(1.0 - eye)), [0.0; 2]);
+
+            // Move across the new snap at both sides of the eye, halfway through the blend.
+            let middle = half - 6.0 - fade.min(12.0) * 0.5;
+            for sign in [-1.0, 1.0] {
+                let w = [middle - mm * 0.5, middle + mm * 0.5].map(|d| at(sign * d));
+                let change = w[0] - w[1];
+                assert!((w[0] + w[1] - 1.0).abs() < 1e-5 && change > 0.0 && change < 0.001);
+                eprintln!("{cell_m} m cells, old jump 1 at {:.2} m, new change in 1 mm at half weight: {change:.6}", (half - 1.0) * cell_m);
+            }
+        }
+    }
+
+    #[test]
+    fn the_filter_stays_inside_the_resident_window() {
+        for (dims, cell) in [(SKY_GRID_DIMS, 16), (COARSE_GRID_DIMS, 128)] {
+            for axis in 0..3 {
+                let half = dims[axis] as i32 / 2;
+                let bound = half - 6;
+                for sign in [-1.0, 1.0] {
+                    let mut edge = [0.0; 3];
+                    edge[axis] = sign * bound as f32;
+                    assert_eq!(weight(dims, edge, 6.0), 0.0);
+                    edge[axis] -= sign;
+                    assert!(weight(dims, edge, 6.0) > 0.0);
+                }
+                for corner in [-256, 0, 256] {
+                    for eye in -8 * cell..=8 * cell {
+                        let base = grid_base(eye, cell, corner, half);
+                        assert_eq!((base + corner).rem_euclid(8), 0);
+                        let offset = eye - (base + half) * cell;
+                        assert!((-4 * cell..4 * cell).contains(&offset));
+                        assert!((half - bound) * cell - offset.abs() >= 2 * cell);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_lighting_shaders_share_the_blend_and_validate() {
+        for (name, code) in [
+            ("ray_phase42", RAY),
+            ("ray_phase42_toon", include_str!("../../../shaders/ray_phase42_toon.wgsl")),
+            ("particle_light", include_str!("../../../shaders/particle_light.wgsl")),
+        ] {
+            assert_eq!(weight_code(code), weight_code(RAY));
+            assert_eq!(code.matches("let edge = gridWeight(").count(), 3);
+            crate::shaders::ShaderLibrary::validate_wgsl(name, code).unwrap();
+        }
+    }
 }
 
 #[cfg(test)]

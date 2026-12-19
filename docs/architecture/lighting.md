@@ -76,6 +76,12 @@ view distance, 6 km at most: the hills and the crowns), and the widest, as far a
 shadows under a low sun or a low moon, texels of 39 m for 20 km. Each tells what casts within its own; the next one is asked from where the rays
 of the one before start, and they melt into one another over their last tenth. A scene that sets `sunMapWorld` has no wider one.
 
+**Light at a moving grid edge.** The 16 cm and 1.28 m grids still move in groups of eight cells. Their centers follow the nearest group.
+Sky and torch weights follow the eye continuously. Four cells on each side cover the largest offset to that group, two more keep the
+filter inside the resident texture. At the sample point, the fine grid fades vertically from 4.80 to 6.72 m from the eye, the coarse
+one from 10.24 to 17.92 m. The outer blend leads to open sky. The fine grid's local occlusion and bounce use a twelve-cell blend.
+This trades some reach for a continuous transition. It does not smooth changes of the light stored in a cell or of a shadow map.
+
 Weather goes on top: clouds grey and dim what the scene set. Without an hour (`SunHour` never given, `time_of_day: None`) the renderer draws its fixed
 sun, whose strengths and day colours are the scene's too; its direction is not.
 
