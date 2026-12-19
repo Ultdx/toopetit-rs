@@ -35,6 +35,45 @@ const PARENTS_ASKED: usize = 256;
 
 type Cells = Box<[u8; BRICK_CELLS]>;
 
+/// One bit per 4³ group in an edited brick. A normal reads one cell beyond its 2³ block, so also
+/// mark a group if a change is within one cell of it. Two spare words in the normal job hold all
+/// 64 bits. Only detailed, already generated bricks at the finest level need this comparison.
+fn normal_groups(before: &[u8; BRICK_CELLS], after: &[u8; BRICK_CELLS]) -> u64 {
+    let mut groups = 0u64;
+    for z in 0..16usize {
+        let mut plane = 0u64;
+        for y in 0..16usize {
+            let at = (z * 16 + y) * 16;
+            if before[at..at + 16] == after[at..at + 16] {
+                continue;
+            }
+            let mut row = 0u64;
+            for x in 0..16usize {
+                if (before[at + x] == 0) != (after[at + x] == 0) {
+                    row |= 1 << (x.saturating_sub(1) / 4) | 1 << ((x + 1).min(15) / 4);
+                }
+            }
+            plane |= (row << (y.saturating_sub(1) / 4 * 4)) | (row << ((y + 1).min(15) / 4 * 4));
+        }
+        groups |= (plane << (z.saturating_sub(1) / 4 * 16)) | (plane << ((z + 1).min(15) / 4 * 16));
+    }
+    groups
+}
+
+/// The neighbouring group's one-cell halo can cross a brick boundary. Project only the
+/// touching groups onto our facing side, including combinations for edges and corners.
+fn facing_groups(mut mask: u64, step: [i32; 3]) -> u64 {
+    for (axis, low) in [0x1111_1111_1111_1111u64, 0x000f_000f_000f_000f, 0xffff].into_iter().enumerate() {
+        let shift = 3 << (2 * axis);
+        match step[axis] {
+            1 => mask = (mask & low) << shift,
+            -1 => mask = (mask >> shift) & low,
+            _ => {}
+        }
+    }
+    mask
+}
+
 /// Every edited brick of every level (`EditStore`), with the box of each level's (a node far from all of them is no edit's
 /// neighbour without a look-up).
 #[derive(Default)]
@@ -475,16 +514,54 @@ impl RenderTreeLod {
         id.max(0) as usize
     }
 
+    /// The jobs use the final neighbourhood of the batch. With no original row we know
+    /// nothing about the changes and rebuild from the cells, as for a new wall.
+    pub(crate) fn normal_job_mask(&self, id: usize) -> u64 {
+        let Some(&original) = self.normal_groups.get(&id) else { return u64::MAX };
+        let Some(&(_, x, y, z)) = self.terrain.as_ref().and_then(|rt| rt.node_coords.get(&id)) else { return u64::MAX };
+        let mut mask = original;
+        for i in 0..27 {
+            if i == 13 { continue; }
+            let d = [i % 3 - 1, i / 3 % 3 - 1, i / 9 - 1];
+            let b = [x + d[0], y + d[1], z + d[2]];
+            if self.edits.has(0, b) {
+                let other = self.normal_groups.get(&self.node_at(0, b)).copied().unwrap_or(u64::MAX);
+                mask |= facing_groups(other, d);
+            }
+        }
+        mask
+    }
+
     /// Node `id` takes edited cells (`write`): uniform or a brick, open (its children, generated or not, must show the edit
     /// too), its normals made on the GPU once its row is sent (`gpuNormals`: from its cells and the tree around it).
     fn write_edited(&mut self, id: usize, cells: Cells) {
         let s = &mut self.store;
+        let uniform = uniform_material_of(&cells);
+        // Keep a generated row (or one already in the atlas) outside the edit. Older changes
+        // stay marked so another edit before the GPU dispatch cannot lose the first one.
+        let generated = self.pending_normals.contains_key(&id);
+        let fine = self.terrain.as_ref().and_then(|rt| rt.node_coords.get(&id)).is_some_and(|p| p.0 == 0);
+        let mut groups = u64::MAX;
+        let resident = self.tree_rows.contains_key(&id) && (!s.modified.contains(&id) || self.normal_groups.contains_key(&id));
+        if uniform.is_none() && fine && s.kind[id] < 0 && (generated || resident) {
+            if let Some(old) = s.cells(id) {
+                groups = normal_groups(&old, &cells);
+            }
+        }
+        if groups == u64::MAX {
+            self.normal_groups.remove(&id);
+            self.pending_normals.remove(&id);
+        } else {
+            if let Some(data) = self.pending_normals.get_mut(&id) {
+                data.truncate(1024); // the old surface planes are no longer valid
+            }
+            *self.normal_groups.entry(id).or_default() |= groups;
+        }
         s.known.remove(&id);
         s.cover.remove(&id);
         s.normals.remove(&id);
-        self.pending_normals.remove(&id);
         s.open[id] = 1;
-        match uniform_material_of(&cells) {
+        match uniform {
             Some(m) => {
                 s.kind[id] = m as i32;
                 s.put_cells(id, None);
@@ -555,6 +632,86 @@ fn changed_octants(after: &[u8; BRICK_CELLS], before: &[u8; BRICK_CELLS], octant
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_cut_and_its_gradient_neighbours_get_fresh_normals() {
+        let before = [1u8; BRICK_CELLS];
+        assert_eq!(normal_groups(&before, &[2u8; BRICK_CELLS]), 0);
+        let mut after = before;
+        for cell in 0..BRICK_CELLS {
+            let (x, y, z) = (cell % 16, cell / 16 % 16, cell / 256);
+            let mut expected = 0u64;
+            for k in z.saturating_sub(1)..=(z + 1).min(15) {
+                for j in y.saturating_sub(1)..=(y + 1).min(15) {
+                    for i in x.saturating_sub(1)..=(x + 1).min(15) {
+                        expected |= 1 << (i / 4 + 4 * (j / 4) + 16 * (k / 4));
+                    }
+                }
+            }
+            after[cell] = 0;
+            assert_eq!(normal_groups(&before, &after), expected);
+            assert_eq!(normal_groups(&after, &before), expected);
+            after[cell] = 1;
+        }
+    }
+
+    #[test]
+    fn changed_groups_cross_faces_edges_and_corners() {
+        for i in 0..27 {
+            let d = [i % 3 - 1, i / 3 % 3 - 1, i / 9 - 1];
+            for g in 0..64 {
+                let t = [g % 4 + 3 * d[0], g / 4 % 4 + 3 * d[1], g / 16 + 3 * d[2]];
+                let expected = if t.iter().all(|v| (0..4).contains(v)) {
+                    1u64 << (t[0] + 4 * t[1] + 16 * t[2])
+                } else {
+                    0
+                };
+                assert_eq!(facing_groups(1u64 << g, d), expected);
+            }
+        }
+        crate::shaders::ShaderLibrary::validate_wgsl("normals", include_str!("../../../shaders/normals.wgsl")).unwrap();
+    }
+
+    #[test]
+    fn a_shallow_cut_keeps_the_surrounding_plane() {
+        // A 6% ramp, a spherical cut of radius 6 cells centred on four meeting bricks.
+        let height = |x: f64, z: f64| 8.0 + 0.06 * (0.8 * (x - 16.0) + 0.6 * (z - 16.0));
+        let offset = |v: usize| (v as f64 + 0.5 - 16.0).powi(2);
+        let mut masks = [0u64; 4];
+        for (i, mask) in masks.iter_mut().enumerate() {
+            let mut before = [0u8; BRICK_CELLS];
+            let mut after = before;
+            for c in 0..BRICK_CELLS {
+                let (x, y, z) = (16 * (i % 2) + c % 16, c / 16 % 16, 16 * (i / 2) + c / 256);
+                before[c] = u8::from((y as f64) < height(x as f64, z as f64));
+                if offset(x) + offset(y + 8) + offset(z) >= 36.0 {
+                    after[c] = before[c];
+                }
+            }
+            *mask = normal_groups(&before, &after);
+        }
+        let mut kept = 0;
+        for x in 0..32 {
+            for z in 0..32 {
+                if offset(x) + offset(z) < 100.0 {
+                    continue;
+                }
+                let y = height(x as f64, z as f64).ceil() as usize - 1;
+                let group = x % 16 / 4 + 4 * (y / 4) + 16 * (z % 16 / 4);
+                let mut mask = 0;
+                for (i, m) in masks.iter().enumerate() {
+                    let dx = (i % 2) as i32 - (x / 16) as i32;
+                    let dz = (i / 2) as i32 - (z / 16) as i32;
+                    mask |= facing_groups(*m, [dx, 0, dz]);
+                }
+                if mask & (1u64 << group) == 0 {
+                    kept += 1;
+                }
+            }
+        }
+        // A full recomputation used to replace every one of these 708 surface samples.
+        assert_eq!(kept, 704);
+    }
 
     #[test]
     fn a_changed_octant_is_seen_and_an_unchanged_one_is_not() {

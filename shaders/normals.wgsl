@@ -1035,6 +1035,11 @@ fn encodeOct(g: vec3f) -> u32 {
   if (g.y < 0.0) { let a = (1.0 - abs(w)) * select(1.0, -1.0, u < 0.0); w = (1.0 - abs(u)) * select(1.0, -1.0, w < 0.0); u = a; }
   return u32(1.0 + round((u * 0.5 + 0.5) * 254.0)) | (u32(1.0 + round((w * 0.5 + 0.5) * 254.0)) << 8u);
 }
+// The CPU marks 4³ groups touched by changes and their halo in the two spare words of the job.
+fn refreshNormal(b: vec3i, masks: vec2u) -> bool {
+  let group = u32(b.x / 4 + 4 * (b.y / 4) + 16 * (b.z / 4));
+  return (masks[group >> 5u] & (1u << (group & 31u))) != 0u;
+}
 @compute @workgroup_size(64) fn normals(@builtin(global_invocation_id) gid: vec3u) {
   let j = i32(gid.x) / 256; let pair = i32(gid.x) % 256;
   if (j >= NJ.count.x) { return; }
@@ -1043,6 +1048,13 @@ fn encodeOct(g: vec3f) -> u32 {
   var word = 0u;
   for (var h = 0; h < 2; h++) {
     let blk = pair * 2 + h; let bq = vec3i(blk & 7, (blk >> 3) & 7, blk >> 6) * 2;
+    if (!refreshNormal(bq, bitcast<vec2u>(a.zw))) {
+      let en = textureLoad(treeNormals, vec2i(blk, a.x & ROW_MASK), a.x >> ROW_BITS, 0).xy;
+      if (en.x != 0u) {
+        word |= (en.x | (en.y << 8u)) << (16u * u32(h));
+        continue;
+      }
+    }
     var sum = vec3f(0.0);
     for (var ci = 0; ci < 8; ci++) {
       let c = bq + vec3i(ci & 1, (ci >> 1) & 1, ci >> 2);

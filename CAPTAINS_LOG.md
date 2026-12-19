@@ -6400,3 +6400,21 @@ Three CPU tests passed in release mode (tp-render, lighting::grid_edges). Naga e
 At the old thresholds both weights stay zero across that millimetre. At half weight the changes are 0.000521 and 0.000130.
 The tests also check filter margins through positive and negative grid moves and validate all three active shaders.
 No GPU, visual, timing or full workspace run. Shadow map updates and the solar cycle are unchanged.
+
+### Session 80 — 19/12/2026 — Keep relief normals outside the cut
+
+A small excavation replaced every generated normal in a brick with a normal derived from occupied cells.
+A smooth slope became a staircase under a low light. Only changed groups and their margins now need this
+replacement on detailed level-zero terrain. See [terrain](docs/architecture/terrain.md) for fallbacks.
+
+- A CPU model compared direct light on a 6% ramp before and after a spherical cut of radius 6 cm.
+  At a light elevation of 8 degrees, 112 / 1 / 112 / 1 of 708 samples at least 10 cm from the axis had
+  a factor below 0.01 with full / selective / full / selective reconstruction. Flat control 0 / 0 / 0 / 0.
+  The mask preserved 704 of these 708 samples.
+- For a 2 by 2.5 by 1 m cut through detailed solid bricks, 686 of 1,456 bricks remained detailed.
+  Uniformity check alone / with masks / alone / with masks took 0.781 / 3.295 / 0.781 / 3.313 ms
+  (release, medians of seven). This measures the CPU array scans only, excluding unpacking, neighbours,
+  other excavation work and rendering.
+- Five CPU tests passed in release mode (`tp-render`, `terrain_edits::tests`), including every cell as a cut
+  and a fill, group projection across brick boundaries, the ramp above and Naga validation of the shader.
+  No GPU, visual or full workspace run.

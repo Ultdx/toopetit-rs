@@ -2200,6 +2200,9 @@ impl LightingSystem {
                     let o = 4 + i * 8;
                     buf[o] = j.row as i32;
                     buf[o + 1] = j.level;
+                    let mask = tree_lod.normal_job_mask(j.node_id);
+                    buf[o + 2] = mask as i32;
+                    buf[o + 3] = (mask >> 32) as i32;
                     buf[o + 4] = j.origin[0];
                     buf[o + 5] = j.origin[1];
                     buf[o + 6] = j.origin[2];

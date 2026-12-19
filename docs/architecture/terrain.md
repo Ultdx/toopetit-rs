@@ -291,3 +291,20 @@ Beside a relief given by tiles, its rivers and its lakes, whole, in `Game::scene
 - Where several meet, the lowest level is the one felt (`standing_level`): a river's line may go on into a lake.
 - It is seen as far as the land, swum in, floated on and looked through from under as any water; found by squares of 64 m, so that its length costs nothing at a step. A lake is drawn in strips 1 m wide and more (512 at most).
 - Dug beside, it fills the pit, as a scene's standing river does; it never empties. No waterfall: two points a step apart are a steep sheet.
+
+## Surface normals after a cut
+
+The relief generator can recover the slope of a smooth plane between cell steps. A normal computed from occupied
+cells alone sees a staircase. In grazing light this once left stripes across the full rectangle of each edited brick.
+
+For a detailed level-zero node with an available generated or resident row, `normal_groups` compares occupancy
+before and after each edit. It marks groups of 4 × 4 × 4 cells in a 64-bit mask, including a one-cell margin
+for the normal gradient. A normal job carries this mask in the two free words beside the row and level. The mask
+also covers touching groups of neighbouring edits that meet at a face, an edge or a corner. An edit that only
+changes the material keeps the shape.
+
+The normal pass copies each known normal outside those groups from the atlas. It computes the others from
+the edited cells, including newly exposed walls. The fitted planes, cover and contact occlusion still refresh.
+Multiple edits keep the union of their masks while a row is resident. A released row loses its mask.
+Coarser levels, missing normals and bricks that used to be uniform still use the full cell-based reconstruction.
+This is a rendering change. No new scene options, save fields or shader bindings.
