@@ -6569,3 +6569,15 @@ remain separate. See [characters](docs/architecture/characters.md).
   entire stand. This single paired diagnostic does not establish a frame-time
   improvement. No workspace suite, multi-species visual comparison, level-13
   pixel count or close-range transition below level 8 in this check.
+
+### Experimental branch — 19/12/2026 — Distance mask with a full palette
+
+- Reserving two aliases before ordinary crowns could still reject a scene at
+  load time. Skip reservation for inactive scenes. With zero or one slot,
+  inspect the original first-hit bytes of the retained profiles. The
+  [material pass](docs/architecture/plants.md) reports excluded shared entries.
+  Normal scene rendering and the world palette remain unchanged.
+- Four targeted release CPU checks passed. They exercised reset across scenes
+  with zero, one and several aliases, overlapping zones, the colour report,
+  profile grouping and shader validation. The preceding paired GPU readings
+  used tags before this change. No GPU or workspace run for this follow-up.

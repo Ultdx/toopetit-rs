@@ -53,6 +53,36 @@ const CANOPY_OFF: usize = FAR_OFF + 48;
 /// Its rules at most (three `vec4f` each).
 pub const CANOPY_RULES: usize = 96;
 
+/// A private pair of diagnostic tags when available. With a full palette
+/// keep the original generator bytes and record which ones are ambiguous.
+#[derive(Default)]
+pub(crate) struct CanopyDiagnostic {
+    pub zone: Option<usize>,
+    pub tags: Option<[u8; 2]>,
+    pub selected: [u32; 8],
+    pub other: [u32; 8],
+}
+
+impl CanopyDiagnostic {
+    pub fn reset(&mut self, slots: &mut impl ExactSizeIterator<Item = u8>, active: bool) {
+        let tags = (active && slots.len() >= 2).then(|| [slots.next().unwrap(), slots.next().unwrap()]);
+        *self = Self { zone: self.zone, tags, ..Self::default() };
+    }
+
+    fn entries(&mut self, c: &tp_scene::scatter::CanopyRule, cell: f64) -> [u8; 2] {
+        let selected = c.crown[1] - c.sink >= 0.75 * cell && (self.zone.is_none() || self.zone == c.zone);
+        let entries = [c.entry, c.carpet];
+        if let Some(tags) = self.tags {
+            return if selected { tags } else { entries };
+        }
+        let bits = if selected { &mut self.selected } else { &mut self.other };
+        for m in entries {
+            bits[usize::from(m >> 5)] |= 1u32 << (m & 31);
+        }
+        entries
+    }
+}
+
 /// Preserve the old coverage ordering when every rule fits. Otherwise first
 /// reserve a representative of each zone among the taller crowns and among
 /// the ground colours. Either group may use the other's unclaimed capacity.
@@ -1173,7 +1203,7 @@ impl GpuTerrainGen {
         rules: &[tp_scene::scatter::CanopyRule],
         water: Option<u8>,
         from: u8,
-        mask: Option<(Option<usize>, [u8; 2])>,
+        mut mask: Option<&mut CanopyDiagnostic>,
     ) {
         let cell = 2.0_f64.powi(i32::from(from));
         #[cfg(not(target_arch = "wasm32"))]
@@ -1214,11 +1244,8 @@ impl GpuTerrainGen {
                 let [none, whole] = share.map(|s| (s.clamp(0.0, 1.0) * 255.0).round() as u32);
                 (1 + (k as u32 | none << 8 | whole << 16)) as f32
             });
-            // Mark only selected tall profiles, after grouping. Diagnostic
-            // aliases are separate from all palette and regular crown bytes.
-            let [entry, carpet] = mask.filter(|(zone, _)| {
-                c.crown[1] - c.sink >= 0.75 * cell && (zone.is_none() || *zone == c.zone)
-            }).map_or([c.entry, c.carpet], |(_, tags)| tags);
+            // Classify only the profiles actually kept, after grouping.
+            let [entry, carpet] = mask.as_deref_mut().map_or([c.entry, c.carpet], |d| d.entries(c, cell));
             let v = [
                 c.cover as f32,
                 c.base[0] as f32,
@@ -2605,6 +2632,44 @@ mod tests {
             zone: Some(3), outside: None, density: None, entry: 45, carpet: 4, on: Vec::new(), slope: [0., 90.],
             max_dim: 400, in_water: false,
         }
+    }
+
+    #[test]
+    fn distance_mask_handles_full_palettes_and_scene_changes() {
+        let mut d = CanopyDiagnostic::default();
+        let mut free = vec![240, 241, 242].into_iter();
+        d.reset(&mut free, false);
+        assert!(d.tags.is_none());
+        assert_eq!(free.len(), 3);
+        d.reset(&mut free, true);
+        let mut r = test_crown();
+        assert_eq!(d.entries(&r, 256.), [240, 241]);
+        for n in 0..=1 {
+            let mut last = vec![254; n].into_iter();
+            d.reset(&mut last, true);
+            assert!(d.tags.is_none());
+            assert_eq!(last.len(), n);
+            assert_eq!(d.other, [0; 8]);
+            r = test_crown();
+            assert_eq!(d.entries(&r, 256.), [45, 4]);
+            r.zone = Some(8);
+            d.entries(&r, 256.);
+            assert_eq!(d.other, [0; 8], "tall profiles in both zones count");
+            assert_eq!(d.selected[0], 1 << 4);
+            assert_eq!(d.selected[1], 1 << 13);
+            r.crown = [10., 50.];
+            r.entry = 255;
+            d.entries(&r, 256.);
+            assert_eq!(d.other[0], 1 << 4, "shared footprint");
+            assert_eq!(d.other[7], 1 << 31);
+            assert_eq!(d.other[1], 0);
+        }
+        d.zone = Some(9);
+        d.reset(&mut free, true);
+        d.entries(&test_crown(), 256.);
+        assert_eq!(d.selected, [0; 8]);
+        d.reset(&mut free, false);
+        assert_eq!(d.other, [0; 8]);
     }
 
     #[test]

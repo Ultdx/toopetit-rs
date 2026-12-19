@@ -1089,9 +1089,11 @@ impl VoxelRenderer {
         #[cfg(not(target_arch = "wasm32"))]
         let mut report = None;
         let mut slots = crate::own::alias_slots(&self.palette).into_iter();
-        // Debug entries come from the normal alias pool before any distant
-        // or fronded crowns claim it. World palette indices never move.
-        let mask = self.canopy_mask.as_mut().map(|m| m.reserve(&mut slots)).transpose()?;
+        let active = self.tree_lod.terrain.is_some() && self.options.far_canopy && !scatter_ids.is_empty();
+        let mask = self.canopy_mask.as_mut().map(|m| {
+            m.reset(&mut slots, active, self.palette.len());
+            &mut m.diagnostic
+        });
         if let Some(rt) = self.tree_lod.terrain.as_mut() {
             rt.job.volumes = scene.volumes.clone();
             // (a scene with trees and no fronds of its own: their default ones)
@@ -1147,6 +1149,9 @@ impl VoxelRenderer {
             }
         }
         self.flag_crowns(queue);
+        if let Some(mask) = self.canopy_mask.as_mut() {
+            mask.finish(&self.palette, &self.params);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(colours) = report {
             let mut rows: Vec<_> = colours.into_iter().collect();

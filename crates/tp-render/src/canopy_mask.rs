@@ -6,8 +6,8 @@ pub(super) struct CanopyMask {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
-    zone: Option<usize>,
-    stamps: [u8; 2],
+    pub(super) diagnostic: crate::terrain_gen::CanopyDiagnostic,
+    entries: [u32; 8],
 }
 
 impl CanopyMask {
@@ -50,7 +50,7 @@ impl CanopyMask {
         });
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tp-canopy-mask"),
-            size: 16,
+            size: 48,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -68,20 +68,45 @@ impl CanopyMask {
             primitive: Default::default(), depth_stencil: None, multisample: Default::default(),
             multiview_mask: None, cache: None,
         });
-        Ok(Some(Self { pipeline, layout, params, zone, stamps: [0; 2] }))
+        let diagnostic = crate::terrain_gen::CanopyDiagnostic { zone, ..Default::default() };
+        Ok(Some(Self { pipeline, layout, params, diagnostic, entries: [0; 8] }))
     }
 
-    pub(super) fn reserve(&mut self, free: &mut impl Iterator<Item = u8>) -> Result<(Option<usize>, [u8; 2]), RenderError> {
-        for t in &mut self.stamps {
-            *t = free.next().ok_or_else(|| RenderError::Config("Canopy mask requires two spare render entries".into()))?;
-        }
-        eprintln!("canopy-mask zone={:?} volume={} footprint={}", self.zone, self.stamps[0], self.stamps[1]);
-        Ok((self.zone, self.stamps))
+    pub(super) fn reset(&mut self, free: &mut impl ExactSizeIterator<Item = u8>, active: bool, palette: usize) {
+        self.entries = [0; 8];
+        self.diagnostic.reset(free, active);
+        let mode = if !active { "inactive" } else if self.diagnostic.tags.is_some() { "tags" } else { "materials" };
+        eprintln!("canopy-mask mode={mode} palette={palette} zone={:?} tags={:?}", self.diagnostic.zone, self.diagnostic.tags);
     }
 
     pub(super) fn flag(&self, p: &mut super::GpuParams) {
-        for (&slot, flags) in self.stamps.iter().zip([64.0, 0.0]) {
-            if slot != 0 { p.entries[slot as usize] = [0.0, 0.0, 0.0, flags]; }
+        if let Some([volume, footprint]) = self.diagnostic.tags {
+            p.entries[volume as usize] = [0.0, 0.0, 0.0, 64.0];
+            p.entries[footprint as usize] = [0.0; 4];
+        }
+    }
+
+    /// The flags and looks include the renderer's real aliases at this point.
+    pub(super) fn finish(&mut self, palette: &tp_voxel::Palette, p: &super::GpuParams) {
+        if let Some(tags) = self.diagnostic.tags {
+            for m in tags {
+                self.entries[usize::from(m >> 5)] |= 1u32 << (m & 31);
+            }
+            return;
+        }
+        for m in 1..=255u8 {
+            let (word, bit) = (usize::from(m >> 5), 1u32 << (m & 31));
+            if self.diagnostic.selected[word] & bit == 0 { continue; }
+            let reason = if self.diagnostic.other[word] & bit != 0 {
+                "shared"
+            } else if (p.entries[usize::from(m)][3] as u32 & 8) == 0 {
+                "non-leaf"
+            } else {
+                self.entries[word] |= bit;
+                "included"
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            eprintln!("canopy-mask {reason} {}", super::canopy_colour(palette, p, m, m));
         }
     }
 
@@ -89,7 +114,9 @@ impl CanopyMask {
         &self, ctx: &super::GpuContext, encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView, hit: [&wgpu::Texture; 2], [w, h]: [u32; 2],
     ) {
-        let data = [w, h, self.stamps[0] as u32, self.stamps[1] as u32];
+        let mut data = [0u32; 12];
+        data[..2].copy_from_slice(&[w, h]);
+        data[4..].copy_from_slice(&self.entries);
         ctx.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&data));
         let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("tp-canopy-mask"), layout: &self.layout,

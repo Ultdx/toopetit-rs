@@ -205,12 +205,27 @@ guaranteed representation. Fog and terrain occlusion still apply.
 ### Diagnostic distance bands
 
 Set `TP_CANOPY_MASK=all` or a numeric inclusion-zone index before creating the
-renderer. `off` disables the pass. It reserves two renderer alias slots before
-the normal aliases and never renumbers the world's palette. This can leave two
-fewer slots for ordinary crown flags during diagnosis. The tag is assigned only
-after grouping. The mask includes profiles at least 1.92 m tall on levels 8
-and up, both raised volumes and their surface footprints. It excludes finer
-stamped trees. A numeric zone selects its inclusion, not a density modifier.
+renderer. `off` disables the pass. It selects the retained profiles whose mean
+crown top minus sink is at least 1.92 m, both raised volumes and their surface
+footprints. Only level 8 and coarser hits count, excluding finer stamped trees.
+A numeric zone selects its inclusion, independently of any density modifier.
+The renderer prints `canopy-mask mode=` with each scene's final palette size.
+
+- `inactive` skips reservation without terrain, scatter or a far canopy.
+- `tags` reserves two renderer alias slots before the normal aliases. This
+  leaves two fewer slots for ordinary crown flags during diagnosis. The tag is
+  assigned after grouping. World palette indices remain unchanged.
+- `materials` works with zero or one remaining alias. It leaves every byte
+  and flag unchanged. It tests the actual hit entry against a 256-bit set.
+  Only leaf-flagged entries (`foliage`, `stem`, `petal`) of selected profiles
+  qualify. An entry shared with an excluded profile is omitted. With `all`,
+  several tall profiles can share one entry across zones. With a single zone,
+  another zone using the same leaf may leave no evidence for that entry.
+  Standard error lists each candidate entry and RGB with `included`, `shared`
+  or `non-leaf`. Check that the ground itself does not use a selected leaf.
+  This fallback can miss valid trees and cannot distinguish an unrelated
+  surface made of the exact same entry. It measures the profile height
+  threshold at loading, without reconstructing individual tree heights.
 
 The last pass reads the first opaque voxel hit and its ray length in metres.
 The output bypasses fog, temporal reconstruction and subsequent water shading.
