@@ -172,6 +172,13 @@ impl UnitAllocator {
         self.used
     }
 
+    /// Whole pages available for a worst-case brick, including unallocated
+    /// growth. Holes on partial pages cannot hold an eight-unit brick.
+    fn pages_left(&self, max_bytes: u64) -> usize {
+        let pages = (max_bytes / (8 * UNIT_BYTES) as u64) as usize;
+        self.free_pages.len() + pages.saturating_sub(self.capacity / 8)
+    }
+
     pub fn grow(&mut self, units: usize) {
         let units = units.div_ceil(8) * 8;
         let pages = self.capacity / 8;
@@ -549,6 +556,15 @@ impl BrickAtlas {
         (self.units.used_units() * UNIT_BYTES, self.max_data_bytes)
     }
 
+    pub(crate) fn pages_left(&self) -> usize {
+        self.units.pages_left(self.max_data_bytes)
+    }
+
+    pub(crate) fn page_share(&self) -> f64 {
+        let pages = self.max_data_bytes / (8 * UNIT_BYTES) as u64;
+        self.pages_left() as f64 / pages.max(1) as f64
+    }
+
     /// Fraction (`0.0..=1.0`) of remaining atlas headroom across both brick rows (`131,072` soft
     /// ceiling, matching oracle `ATLAS_MOST`) and compressed storage buffer bytes (`<= 512 MB`).
     /// Drives `RenderTreeLod::press` hysteresis tightening before the atlas can ever saturate.
@@ -632,6 +648,18 @@ impl BrickAtlas {
         cells: &[u8; BRICK_CELLS],
         known: Option<(&[u32], Option<&[u32]>)>,
     ) {
+        let _ = self.try_stage_brick(device, queue, row, cells, known);
+    }
+
+    /// Preserve the old row on failure. A new row is not drawable until this succeeds.
+    pub(crate) fn try_stage_brick(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        row: u32,
+        cells: &[u8; BRICK_CELLS],
+        known: Option<(&[u32], Option<&[u32]>)>,
+    ) -> bool {
         let fmt = match known {
             Some((words, _)) if words.len() >= 3 => known_format(words[2]),
             _ => brick_format(cells),
@@ -645,7 +673,7 @@ impl BrickAtlas {
                     break u;
                 }
                 if !self.grow_data(device, queue) {
-                    return;
+                    return false;
                 }
             };
             if self.row_size[r] > 0 {
@@ -684,6 +712,7 @@ impl BrickAtlas {
         self.subblocks_cpu[sb + 2] = ((self.row_unit[r] as u32) << 2) | fmt.tag();
         self.subblocks_cpu[sb + 3] = fmt.palette;
         self.dirty_subblock_rows.insert(row >> 8);
+        true
     }
 
     /// Stage normals (`1024` B) and optional smooth surface bytes (`512` B after normals) for `row`.
@@ -994,6 +1023,27 @@ fn create_tex_2d_array(
 mod tests {
     use super::*;
     use crate::GpuContext;
+
+    #[test]
+    fn full_pages_exclude_fragments_but_include_growth_and_releases() {
+        let mut a = UnitAllocator::new(16);
+        let limit = 3 * 4096;
+        assert_eq!(a.pages_left(limit), 3);
+        let small = a.alloc(1).unwrap();
+        let medium = a.alloc(2).unwrap();
+        assert_eq!(a.used_units(), 3);
+        assert!(a.alloc(8).is_none());
+        assert_eq!(a.pages_left(2 * 4096), 0);
+        assert_eq!(a.pages_left(limit), 1);
+        a.grow(8);
+        let large = a.alloc(8).unwrap();
+        assert_eq!(a.pages_left(limit), 0);
+        a.free(small, 1);
+        assert_eq!(a.pages_left(limit), 1);
+        a.free(medium, 2);
+        a.free(large, 8);
+        assert_eq!(a.pages_left(limit), 3);
+    }
 
     /// Every row handed out once until none is left, never one still in use, the free count exact; in address order from the
     /// first row, after the last row taken; grown and cleared.

@@ -6,7 +6,7 @@ const KEEP: f64 = 5000.0;
 const INNER: f64 = 1200.0;
 
 pub(super) fn profile() -> u8 {
-    let parse = |s: &str| s.parse::<u8>().ok().filter(|n| *n <= 2);
+    let parse = |s: &str| s.parse::<u8>().ok().filter(|n| *n <= 3);
     std::env::var("TP_NEAR_RETENTION").ok().as_deref().and_then(parse)
         .or_else(|| option_env!("TP_NEAR_RETENTION").and_then(parse)).unwrap_or(0)
 }
@@ -48,8 +48,21 @@ pub(super) fn factor(profile: u8, d: f64, behind: bool, split: bool, unseen: f64
     let taper = ((d - KEEP) / 1000.0).max(0.0);
     let strain = (pressure - 1.0).clamp(0.0, 1.0);
     let back = if split { 0.0 } else { outer * 0.4 };
-    let last = if !split { (outer * 2.0).min(1.0) } else if profile == 1 { outer } else { outer * 0.33 };
-    let retreat = (reserve * 2.0 - ((INNER - d) / (INNER - UNSEEN_FROM)).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    let last = match (split, profile) {
+        (false, _) => (outer * 2.0).min(1.0),
+        (true, 1) => outer,
+        (true, 2) => outer * 0.33,
+        _ => outer * 0.18,
+    };
+    let retreat = if profile == 3 {
+        // Spend the first three quarters of retreat on the outer rings.
+        // Prefer reusing an existing split over warming an unseen branch.
+        let ring = ((d - INNER) / 1600.0).clamp(0.0, 1.0);
+        let release = reserve * ring * if split { 1.25 } else { 2.0 };
+        release.max((reserve - 0.75) * 4.0).min(1.0)
+    } else {
+        (reserve * 2.0 - ((INNER - d) / (INNER - UNSEEN_FROM)).clamp(0.0, 1.0)).clamp(0.0, 1.0)
+    };
     let loss = taper.max(back + strain * (last - back));
     1.0 + (unseen - 1.0) * (loss + retreat * (1.0 - loss))
 }
@@ -75,7 +88,24 @@ impl Samples {
     }
 }
 
+/// A single split can cost eight rows and eight uncompressed cell pages.
+/// Count the same reservations against both resources before issuing work.
+pub(super) fn admission(rows: usize, pages: usize, dirty: usize, in_flight: usize) -> usize {
+    rows.min(pages).saturating_sub(super::EDIT_ROWS + dirty + 8 * in_flight) / 8
+}
+
 impl RenderTreeLod {
+    pub(crate) fn note_room(&mut self, atlas: &crate::atlas::BrickAtlas) {
+        self.rows_room = atlas.rows_room();
+        let mut share = atlas.free_room_share();
+        self.cell_room = usize::MAX;
+        if self.near_retention > 0 {
+            self.cell_room = atlas.pages_left();
+            share = share.min(atlas.page_share());
+        }
+        self.press(share);
+    }
+
     /// Walk only links published in the draw table. A child being generated
     /// but not yet reachable from its parent does not count as resident.
     pub(super) fn displayed_node(&self, rt: &TerrainRuntime, v: [i32; 3]) -> Option<(usize, u8, i32)> {
@@ -112,8 +142,11 @@ impl RenderTreeLod {
         let (used, limit) = atlas.cell_occupancy();
         let mib = (1 << 20) as f64;
         let free = atlas.rows_room();
-        let reserved = super::EDIT_ROWS + self.store.modified.len() + 8 * self.in_flight.len();
-        let slots = free.saturating_sub(reserved) / 8;
+        let pages = atlas.pages_left();
+        let limit_pages = if self.near_retention > 0 { pages } else { usize::MAX };
+        let slots = admission(free, limit_pages, self.store.modified.len(), self.in_flight.len());
+        tell("near.pages", pages as f64);
+        tell("near.page_free", atlas.page_share());
         tell("near.layers", atlas.layers() as f64);
         tell("near.max_layers", atlas.most_layers as f64);
         tell("near.rows", atlas.used_rows() as f64);
@@ -269,7 +302,7 @@ mod tests {
             r = reserve(r, 0.01, 2.0);
         }
         assert_eq!(r, 1.0);
-        for profile in [1, 2] {
+        for profile in [1, 2, 3] {
             for d in [401.0, 650.0, 1000.0, 2500.0, 4500.0] {
                 assert_eq!(factor(profile, d, true, true, 4.0, 2.0, r), 4.0);
                 assert_eq!(factor(profile, d, false, true, 4.0, 2.0, r), 1.0);
@@ -277,6 +310,33 @@ mod tests {
         }
         assert_eq!(reserve(r, 0.12, 1.5), 1.0);
         assert!(reserve(r, 0.20, 1.3) < 1.0);
+    }
+
+    #[test]
+    fn admission_reserves_edit_capacity_on_both_axes() {
+        let held = super::super::EDIT_ROWS + 15 + 8 * 4;
+        for (rows, pages) in [(held, 1000), (1000, held), (0, 0), (held + 7, held + 8)] {
+            assert_eq!(admission(rows, pages, 15, 4), 0);
+        }
+        assert_eq!(admission(held + 16, held + 8, 15, 4), 1);
+        assert_eq!(admission(held + 24, held + 16, 15, 4), 2);
+        assert_eq!(admission(held + 24, usize::MAX, 15, 4), 3);
+    }
+
+    #[test]
+    fn core_keeps_loaded_cells_until_the_outer_rings_have_retired() {
+        for retreat in [0.0, 0.25, 0.5, 0.75] {
+            for d in [500.0, 900.0, 1200.0] {
+                assert_eq!(factor(3, d, true, true, 4.0, 2.0, retreat), 1.0);
+                assert_eq!(factor(0, d, true, true, 4.0, 2.0, retreat), 4.0);
+            }
+            for d in [1600.0, 2500.0, 4900.0] {
+                let held = factor(3, d, true, true, 4.0, 2.0, retreat);
+                let cold = factor(3, d, true, false, 4.0, 2.0, retreat);
+                assert!(held <= cold && cold <= 4.0);
+            }
+        }
+        assert!(factor(3, 900.0, true, true, 4.0, 2.0, 0.9) > 1.0);
     }
 
     #[test]

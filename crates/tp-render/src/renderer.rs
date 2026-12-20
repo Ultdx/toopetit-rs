@@ -1328,8 +1328,7 @@ impl VoxelRenderer {
         self.objects.make_wanted_normals(camera.eye, self.tree_lod.effective_detail(detail), reach_cm, &self.palette);
         for r in 0..rounds {
             let t0 = std::time::Instant::now();
-            self.tree_lod.press(self.atlas.free_room_share());
-            self.tree_lod.rows_room = self.atlas.rows_room();
+            self.tree_lod.note_room(&self.atlas);
             let n_gen = self.tree_lod.step_terrain(
                 ctx,
                 camera.eye,
@@ -1879,8 +1878,7 @@ impl VoxelRenderer {
             self.atlas.limit(most.map(|m| m[0]), most.map(|m| m[1]), device);
             self.atlas.bound = most;
         }
-        self.tree_lod.press(self.atlas.free_room_share());
-        self.tree_lod.rows_room = self.atlas.rows_room();
+        self.tree_lod.note_room(&self.atlas);
         // Match the projected image with extra lateral room for turns.
         self.tree_lod.near_view = Some(WarmFrustum::new(
             camera.right(), camera.up(), camera.tan_half_fov() as f64 * 1.12, tw as f64 / th.max(1) as f64,

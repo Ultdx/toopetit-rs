@@ -6610,8 +6610,8 @@ remain separate. See [characters](docs/architecture/characters.md).
 
 ## Local residency and repeatable view changes
 
-- `TP_NEAR_RETENTION` accepts 0 (baseline), 1 (shorter protection)
-  or 2 (longer protection). The runtime choice overrides the build-time
+- `TP_NEAR_RETENTION` accepts 0 (baseline), 1 (shorter protection),
+  2 (longer protection) or 3 (protected core). The runtime choice overrides the build-time
   value. Without either, the policy is off. This is separate from the
   canopy and the frame budget. It does not change ray precision or the
   atlas limits.
@@ -6627,12 +6627,24 @@ remain separate. See [characters](docs/architecture/characters.md).
   and the brick's bounding radius. The warm-up keeps its own rules.
 - Holding every nearby split indiscriminately can leave no complete
   batch of eight children beyond the 256 reserved edit rows. The
-  fallback samples the smaller of free row and byte shares at the
+  fallback samples the smallest free row, byte and whole-page share at the
   existing pressure interval. With pressure at least 1.8 and under 4%
   free, it steps back from the outside inward. At full retreat the
   previous distance penalty applies again. Recovery starts below 1.7
   pressure with over 17% free. This is an admission policy, not an
   allocation or a guarantee of centimeter pitch in dense scenes.
+- Mode 3 spends the first three quarters of its retreat beyond 12 m.
+  Existing splits last longer than speculative requests for new children.
+  At maximum retreat this profile too returns to the ordinary off-screen
+  penalty. This protects the working set without pinning arbitrary trees.
+- Modes 1 to 3 reserve a full 4 KiB page per potential child, even if a
+  compressible brick would only need one or two of the eight 512-byte
+  units. Holes on different pages cannot hold a full brick. Count whole
+  pages still available through growth, subtract the same allowances for
+  edits, in-flight jobs and dirty nodes as for atlas rows, and admit only
+  whole groups of eight. If another upload consumes a page before sync,
+  defer a failed terrain upload instead of publishing a fresh empty row.
+  Mode 0 retains the original row-only admission limit.
 - CPU half-turn probe, flat surface, eye 1.70 m high, one sample per cm
   along the former sightline, 3 m requested reach, 0.5 detail scale and
   maximum ordinary off-screen penalty. At pressure 2, before emergency
@@ -6666,7 +6678,9 @@ remain separate. See [characters](docs/architecture/characters.md).
   transient growth copies. `near.cell_mib` is the separately allocated
   cell buffer, `near.used_mib` its occupied payload and `near.max_mib`
   its ceiling. `near.free` is the lower of free row and byte fractions.
-  `near.admit` counts complete groups of eight rows after allowing for
+  `near.pages` includes free and growable whole pages. `near.page_free`
+  is their share of the cell limit. `near.admit` counts groups of eight
+  children still possible under the active limits after allowing for
   edits, dirty nodes and requests in flight. `near.full` flags a zero
   count at the post-sync sample, not cumulative stalls or fragmentation.
 - The native host accepts `GameContext::capture_frame(path)` to request
@@ -6676,7 +6690,7 @@ remain separate. See [characters](docs/architecture/characters.md).
   enabled, `capture=1`, `capture.direct` and `capture.ms` identify such
   frames. Readback can delay presentation, and a single PNG encoder
   bounds outstanding work. Do not mix capture runs with timing runs.
-- Eleven targeted CPU tests covered margins, allocation, saturation fallback,
+- Fourteen targeted CPU tests covered margins, allocation, saturation fallback,
   retention and frame budgets. Four projection and video settings tests
   covered the host build.
   No full workspace run, GPU timing series or automated visual comparison

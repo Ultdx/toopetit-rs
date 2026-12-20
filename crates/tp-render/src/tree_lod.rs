@@ -1113,6 +1113,7 @@ pub struct RenderTreeLod {
     /// The atlas's rows free and still to grow (set by the renderer each frame): the generator is asked for no more children than
     /// they hold past a reserve (`planner.ts`: replies taken within `rows − 256 − modified`).
     pub rows_room: usize,
+    cell_room: usize,
 
     gpu_node_cap: usize,
     gpu_roots_cap: usize,
@@ -1282,6 +1283,7 @@ impl RenderTreeLod {
             step_parts: StepParts::default(),
             detach_scatter: true,
             rows_room: usize::MAX,
+            cell_room: usize::MAX,
             gpu_node_cap: init_cap,
             gpu_roots_cap: 4,
             appearance: Default::default(),
@@ -2398,7 +2400,7 @@ impl RenderTreeLod {
         // (no more parents than the atlas's room holds their 8 children past `EDIT_ROWS` rows and the nodes waiting for one: asked without
         // rows, a full atlas's children waited for them, their parents drawn instead)
         let leaf_budget = max_gen_nodes.min(rt.gpu_gen.batch_most());
-        let room_parents = self.rows_room.saturating_sub(EDIT_ROWS + self.store.modified.len() + 8 * self.in_flight.len()) / 8;
+        let room_parents = near::admission(self.rows_room, self.cell_room, self.store.modified.len(), self.in_flight.len());
         let max_parents = (leaf_budget / 8).max(1).min(room_parents).min(if warm_up_mode { usize::MAX } else { self.most_parents });
         let mut wants: Vec<(f64, usize, u8, i32, i32, i32)> = Vec::new();
         let snow_waiting = !warm_up_mode && !rt.snow_queue.is_empty();
@@ -2754,6 +2756,7 @@ impl RenderTreeLod {
             if id == 0 || self.store.kind[id] == 0 {
                 continue;
             }
+            let mut fresh = false;
             let (row, mut cells) = if self.store.kind[id] < 0 {
                 let Some(&row) = self.tree_rows.get(&id) else { continue };
                 let Some(source) = self.store.cells(id) else { continue };
@@ -2769,6 +2772,7 @@ impl RenderTreeLod {
                         self.appearance.refresh.insert(b);
                         continue;
                     };
+                    fresh = true;
                     self.appearance.uniform.insert(id, (b, row));
                     self.store.dirty.insert(id);
                     atlas.stage_normals(row, None, None);
@@ -2778,7 +2782,14 @@ impl RenderTreeLod {
             };
             self.appearance.apply(b, &mut cells);
             // The source's packed data and masks no longer describe the staged bytes.
-            atlas.stage_brick(device, queue, row, &cells, None);
+            if !atlas.try_stage_brick(device, queue, row, &cells, None) && self.near_retention > 0 {
+                if fresh {
+                    self.appearance.uniform.remove(&id);
+                    atlas.release_row(row);
+                }
+                self.appearance.refresh.insert(b);
+                continue;
+            }
             self.surface_rows.insert(row);
         }
     }
@@ -2824,9 +2835,11 @@ impl RenderTreeLod {
         let root_size = self.terrain.as_ref().map_or(0, |t| t.root_size_voxels());
         for (n, id) in modified.into_iter().enumerate() {
             if self.store.kind[id] < 0 {
+                let mut fresh = false;
                 let row = match self.tree_rows.get(&id).copied() {
                     Some(r) => r,
                     None => {
+                        fresh = true;
                         let Some(r) = atlas.alloc_row(device, queue) else {
                             waiting.push(id);
                             if n < edited {
@@ -2855,7 +2868,22 @@ impl RenderTreeLod {
                     let known_arg = known_entry
                         .as_ref()
                         .map(|k| (k.words.as_slice(), k.packed.as_deref()));
-                    atlas.stage_brick(device, queue, row, brick, known_arg);
+                    if !atlas.try_stage_brick(device, queue, row, brick, known_arg) && self.near_retention > 0 {
+                        // Other uploads can consume a page after admission.
+                        // Keep the last complete parent until the retry succeeds.
+                        if fresh {
+                            self.tree_rows.remove(&id);
+                            atlas.release_row(row);
+                        }
+                        if let Some(summary) = known_entry {
+                            self.store.known.insert(id, summary);
+                        }
+                        waiting.push(id);
+                        if n < edited {
+                            self.edited_first.push(id);
+                        }
+                        continue;
+                    }
 
                     // Stage normals (prefer 1536-byte GPU-generated normals+surface, else 1024-byte CPU normals).
                     let cover = self.store.cover.get(&id).map(|b| &**b);
