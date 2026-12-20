@@ -6433,6 +6433,11 @@ impl TerrainGenerator {
         Some(DisplacedRelief::alone(&self.shared).bounds(x0, x1, z0, z1))
     }
 
+    /// Given bounds can reject a probe only when they cover the complete raw height.
+    pub(crate) fn bounded_by_given_relief(&self) -> bool {
+        self.shared.replaced && self.shared.pyramid.is_none()
+    }
+
     pub fn curves(&self) -> &[ReliefCurve] {
         &self.shared.curves
     }

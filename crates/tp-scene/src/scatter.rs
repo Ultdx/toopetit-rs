@@ -1520,6 +1520,35 @@ impl TerrainChunkJob {
         self.probe_for(s)?.given_bounds(lo[0], hi[0], lo[1], hi[1])
     }
 
+    /// The tile envelope includes the finer levels' slack. Displacement can sample
+    /// two walls and cut or lift the surface by the sum of all ground recipes.
+    /// The extra voxels cover interpolation and rounding to whole columns.
+    fn given_envelope(&self, lo: [f64; 2], hi: [f64; 2]) -> Option<[f64; 2]> {
+        let probe = self.probe.as_ref()?;
+        if !probe.bounded_by_given_relief() || self.given_tiles().is_none() {
+            return None;
+        }
+        let (reach, [cut, lift]) = probe.displacement().map_or((0.0, [0.0; 2]), |d| (2.0 * d.reach() as f64, d.max_cuts()));
+        let o = [self.spec.origin[0], self.spec.origin[2]];
+        let a = [0, 1].map(|i| ((lo[i] - o[i]) * 100.0).floor() - reach - 2.0);
+        let b = [0, 1].map(|i| ((hi[i] - o[i]) * 100.0).ceil() + reach + 2.0);
+        let [bottom, top] = self.given_bounds(128, a, b)?;
+        Some([bottom - cut - 2.0, top + lift + 2.0])
+    }
+
+    /// Whether a box in world metres is strictly above every possible [`Self::relief_probe`] hit.
+    pub fn above_given_relief(&self, lo: [f64; 3], hi: [f64; 3]) -> bool {
+        self.given_envelope([lo[0], lo[2]], [hi[0], hi[2]])
+            .is_some_and(|[_, top]| lo[1] > self.spec.origin[1] + top.ceil() * VOXEL)
+    }
+
+    /// Equivalent to `top_at_world(x, z).is_some()`. Within the terrain extent a positive
+    /// lower bound proves presence. A possible hole still needs the exact probe.
+    pub fn has_top_at_world(&self, x: f64, z: f64) -> bool {
+        self.in_extent_at(x, z)
+            && (self.given_envelope([x, z], [x, z]).is_some_and(|[bottom, _]| bottom > 0.0) || self.top_at_world(x, z).is_some())
+    }
+
     /// The tiles of a given relief it reads (requires [`Self::warm_probe`]).
     pub fn given_tiles(&self) -> Option<&Arc<crate::map_tiles::MapTiles>> {
         self.probe.as_ref()?.height_grid()?.tiles.as_ref()

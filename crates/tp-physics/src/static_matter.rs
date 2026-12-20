@@ -1054,6 +1054,29 @@ impl<'a> StaticCursor<'a> {
         self.march(origin, dir, length, compute_normal)
     }
 
+    /// Short rays well above a tiled map can miss without requesting a single fine tile.
+    /// A resident column may contain edits above the original height. Always keep its exact path.
+    fn above_relief(&self, origin: DVec3, end: DVec3) -> bool {
+        let Some(tv) = &self.statics.terrain else { return false };
+        let Some(job) = &tv.job else { return false };
+        if job.given_tiles().is_none() {
+            return false;
+        }
+        let (lo, hi) = (origin.min(end), origin.max(end));
+        if !tv.columns.is_empty() {
+            let at = |p: DVec3| ((p - tv.origin) / COLUMN_METRES).floor().as_ivec3();
+            let (a, b) = (at(lo), at(hi));
+            for z in a.z..=b.z {
+                for x in a.x..=b.x {
+                    if tv.columns.contains_key(&(x, z)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        job.above_given_relief(lo.to_array(), hi.to_array())
+    }
+
     fn march(&mut self, origin: DVec3, dir: DVec3, length: f64, compute_normal: bool) -> Option<StaticRayHit> {
         let step = 0.01;
         let no_objs = if self.use_sub {
@@ -1061,6 +1084,9 @@ impl<'a> StaticCursor<'a> {
         } else {
             self.near.is_empty()
         };
+        if no_objs && self.terrain && (0.64..=32.0).contains(&length) && self.above_relief(origin, origin + dir * length) {
+            return None;
+        }
         let mut t = 0.0;
         loop {
             let p = origin + dir * t;

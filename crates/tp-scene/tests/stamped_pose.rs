@@ -104,3 +104,55 @@ fn a_stamped_objects_voxels_stand_where_the_object_draws_them() {
     }
     assert!(objects > 8, "{objects} objects");
 }
+
+/// The cost of the same selection and spatial queries as a moving batch, after placement.
+#[test]
+#[ignore = "CPU placement benchmark"]
+fn moving_region_queries() {
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
+    let loaded = load_scene("test-forest", &FsAssetSource::new(dir)).unwrap();
+    let d = &loaded.description;
+    let mut spec = d.terrain.clone().unwrap();
+    let rules = spec.scatter.as_mut().unwrap();
+    // Extra inactive rules stress the filters without changing plant density.
+    while rules.len() < 512 {
+        let mut rule = rules[0].clone();
+        rule.id = Some(format!("unused-{}", rules.len()));
+        rule.density = 0.0;
+        rules.push(rule);
+    }
+    let (x, z) = ((137.96 - spec.origin[0]) * 100.0, (162.45 - spec.origin[2]) * 100.0);
+    let mut job = TerrainChunkJob::new(spec, d.seed, d.prefabs.clone(), loaded.palette.clone());
+    let queries = |step: usize| (0..768).map(|i| {
+        let u = (i % 32 + step) as f64 * 32.0;
+        let v = (i / 32) as f64 * 32.0;
+        let (a, b) = (x - 1024.0 + u, z - 384.0 + v);
+        ([a, -1e9, b], [a + 128.0, 1e9, b + 128.0], [0, 8, 16, 32, 64][i % 5])
+    }).collect::<Vec<_>>();
+    job.warm_regions_lod(&[([x - 2048.0, -1e9, z - 2048.0], [x + 2048.0, 1e9, z + 2048.0], 0)]);
+    let mut times = Vec::new();
+    let mut hits = [0usize; 32];
+    for step in (0..32).chain((0..32).rev()) {
+        let batch = queries(step);
+        let start = std::time::Instant::now();
+        assert!(job.regions_missing(&batch).is_empty());
+        let mut n = 0;
+        for (lo, hi, dim) in batch {
+            assert!(job.regions_there(lo, hi, dim));
+            job.instances_in_lod_each(lo, hi, dim, |s, p| {
+                std::hint::black_box((s, p));
+                n += 1;
+            });
+        }
+        times.push(start.elapsed().as_secs_f64() * 1e3);
+        if times.len() <= 32 {
+            hits[step] = n;
+        } else {
+            assert_eq!(hits[step], n);
+        }
+    }
+    times.sort_by(f64::total_cmp);
+    let total: usize = hits.iter().sum();
+    assert!(total > 0);
+    println!("64 batches of 768, {total} hits each way, median {:.3} ms, p95 {:.3} ms", times[31], times[60]);
+}

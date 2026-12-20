@@ -1549,6 +1549,11 @@ impl Displacements {
         self.reach
     }
 
+    /// Maximum cut and lift from all ground recipes together, without reading any zone weights.
+    pub(crate) fn max_cuts(&self) -> [f64; 2] {
+        [0, 1].map(|i| self.recipes.iter().map(|recipe| recipe.cuts[i] as f64).sum())
+    }
+
     /// The recipes that may act over a box of voxel columns, a bit each: those that move walls there, those that cut the ground.
     fn among(&self, x0: f64, x1: f64, z0: f64, z1: f64) -> [u32; 2] {
         let mut out = [0; 2];
