@@ -6903,3 +6903,62 @@ remain separate. See [characters](docs/architecture/characters.md).
   field of view, score bands and existing retention safeguards. This
   rank comparison leaves frame time and visibility to a live test.
   No graphics or workspace-wide tests in this experiment.
+
+## Ordered removal batches and narrow cuts
+
+- Apply Remove by reading each touched brick once and sending the matching
+  cells to the existing ordered clear operation. For aligned boxes, compare
+  voxel centres at each axis boundary once. Keep the general containment
+  test for rotated objects, spheres and blades. No change to Add or Replace.
+- Wake granular neighbours in the original order, including duplicates.
+  A padded bitset replaces repeated hash probes in compact edits. It is
+  bounded by both 2 MiB and eight bytes per input cell. Sparse or distant
+  edits still use a set. Island seeds inside a brick can skip six coordinate
+  conversions when the current matter shows all six neighbours are air.
+  Testing only which cells were removed here would miss later refills.
+- Release CPU benchmark `world::removal_probe::repeated_cuts` in tp-world
+  (ignored by default), seven cuts each. A is the scalar implementation,
+  B is batched. Mean ms per cut for removal, wake and island search
+  combined, in A/B/A/B order on the reference machine, rounded.
+
+  | Cut | A | B | A | B |
+  | --- | ---: | ---: | ---: | ---: |
+  | Slab | 37.71 | 12.90 | 36.76 | 13.25 |
+  | 160 oblique strips | 43.98 | 14.93 | 42.27 | 15.26 |
+  | Half overlap | 26.81 | 10.67 | 26.30 | 11.20 |
+  | Sphere | 0.462 | 0.397 | 0.450 | 0.397 |
+  | Blade | 4.02 | 2.56 | 3.92 | 2.46 |
+
+- All four passes matched the cell totals, dirty brick totals and 35
+  successive face distances. The strips removed 2,257,632 cells. Including
+  the scalar count, static refresh, two grain advances, edit drain, ground
+  query and next ray, mean CPU time was 49.84 / 20.44 / 48.15 / 21.00 ms.
+  This isolates editing in loaded columns. It excludes streaming, other
+  simulation, drawing and the extra validation scans.
+- Seven targeted CPU checks passed, including this benchmark, scalar
+  equivalence on clipped and rotated volumes, wake order with holes
+  and distant edits, history, column growth and detachment. No full
+  workspace run in this experiment.
+## Missing parents of live terrain edits
+
+- Only when a parent is neither resident nor stored, ask the existing
+  asynchronous terrain generator for it even close to the camera. The
+  same queue rebuilds the edited levels over a removed scattered object.
+  Generating a missing parent inline can build an entire relief column
+  before the frame gets to check its edit budget.
+- The fine edit store still records the latest brick and existing parents
+  still reduce immediately. An absent parent can lag behind its children.
+  Its reply uses all changed child octants recorded while it was pending.
+  Render until `EditQueue::settled()` for all levels, and wait for
+  `unstamps_waiting() == 0` for scattered objects too. Simulation and
+  collision do not wait. `parents_here` forces the CPU comparison path.
+  With `detach_scatter` off, the previous synchronous near path remains.
+- Two offscreen release checks passed. In test-river, write eight solid
+  children, remove two and restore one while cutting another. Verify the
+  fine rows immediately and all 4,096 cells of their parent after draining.
+  Six nodes generated inline with the CPU control, zero with the queue.
+  The latter drained through the root in 119 offscreen frames. This counts
+  all pending levels, not the latency of a visible face. In test-forest,
+  removing a tree over dug terrain matched the synchronous brick sets and
+  materials on six levels. Temporary phase timers were off in these tests
+  and were removed after measurement.

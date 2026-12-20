@@ -10,7 +10,7 @@
 //!   objects there, as they were generated, their normals and coverage too;
 //! - where an edit is stored (the edits waiting there applied first), only the object's cells change, to what the world's column holds there (the column never held the object,
 //!   and a crater dug in it is in it, not in the generator), and the edited nodes over it are made again from the generator and from
-//!   their edited children: by the GPU's, a level after the other, but the finest near the eye (`EditQueue::ask_anew`). Made on the CPU in the
+//!   their edited children: by the GPU's, a level after the other (`EditQueue::ask_anew`). Made on the CPU in the
 //!   frame, with all their plants, one of 160 m took 10 s where the ground was dug far from the eye.
 //!
 //! The oracle makes every level-0 brick under the object again on its GPU generator and stores each as an edit. Done on the CPU, a forest's

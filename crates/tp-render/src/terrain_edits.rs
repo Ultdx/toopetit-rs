@@ -10,8 +10,9 @@
 //!
 //! A parent of an edit neither stored nor resident is made by the GPU generator with the others of its frame, and its edited children
 //! are reduced into it when it arrives, then on up the levels (`deferParents`, `parentArrived`): a wheel pressing the ground 4 km away
-//! froze a frame for 7 s, every level under the root made on the CPU with its forest. Near the eye, where most are resident, the
-//! finest are made on the CPU at once: a crater is whole in its frame.
+//! froze a frame for 7 s, every level under the root made on the CPU with its forest. The same applies close to the eye:
+//! a single missing parent can require an entire column of relief. Resident and previously edited parents
+//! still reduce immediately. Pending parents read the latest child octants when they arrive.
 
 use std::collections::VecDeque;
 use std::time::Instant;
@@ -391,9 +392,10 @@ impl RenderTreeLod {
         keys.is_empty() || rt.job.warm_variants_detached(&keys)
     }
 
-    /// Is parent `(k, b)` of an edit made on the CPU, in its frame?
+    /// Only the synchronous mode builds a missing parent in the frame. An existing or resident
+    /// parent never needs generation. The explicit CPU comparison mode also covers distant edits.
     pub(crate) fn made_here(&self, k: u8, b: [i32; 3]) -> bool {
-        self.edit_queue.parents_here || k <= HERE_LEVEL && self.away(k, b) < HERE_M
+        self.edit_queue.parents_here || (!self.detach_scatter && k <= HERE_LEVEL && self.away(k, b) < HERE_M)
     }
 
     /// How far the eye is from brick `(k, b)` (metres).

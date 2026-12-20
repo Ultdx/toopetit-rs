@@ -7,6 +7,60 @@ use tp_render::{Camera, GpuContext, OffscreenTarget, ShaderLibrary, VoxelRendere
 use tp_scene::{FsAssetSource, load_scene};
 use tp_voxel::NodeContent;
 
+/// The fine row changes right away even if a cold parent is still being made. In particular
+/// another cut of the same octant, and a restoration, must not be lost on the first reply.
+#[test]
+fn a_near_parent_uses_the_latest_children_while_in_flight() {
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
+    if !dir.is_dir() {
+        return eprintln!("the oracle's scenes not found: skipped");
+    }
+    let scene = load_scene("test-river", &FsAssetSource::new(dir)).expect("load scene");
+    let Some(ctx) = GpuContext::for_tests() else { return };
+    let target = OffscreenTarget::new(&ctx.device, 320, 180);
+    let mut r = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("renderer");
+    for synchronous in [true, false] {
+        let cam = r.load_scene(&ctx, &scene).expect("scene");
+        r.tree_lod.edit_queue.eye = cam.eye;
+        r.tree_lod.edit_queue.parents_here = synchronous;
+        let origin = r.tree_lod.terrain.as_ref().unwrap().origin;
+        let parent = [0, 1, 2].map(|i| ((cam.eye[i] - origin[i] + [1., 25., 0.][i]) / 0.32).floor() as i32);
+        assert_eq!(r.tree_lod.node_at(1, parent), 0);
+        let child = |o: i32| [0, 1, 2].map(|i| parent[i] * 2 + ((o >> i) & 1));
+        let initial = (0..8).map(|o| (child(o), NodeContent::Uniform(1))).collect();
+        let write = |r: &mut VoxelRenderer, edits| {
+            r.tree_lod.queue_terrain_edits(edits);
+            assert_eq!(r.tree_lod.flush_terrain_edits(f64::INFINITY), 0);
+        };
+        write(&mut r, initial);
+        assert_eq!(r.tree_lod.edit_queue.settled(), synchronous);
+        if !synchronous {
+            r.render_frame(&ctx, &cam, &target.view, target.width, target.height, 1.0).expect("submit");
+            assert!(!r.tree_lod.edits.has(1, parent), "the first parent is still pending");
+        }
+        write(&mut r, vec![(child(1), NodeContent::Empty), (child(2), NodeContent::Empty)]);
+        write(&mut r, vec![(child(2), NodeContent::Uniform(1)), (child(5), NodeContent::Empty)]);
+        let expected = |o| u8::from(o != 1 && o != 5);
+        for o in 0..8 {
+            assert!(r.tree_lod.edits.get(0, child(o)).unwrap().iter().all(|&m| m == expected(o)));
+        }
+        let mut frames = 0;
+        while !r.tree_lod.edit_queue.settled() {
+            r.render_frame(&ctx, &cam, &target.view, target.width, target.height, 1.0).expect("advance");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            frames += 1;
+            assert!(frames < 1000, "edit parents did not finish");
+        }
+        assert_eq!(r.tree_lod.edit_stats.2 > 0, synchronous);
+        let cells = r.tree_lod.edits.get(1, parent).unwrap();
+        for (i, &m) in cells.iter().enumerate() {
+            let o = ((i >> 3) & 1) | ((i >> 6) & 2) | ((i >> 9) & 4);
+            assert_eq!(m, expected(o as i32), "cell {i}");
+        }
+        println!("synchronous={synchronous} frames={frames} cpu_generated={}", r.tree_lod.edit_stats.2);
+    }
+}
+
 #[test]
 fn an_edit_far_away_is_reduced_by_the_generator() {
     let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
