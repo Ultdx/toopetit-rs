@@ -6848,3 +6848,43 @@ remain separate. See [characters](docs/architecture/characters.md).
   added 12 and 6 microseconds per batch. The respective p95 times changed
   from 338 to 321 and 322 to 324 microseconds. This isolates CPU reduction.
   No full workspace test, frame or GPU timing benchmark.
+
+## Sibling plant lookups and primary visibility in bushes
+
+- Share one plant region query for complete groups of eight adjacent
+  siblings at levels 0 through 3. Use each child's bounds, region window
+  and candidate order. Partial or delayed groups use the original path.
+  Keep exact contact tests, atlas references, placement, edits, frame
+  budgets and level-of-detail selection unchanged.
+- The release CPU comparison on test-forest covered 1,318 candidates
+  over seven levels, a removed tree and its return. A second traversal
+  in both directions matched the complete candidate lists for all 64
+  batches of 512 child boxes (189,722 references). In two alternating
+  pairs the median lookup fell from 0.462 to 0.076 and from 0.472 to
+  0.135 ms per batch. The respective p95 fell from 0.483 to 0.088 and
+  from 0.609 to 0.144 ms. These are warm spatial lookups with complete
+  groups, excluding variant builds and exact contacts.
+- Cache one aligned 128 cm branch per invocation in the displaced-leaf
+  pass. Reuse it only for positions with the same integer prefix. A new
+  prefix still requires the root walk. Neither the sample distances nor
+  the deformation of overlapping bodies change.
+- On test-plants, ten 1280 by 720 views (smooth and faceted, zero,
+  one or two nearby bodies) matched all first-hit attributes and depth
+  bit for bit for each shader pair on frozen frame inputs. For smooth
+  surfaces take two 16-dispatch samples per kernel in opposite order,
+  after a discarded dispatch per sample. With a body in the bush the
+  GPU median fell from 4.415 to 3.988 ms, then 4.401 to 4.017 ms in
+  the reversed comparison. Inside the bush, 2.764 to 2.497, then
+  2.759 to 2.504 ms. These dispatch times exclude lighting and
+  composition. The no-body control was noisy at startup, 2.806 to
+  2.816 and 2.506 to 2.818 ms, with no displaced-leaf pass.
+- Discarded the single-body arithmetic shortcut. It made little
+  difference in contact. Reading the 4-cube occupancy mask before
+  a main ray's cell access was inconclusive across warm repetitions.
+  The disabled deformation diagnostic is not a rendering option.
+- Both ray variants and the other 17 layouts passed Naga validation.
+  With both optimizations active, the existing 960 by 540 contact
+  test changed 7.3% of pixels in the middle of the bush and 5.2%
+  beside it. After leaving, 0.03% differed by more than 24 in any
+  8-bit RGB channel. The isolated first-hit comparison used a separate
+  test harness. Only targeted tests ran, without a workspace-wide run.
