@@ -894,7 +894,8 @@ impl TerrainRuntime {
         // The scatter regions not there yet: placed here during the warm-up, else on their thread, their nodes asked again later.
         let t0 = Instant::now();
         let placing = !wait && self.ask_regions(&region_queries);
-        if !placing {
+        // A live region thread already checked the complete batch in ask_regions.
+        if wait || !self.places_apart() {
             self.job.warm_regions_lod(&region_queries);
         }
         let mut late_nodes: Vec<usize> = Vec::new();
@@ -907,7 +908,7 @@ impl TerrainRuntime {
         let mut warm_keys: Vec<(usize, i32, bool)> = Vec::new();
         let mut warm_seen: FxHashSet<(usize, i32, bool)> = FxHashSet::default();
         for (idx, k, lo, hi, min_dim) in active_nodes {
-            if placing && !self.job.regions_missing(&[(lo, hi, min_dim)]).is_empty() {
+            if placing && !self.job.regions_there(lo, hi, min_dim) {
                 late_nodes.push(idx);
                 continue;
             }

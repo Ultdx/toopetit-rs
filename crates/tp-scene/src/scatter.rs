@@ -72,6 +72,16 @@ fn lod_key(max_dims: &[i32], min_dim: i32) -> i32 {
     max_dims.iter().copied().filter(|&d| d >= min_dim).min().unwrap_or(min_dim)
 }
 
+/// Immutable selection for a scatter threshold. Terrain regions and the level
+/// of the relief are still looked up at query time.
+struct RegionRules {
+    least: i32,
+    keep: Vec<bool>,
+    all: bool,
+    any: bool,
+    reach: f64,
+}
+
 /// A key of coarse regions (`lod_key`), with the level of a given relief's tiles its plants are placed by, 16 bits up: read by its finest
 /// tiles, those of the plants seen a kilometre away would all be made.
 fn lod_by_level(key: i32, level: u32) -> i32 {
@@ -1255,6 +1265,7 @@ pub struct TerrainChunkJob {
     regions: FxHashMap<(i32, i32), Box<CachedRegion>>,
     lod_regions: FxHashMap<(i32, i32, i32), Box<CachedRegion>>,
     rule_max_dims_cache: Option<Vec<i32>>,
+    region_rules: [Option<Arc<RegionRules>>; 5],
     /// What its rules' plants are (`plants.rs`), and what each rule says of their contacts: worked out once.
     plants: Option<Arc<Plants>>,
     contacts: Option<Arc<Vec<Option<ContactRule>>>>,
@@ -1331,6 +1342,7 @@ impl TerrainChunkJob {
             regions: FxHashMap::default(),
             lod_regions: FxHashMap::default(),
             rule_max_dims_cache: None,
+            region_rules: Default::default(),
             plants: None,
             contacts: None,
             parents: FxHashMap::default(),
@@ -4018,23 +4030,47 @@ impl TerrainChunkJob {
         self.take_regions(placed);
     }
 
+    /// Cache only the five stamping thresholds. Arbitrary public queries cannot grow this cache.
+    fn region_rules(&mut self, asked: i32) -> Arc<RegionRules> {
+        let slot = match asked {
+            0 => Some(0),
+            8 => Some(1),
+            16 => Some(2),
+            32 => Some(3),
+            64 => Some(4),
+            _ => None,
+        };
+        if let Some(known) = slot.and_then(|i| self.region_rules[i].as_ref()) {
+            return Arc::clone(known);
+        }
+        let dims = self.rule_max_dims();
+        let least = lod_key(&dims, asked);
+        let keep: Vec<bool> = dims.iter().map(|&d| d >= least).collect();
+        let selection = Arc::new(RegionRules {
+            least,
+            all: keep.iter().all(|&b| b),
+            any: keep.iter().any(|&b| b),
+            reach: dims.iter().copied().filter(|&d| d >= least).max().unwrap_or(0).max(0) as f64 * 1.42,
+            keep,
+        });
+        if let Some(i) = slot {
+            self.region_rules[i] = Some(Arc::clone(&selection));
+        }
+        selection
+    }
+
     /// Whether the regions a query reads are all there ([`Self::regions_missing`] tells which are not, and costs more).
     pub fn regions_there(&mut self, lo: [f64; 3], hi: [f64; 3], asked_dim: i32) -> bool {
         if self.spec.scatter.as_deref().is_none_or(|s| s.is_empty()) {
             return true;
         }
         let _ = self.ensure_probe();
-        let max_dims = self.rule_max_dims();
-        let min_dim = lod_key(&max_dims, asked_dim);
-        let key = lod_by_level(min_dim, self.level_for((2 * asked_dim).max(1)));
-        let (mut widest, mut all_rules) = (0, true);
-        for &d in max_dims.iter() {
-            if d >= min_dim { widest = widest.max(d) } else { all_rules = false }
-        }
-        let whole = all_rules && lod_level(key) == 0;
-        let (reach, span) = (widest as f64 * 1.42, (CHUNK_SIZE * 16) as f64);
+        let rules = self.region_rules(asked_dim);
+        let key = lod_by_level(rules.least, self.level_for((2 * asked_dim).max(1)));
+        let whole = rules.all && lod_level(key) == 0;
+        let (reach, span) = (rules.reach, (CHUNK_SIZE * 16) as f64);
         let [x, z] = [0, 2].map(|a| [((lo[a] - reach) / span).floor() as i32, ((hi[a] + reach) / span).floor() as i32]);
-        widest == 0 || (z[0]..=z[1]).all(|rz| (x[0]..=x[1]).all(|rx| self.regions.contains_key(&(rx, rz)) || !whole && self.lod_regions.contains_key(&(rx, rz, key))))
+        reach == 0.0 || (z[0]..=z[1]).all(|rz| (x[0]..=x[1]).all(|rx| self.regions.contains_key(&(rx, rz)) || !whole && self.lod_regions.contains_key(&(rx, rz, key))))
     }
 
     /// The regions those queries read that are not there yet.
@@ -4045,8 +4081,6 @@ impl TerrainChunkJob {
             return RegionAsks::default();
         }
         let _ = self.ensure_probe();
-        let max_dims = self.rule_max_dims();
-        let n_rules = max_dims.len();
         let span = (CHUNK_SIZE * 16) as f64;
 
         let mut missing_full: Vec<(i32, i32)> = Vec::new();
@@ -4056,24 +4090,12 @@ impl TerrainChunkJob {
 
         for &(lo, hi, asked_dim) in queries {
             // (the levels that read the same rules share their regions: keyed by the least of those rules' dimensions)
-            let min_dim = lod_key(&max_dims, asked_dim);
-            let key = lod_by_level(min_dim, self.level_for((2 * asked_dim).max(1)));
-            let mut mask = vec![false; n_rules];
-            let mut reach = 0.0f64;
-            let mut any = false;
-            let mut all_rules = true;
-            for i in 0..n_rules {
-                if max_dims[i] >= min_dim {
-                    mask[i] = true;
-                    any = true;
-                    reach = reach.max(max_dims[i] as f64 * 1.42);
-                } else {
-                    all_rules = false;
-                }
-            }
-            if !any {
+            let rules = self.region_rules(asked_dim);
+            if !rules.any {
                 continue;
             }
+            let key = lod_by_level(rules.least, self.level_for((2 * asked_dim).max(1)));
+            let reach = rules.reach;
             let rz0 = ((lo[2] - reach) / span).floor() as i32;
             let rz1 = ((hi[2] + reach) / span).floor() as i32;
             let rx0 = ((lo[0] - reach) / span).floor() as i32;
@@ -4083,14 +4105,14 @@ impl TerrainChunkJob {
                     if self.regions.contains_key(&(rx, rz)) {
                         continue;
                     }
-                    if all_rules && lod_level(key) == 0 {
+                    if rules.all && lod_level(key) == 0 {
                         if seen_full.insert((rx, rz)) {
                             missing_full.push((rx, rz));
                         }
                     } else if !self.lod_regions.contains_key(&(rx, rz, key))
                         && seen_lod.insert((rx, rz, key))
                     {
-                        missing_lod.push((rx, rz, key, mask.clone()));
+                        missing_lod.push((rx, rz, key, rules.keep.clone()));
                     }
                 }
             }
@@ -4222,28 +4244,19 @@ impl TerrainChunkJob {
         if rules.is_empty() {
             return;
         }
-        let n_rules = rules.len();
-        let max_dims = self.rule_max_dims();
-        let level = self.level_for((2 * min_dim).max(1));
-        let min_dim = lod_key(&max_dims, min_dim);
-        let key = lod_by_level(min_dim, level);
-        let mut mask = vec![false; n_rules];
-        let mut reach = 0.0f64;
-        for i in 0..n_rules {
-            if max_dims[i] >= min_dim {
-                mask[i] = true;
-                reach = reach.max(max_dims[i] as f64 * 1.42);
-            }
-        }
-        if !mask.iter().any(|&keep| keep) {
+        let rules = self.region_rules(min_dim);
+        if !rules.any {
             return;
         }
+        let level = self.level_for((2 * min_dim).max(1));
+        let key = lod_by_level(rules.least, level);
+        let (reach, mask) = (rules.reach, &rules.keep);
         let span = (CHUNK_SIZE * 16) as f64;
         let rz0 = ((lo[2] - reach) / span).floor() as i32;
         let rz1 = ((hi[2] + reach) / span).floor() as i32;
         let rx0 = ((lo[0] - reach) / span).floor() as i32;
         let rx1 = ((hi[0] + reach) / span).floor() as i32;
-        let all_rules = mask.iter().all(|&keep| keep);
+        let all_rules = rules.all;
 
         // Ensure any uncached regions touched by this query are populated once.
         for rz in rz0..=rz1 {
@@ -4259,7 +4272,7 @@ impl TerrainChunkJob {
                     }
                     self.regions.insert((rx, rz), built);
                 } else if !self.lod_regions.contains_key(&(rx, rz, key)) {
-                    let built = self.region_of(rx, rz, Some(&mask), level);
+                    let built = self.region_of(rx, rz, Some(mask), level);
                     if self.lod_regions.len() > REGIONS_MOST {
                         trim_regions(&mut self.lod_regions, |k| (k.0, k.1), rx, rz);
                         self.region_clears += 1;
