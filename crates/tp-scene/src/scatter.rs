@@ -4236,6 +4236,28 @@ impl TerrainChunkJob {
         min_dim: i32,
         mut f: impl FnMut(&Plant, [f64; 3]),
     ) {
+        self.visit_lod::<false>(lo, hi, min_dim, |_, s, p| f(s, p));
+    }
+
+    /// As eight calls to `instances_in_lod_each` on equal octants of the box, with one scan.
+    /// The callback receives the octant (x + 2y + 4z). Each octant retains its own candidate order.
+    pub fn instances_in_lod_octants(
+        &mut self,
+        lo: [f64; 3],
+        hi: [f64; 3],
+        min_dim: i32,
+        f: impl FnMut(usize, &Plant, [f64; 3]),
+    ) {
+        self.visit_lod::<true>(lo, hi, min_dim, f);
+    }
+
+    fn visit_lod<const OCTANTS: bool>(
+        &mut self,
+        lo: [f64; 3],
+        hi: [f64; 3],
+        min_dim: i32,
+        mut f: impl FnMut(usize, &Plant, [f64; 3]),
+    ) {
         // (the level its plants are placed by is the map's to tell)
         let _ = self.ensure_probe();
         let Some(ref rules) = self.spec.scatter else {
@@ -4282,6 +4304,10 @@ impl TerrainChunkJob {
             }
         }
 
+        let center = [0, 1, 2].map(|i| (lo[i] + hi[i]) * 0.5);
+        // Keep the region window for each half exactly as in the single-box query.
+        let min_region = [0, 2].map(|i| ((center[i] - reach) / span).floor() as i32);
+        let max_region = [0, 2].map(|i| ((center[i] + reach) / span).floor() as i32);
         // Zero-copy spatially indexed read over cached regions (16x16 XZ buckets -> ~15 items
         // tested per fine brick instead of scanning 5,000+ region instances).
         for rz in rz0..=rz1 {
@@ -4300,7 +4326,22 @@ impl TerrainChunkJob {
                     let p = s.at(self.spec.origin);
                     let (a, b) = s.bounds(p);
                     if (0..3).all(|i| a[i] < hi[i] && b[i] > lo[i]) && !self.is_out(s) {
-                        f(s, p);
+                        if !OCTANTS {
+                            f(0, s, p);
+                            return;
+                        }
+                        // Within each region all bucket paths visit items in their original order.
+                        let mut bits = 0xffu8;
+                        if a[0] >= center[0] || rx > max_region[0] { bits &= 0xaa; }
+                        if b[0] <= center[0] || rx < min_region[0] { bits &= 0x55; }
+                        if a[1] >= center[1] { bits &= 0xcc; }
+                        if b[1] <= center[1] { bits &= 0x33; }
+                        if a[2] >= center[2] || rz > max_region[1] { bits &= 0xf0; }
+                        if b[2] <= center[2] || rz < min_region[1] { bits &= 0x0f; }
+                        while bits != 0 {
+                            f(bits.trailing_zeros() as usize, s, p);
+                            bits &= bits - 1;
+                        }
                     }
                 });
             }

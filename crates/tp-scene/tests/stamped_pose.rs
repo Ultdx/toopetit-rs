@@ -156,3 +156,85 @@ fn moving_region_queries() {
     assert!(total > 0);
     println!("64 batches of 768, {total} hits each way, median {:.3} ms, p95 {:.3} ms", times[31], times[60]);
 }
+
+/// Compare candidate identity, position and order for each of the eight child boxes.
+fn family(job: &mut TerrainChunkJob, lo: [f64; 3], side: f64, min_dim: i32, group: bool) -> [Vec<(tp_scene::Plant, [f64; 3])>; 8] {
+    let mut rows: [Vec<_>; 8] = Default::default();
+    if group {
+        job.instances_in_lod_octants(lo, lo.map(|v| v + 2.0 * side), min_dim, |o, s, p| rows[o].push((*s, p)));
+    } else {
+        for (o, row) in rows.iter_mut().enumerate() {
+            let from = [0, 1, 2].map(|i| lo[i] + side * ((o >> i) & 1) as f64);
+            job.instances_in_lod_each(from, from.map(|v| v+side), min_dim, |s, p| row.push((*s, p)));
+        }
+    }
+    rows
+}
+
+fn forest() -> (TerrainChunkJob, [f64; 3]) {
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
+    let loaded = load_scene("test-forest", &FsAssetSource::new(dir)).unwrap();
+    let d = &loaded.description;
+    let spec = d.terrain.clone().unwrap();
+    let mut job = TerrainChunkJob::new(spec.clone(), d.seed, d.prefabs.clone(), loaded.palette.clone());
+    let (x, z) = ((137.96 - spec.origin[0]) * 100.0, (162.45 - spec.origin[2]) * 100.0);
+    let at = job.instances_in_lod([x-1024., -1e9, z-1024.], [x+1024., 1e9, z+1024.], 0, false)
+        .into_iter().max_by_key(|s| s.dims[1]).expect("forest stand");
+    (job, [0,1,2].map(|i| (at.lo[i] + at.hi[i]) * 0.5))
+}
+
+#[test]
+fn sibling_scans_match_separate_boxes_even_after_a_tree_is_removed() {
+    let (mut job, center) = forest();
+    let mut checked = 0;
+    for (side, dim) in [(16.,0), (32.,0), (64.,0), (128.,0), (256.,8), (512.,16), (1024.,32)] {
+        for shift in [[0.,0.,0.], [0.5,0.,0.5], [-0.5,1.,1.]] {
+            let from = [0,1,2].map(|i| center[i] + (shift[i] - 1.0)*side);
+            let old = family(&mut job, from, side, dim, false);
+            let new = family(&mut job, from, side, dim, true);
+            assert_eq!(old, new);
+            checked += old.iter().map(Vec::len).sum::<usize>();
+        }
+    }
+    let from = center.map(|v| v - 128.);
+    let before = family(&mut job, from, 128., 0, false);
+    let s = before.iter().flatten().next().unwrap().0;
+    let id = job.instance_id(s.rule(), s.col.0, s.col.1, s.index);
+    assert!(job.unstamped.insert(id.clone()));
+    let cut = family(&mut job, from, 128., 0, true);
+    assert_ne!(before, cut);
+    assert_eq!(cut, family(&mut job, from, 128., 0, false));
+    assert!(job.unstamped.remove(&id));
+    assert_eq!(before, family(&mut job, from, 128., 0, true));
+    assert!(checked > 0);
+    println!("compared {checked} child candidates and a cut tree");
+}
+
+#[test]
+#[ignore = "CPU cost of spatial lookups for 64 complete groups of 8 children"]
+fn sibling_scan_cost() {
+    let (mut job, center) = forest();
+    let batches = (0..32).chain((0..32).rev()).map(|step| (0..64).map(|i| {
+        let side = (16 << (i % 4)) as f64;
+        let delta = [(step-16)*24 + (i%8-4)*64, i%3*72, (i/8-4)*64];
+        let lo = [0,1,2].map(|a| ((center[a]+f64::from(delta[a])) / side).floor()*side);
+        (lo, side)
+    }).collect::<Vec<_>>()).collect::<Vec<_>>();
+    for &(lo, side) in batches.iter().flatten() {
+        assert_eq!(family(&mut job, lo, side, 0, false), family(&mut job, lo, side, 0, true));
+    }
+    for grouped in [false, true, false, true] {
+        let mut times = Vec::new();
+        let mut count = 0;
+        for batch in &batches {
+            let start = std::time::Instant::now();
+            for &(lo, side) in batch {
+                let rows = std::hint::black_box(family(&mut job, lo, side, 0, grouped));
+                count += rows.iter().map(Vec::len).sum::<usize>();
+            }
+            times.push(start.elapsed().as_secs_f64()*1e3);
+        }
+        times.sort_by(f64::total_cmp);
+        println!("grouped={grouped} batches=64 nodes=512 candidates={count} p50_ms={:.4} p95_ms={:.4}", times[31],times[60]);
+    }
+}

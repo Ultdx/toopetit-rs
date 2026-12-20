@@ -909,14 +909,25 @@ impl TerrainRuntime {
         let mut raw_hits: Vec<(usize, u8, [f64; 3], [f64; 3], Vec<Hit>)> = Vec::with_capacity(active_nodes.len());
         let mut warm_keys: Vec<(usize, i32, bool)> = Vec::new();
         let mut warm_seen: FxHashSet<(usize, i32, bool)> = FxHashSet::default();
-        for (idx, k, lo, hi, min_dim) in active_nodes {
-            if placing && !self.job.regions_there(lo, hi, min_dim) {
+        let mut pending = active_nodes.as_slice();
+        while let Some(&(idx, k, lo, hi, min_dim)) = pending.first() {
+            // Complete fine octants share one scan. Tile misses, root lists and partial groups
+            // keep their per-node fallback. Preserve warm-up order and all subsequent contact tests.
+            let side = hi[0] - lo[0];
+            let grouped = k <= 3 && pending.len() >= 8 && OCT.iter().zip(pending).all(|(off, n)| {
+                n.1 == k && (0..3).all(|i| n.2[i] == lo[i] + side * f64::from(off[i]))
+            }) && (!placing || self.job.regions_there(lo, pending[7].3, min_dim));
+            let count = if grouped { 8 } else { 1 };
+            let mut rows: [Vec<Hit>; 8] = Default::default();
+            if grouped {
+                self.job.instances_in_lod_octants(lo, pending[7].3, min_dim, |o, s, p| rows[o].push((*s, p)));
+            } else if placing && !self.job.regions_there(lo, hi, min_dim) {
                 late_nodes.push(idx);
-                continue;
+            } else {
+                self.job.instances_in_lod_each(lo, hi, min_dim, |s, p| rows[0].push((*s, p)));
             }
-            let mut hits: Vec<Hit> = Vec::new();
-            self.job.instances_in_lod_each(lo, hi, min_dim, |s, p| hits.push((*s, p)));
-            if !hits.is_empty() {
+            for (&(idx, k, lo, hi, _), hits) in pending[..count].iter().zip(rows) {
+                if hits.is_empty() { continue; }
                 let need_near = k <= 3;
                 for (h, _) in &hits {
                     if warm_seen.insert((h.rule(), h.seed, need_near)) {
@@ -925,6 +936,7 @@ impl TerrainRuntime {
                 }
                 raw_hits.push((idx, k, lo, hi, hits));
             }
+            pending = &pending[count..];
         }
 
         self.inst_parts[1] = t0.elapsed().as_secs_f64() * 1000.0;
