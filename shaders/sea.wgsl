@@ -619,8 +619,14 @@ fn facetSpan(foot: vec2f, filtered: f32) -> f32 {
   let rms = sqrt((1.0 - along) * foot.x * foot.x + along * foot.y * foot.y);
   return rms * (1.0 + 0.65 * filtered);
 }
+// In oblique views a pixel can cover a whole crest. Give a fraction of
+// the lost variance to broader wind-driven groups while those still fit.
+// With zero filtering or no lost power this term vanishes.
+fn seaGroup(filtered: f32, grazing: f32, visible: f32, resolved: f32) -> f32 {
+  return 0.65 * filtered * grazing * visible * sqrt(max(1.0 - resolved * resolved, 0.0));
+}
 // Keep the large waves' height and direction. Replace part of the coherent
-// optical slope with irregular facets carried by the wind. Two simplex bands
+// optical slope with irregular facets carried by the wind. Their bands
 // share the twelve waves' reference slope variance (0.016251).
 fn seaFacets(p: vec2f, foot: vec2f, k: f32, w: vec4f, filtered: f32) -> vec3f {
   let span = facetSpan(foot, filtered);
@@ -634,7 +640,15 @@ fn seaFacets(p: vec2f, foot: vec2f, k: f32, w: vec4f, filtered: f32) -> vec3f {
     let turn = mat2x2f(0.8, 0.6, -0.6, 0.8);
     slope += b * (transpose(turn) * snoise(turn * p * 0.443 + 0.26 * V.drift[1].xy + 29.0).yz);
   }
-  let lost = 0.5 * (lostPower(a) + lostPower(b)) * 0.016251 * k * k;
+  let grazing = 1.0 - smoothstep(0.31, 0.64, foot.x / max(foot.y, 1e-5));
+  let visible = 1.0 - smoothstep(0.19, 0.47, span * 0.020);
+  let group = seaGroup(filtered, grazing, visible, a);
+  if (group > 0.0) {
+    // Scale position and integrated drift equally to preserve world speed.
+    let domain = p * 0.020 + (0.17 * 0.020 / 0.127) * V.drift[0].xy;
+    slope += group * snoise(domain + vec2f(11.9, 19.7)).yz;
+  }
+  let lost = 0.5 * (lostPower(a) - group * group + lostPower(b)) * 0.016251 * k * k;
   return vec3f(ordered * w.yz + sqrt(scattered) * 0.043 * k * slope, mix(lost, w.w, ordered * ordered));
 }
 // The prevailing heading is the turn of the reference spectrum (0.3 rad

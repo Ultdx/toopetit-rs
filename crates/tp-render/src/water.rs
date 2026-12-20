@@ -1134,6 +1134,40 @@ mod tests {
     }
 
     #[test]
+    fn oblique_groups_use_only_unresolved_slope_variance() {
+        let group = |filtered: f32, grazing: f32, visible: f32, resolved: f32| scalar("seaGroup", &format!(
+            "const filtered = {filtered:?}; const grazing = {grazing:?}; const visible = {visible:?}; const resolved = {resolved:?};"
+        ));
+        assert_eq!(group(0.0, 1.0, 1.0, 0.0), 0.0);
+        assert_eq!(group(1.0, 0.0, 1.0, 0.0), 0.0);
+        assert_eq!(group(1.0, 1.0, 0.0, 0.0), 0.0);
+        assert_eq!(group(1.0, 1.0, 1.0, 1.0), 0.0);
+        assert!(SEA.contains("lostPower(a) - group * group + lostPower(b)"));
+        for step in 0..=16 {
+            let a = step as f32 / 16.0;
+            let resolved = group(1.0, 1.0, 1.0, a);
+            let lost = scalar("lostPower", &format!("const f = {a:?};")) - resolved * resolved;
+            assert!(lost >= 0.0 && resolved <= 0.65);
+            assert!((a * a + resolved * resolved + lost - 1.0).abs() < 1e-6);
+        }
+        let sine = 18.0_f32.to_radians().sin();
+        for height in [300.0, 700.0, 1200.0] {
+            let across = height / sine * 2.0 * 35.0_f32.to_radians().tan() / 720.0;
+            let span = scalar("facetSpan", &format!(
+                "const foot = vec2f({across:?}, {:?}); const filtered = 1.0;", across / sine
+            ));
+            let t = ((span * 0.020 - 0.19) / 0.28).clamp(0.0, 1.0);
+            let g = group(1.0, 1.0, 1.0 - t * t * (3.0 - 2.0 * t), 0.0);
+            eprintln!("height={height} pitch=18 span={span:.3} oblique group={g:.3}");
+            if height == 1200.0 {
+                assert_eq!(g, 0.0);
+            } else {
+                assert!(g > 0.2 && across / sine * 0.020 < 0.3);
+            }
+        }
+    }
+
+    #[test]
     fn fading_waves_preserve_the_solar_lobes_variance() {
         let mut old_dip = 0.0f32;
         let mut error = 0.0f32;
