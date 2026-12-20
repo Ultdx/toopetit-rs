@@ -3726,7 +3726,7 @@ mod tests {
         ratios.sort_by(f64::total_cmp);
         println!("summary bands={total:?} outside={outside_total} samples_min={min_samples} empty={empty} min={:.5} mean={mean:.5} max={:.5} jump={jump:.5}",
             ratios[0], ratios.last().unwrap());
-        if std::env::var("TP_CANOPY_HYBRID").as_deref() == Ok("1") {
+        if crate::terrain_gen::hybrid_canopy() {
             assert!(total[1..6].iter().all(|&n| n > 0), "missing distance band {total:?}");
             assert_eq!(empty, 0);
             assert_eq!(outside_total, 0);

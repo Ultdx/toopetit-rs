@@ -53,6 +53,23 @@ const CANOPY_OFF: usize = FAR_OFF + 48;
 /// Its rules at most (three `vec4f` each).
 pub const CANOPY_RULES: usize = 96;
 
+/// A packaged default, with an explicit run-time choice for paired trials.
+fn hybrid_enabled(request: Option<&str>, packaged: Option<&str>) -> bool {
+    match request {
+        Some("0") => false,
+        Some("1") => true,
+        _ => packaged == Some("1"),
+    }
+}
+
+pub(crate) fn hybrid_canopy() -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    let request = std::env::var("TP_CANOPY_HYBRID").ok();
+    #[cfg(target_arch = "wasm32")]
+    let request: Option<String> = None;
+    hybrid_enabled(request.as_deref(), option_env!("TP_CANOPY_HYBRID"))
+}
+
 /// A private pair of diagnostic tags when available. With a full palette
 /// keep the original generator bytes and record which ones are ambiguous.
 #[derive(Default)]
@@ -1206,10 +1223,7 @@ impl GpuTerrainGen {
         mut mask: Option<&mut CanopyDiagnostic>,
     ) {
         let cell = 2.0_f64.powi(i32::from(from));
-        #[cfg(not(target_arch = "wasm32"))]
-        let hybrid = std::env::var_os("TP_CANOPY_HYBRID").is_some_and(|v| v == "1");
-        #[cfg(target_arch = "wasm32")]
-        let hybrid = false;
+        let hybrid = hybrid_canopy();
         let projected = hybrid.then(|| projected_crowns(rules, cell));
         let mut by_cover = match &projected {
             Some((profiles, _)) => profiles.iter().collect(),
@@ -2632,6 +2646,16 @@ mod tests {
             zone: Some(3), outside: None, density: None, entry: 45, carpet: 4, on: Vec::new(), slope: [0., 90.],
             max_dim: 400, in_water: false,
         }
+    }
+
+    #[test]
+    fn hybrid_packaged_default_yields_to_an_explicit_choice() {
+        assert!(!hybrid_enabled(None, None));
+        assert!(hybrid_enabled(None, Some("1")));
+        assert!(!hybrid_enabled(Some("0"), Some("1")));
+        assert!(hybrid_enabled(Some("1"), Some("0")));
+        assert!(hybrid_enabled(Some(""), Some("1")));
+        assert!(!hybrid_enabled(Some("other"), None));
     }
 
     #[test]
