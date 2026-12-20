@@ -74,6 +74,32 @@ fn a_regions_entries_share_bytes_by_matter_and_keep_their_looks() {
 }
 
 #[test]
+fn live_material_preserves_pinned_region_and_private_rows() {
+    use tp_voxel::{MaterialDraft, OwnPalette};
+    let regions = json!([{ "zone": "forest", "entries": [
+        { "id": "bed", "matter": "stone", "look": look(0.35, 0.65, 0.41) }
+    ] }]);
+    let Some(p) = scene_pinned(regions, Some(json!({"stone~0": 255})), false) else { return };
+    let mut p = p.unwrap();
+    let mut owner = OwnPalette::new("plate", vec![p.entry_as_own(2)]);
+    owner.cells = vec![254];
+    p.put_own(owner).unwrap();
+    let mut replica = p.clone();
+    let pinned = p.material(255).unwrap().clone();
+    let row = p.define_terrain_material(MaterialDraft {
+        id: "marl".into(), base: Some("stone".into()), density: Some(1730.0), ..Default::default()
+    }).unwrap();
+    assert!(row < 254);
+    assert_eq!(p.matter_of(row), row);
+    assert_eq!(p.material(row).unwrap().density, 1730.0);
+    assert_eq!(p.material(255), Some(&pinned));
+    assert_eq!(p.material_index("bed").unwrap(), 255);
+    assert_eq!(p.own_of("plate").unwrap().cells, [254]);
+    replica.apply_state(&p.state()).unwrap();
+    assert_eq!(replica.state(), p.state());
+}
+
+#[test]
 fn too_many_regional_entries_are_told() {
     let many: Vec<serde_json::Value> = (0..240).map(|k| json!({ "id": format!("f{k}"), "matter": "p-grass", "look": look(0.001 * k as f64, 0.5, 0.2) })).collect();
     let Some(p) = scene_with(json!([{ "zone": "forest", "entries": many }])) else { return };

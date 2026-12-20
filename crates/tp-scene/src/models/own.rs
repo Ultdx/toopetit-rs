@@ -181,8 +181,7 @@ pub fn apply_regions(
                 };
                 // (the bytes between the scene's entries and the regions' kept, each its own name)
                 while world.len() < usize::from(b) {
-                    let gap = format!("gap~{}", world.len());
-                    make(world, matter, None, &gap).map_err(|e| full(world, e))?;
+                    world.reserve_terrain_gap(matter).map_err(|e| full(world, e))?;
                 }
                 let made = make(world, matter, look, id).map_err(|e| full(world, e))?;
                 if made != b {

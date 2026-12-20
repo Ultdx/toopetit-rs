@@ -50,7 +50,7 @@ impl CrownMasks {
     }
 
     /// The masks of the nodes that changed, and of those over them; `own`: the nodes' own cells, crowns counted (`occupancy`).
-    pub fn update(&mut self, store: &BrickTree, changed: &[usize], own: &[u32]) {
+    pub fn update(&mut self, store: &BrickTree, changed: &[usize], own: &[u32], nodes: Option<&[i32]>) {
         if !self.on {
             return;
         }
@@ -58,7 +58,8 @@ impl CrownMasks {
         self.own.resize(own.len(), 0);
         self.gpu.resize(own.len() * 2, 0);
         for &id in changed {
-            let without = self.without(store, id);
+            // Edited ancestors hold real materials, even at the byte of a frond alias.
+            let without = if nodes.is_some_and(|rows| rows[4 * id + 2] < -1) { None } else { self.without(store, id) };
             if without.is_some() && store.level[id] == 2 {
                 self.holding.insert(id);
             } else {

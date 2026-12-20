@@ -293,6 +293,8 @@ pub struct PaletteState {
 pub struct PaletteMark {
     pub entries: usize,
     pub looks: usize,
+    /// Occupied terrain reservations, including paints reusing an existing look.
+    pub claimed_terrain: [u64; 4],
 }
 
 impl Default for PaletteMark {
@@ -300,6 +302,7 @@ impl Default for PaletteMark {
         Self {
             entries: BUILT_IN,
             looks: BUILT_IN,
+            claimed_terrain: [0; 4],
         }
     }
 }
@@ -310,6 +313,8 @@ pub struct Palette {
     materials: Vec<Material>,
     looks: Vec<Look>,
     own: Vec<Arc<OwnPalette>>,
+    /// Reservations created by the terrain loader, never inferred from user-defined names.
+    terrain_gaps: Vec<(u8, u8)>,
     version: u64,
 }
 
@@ -326,6 +331,7 @@ impl Palette {
             materials,
             looks,
             own: Vec::new(),
+            terrain_gaps: Vec::new(),
             version: 0,
         }
     }
@@ -450,7 +456,7 @@ impl Palette {
 
     /// The colours a model's own palette may have beside this one's matters.
     pub fn own_most(&self) -> usize {
-        256 - self.materials.iter().enumerate().rposition(|(i, m)| m.matter as usize == i).map_or(0, |i| i + 1)
+        256 - BUILT_IN - self.materials.iter().enumerate().skip(BUILT_IN).filter(|(i, m)| m.matter as usize == *i).count()
     }
 
     /// A colour of an own palette: painted on `matter` (its cells in the world), showing `look`, an inline one its alone (none of this
@@ -594,6 +600,52 @@ impl Palette {
         Ok(())
     }
 
+    /// Reserve a placeholder before a pinned regional row. Only the terrain loader creates these.
+    pub fn reserve_terrain_gap(&mut self, matter: u8) -> Result<u8, PaletteError> {
+        let row = u8::try_from(self.len()).map_err(|_| PaletteError::PaletteFull)?;
+        let id = format!("gap~{row}");
+        if self.world_entry(&id).is_some() {
+            return Err(PaletteError::EntryConflict(id));
+        }
+        let base = self.matter_of(self.material_index_ref(MaterialRef::Index(matter))?);
+        self.define_paint(MaterialRef::Index(base), LookSpec::Index(self.look_of(base)), Some(&id))?;
+        self.terrain_gaps.push((row, base));
+        Ok(row)
+    }
+
+    fn unclaimed_gap(&self, row: u8) -> bool {
+        self.terrain_gaps.iter().any(|&(i, _)| i == row)
+            && self.materials[row as usize].id == format!("gap~{row}")
+            && !self.own.iter().any(|o| o.cells.contains(&row) || o.entries.iter().any(|e| e.matter == row))
+    }
+
+    fn next_row(&self, light: Option<u32>, terrain: bool) -> Result<u8, PaletteError> {
+        match self.check_growth(light) {
+            Ok(()) => Ok(self.len() as u8),
+            Err(err) if terrain => self.terrain_gaps.iter().map(|&(i, _)| i).find(|&i| self.unclaimed_gap(i)).ok_or(err),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn install_row(&mut self, idx: u8, entry: Material) {
+        if usize::from(idx) == self.len() {
+            self.materials.push(entry);
+        } else {
+            debug_assert!(self.unclaimed_gap(idx));
+            self.materials[usize::from(idx)] = entry;
+        }
+        self.version += 1;
+    }
+
+    /// Like `define_paint`, with explicit permission to fill an unused terrain reservation
+    /// if appending is impossible. A failed request leaves the palette unchanged.
+    pub fn define_terrain_paint(&mut self, matter: MaterialRef<'_>, look: LookSpec<'_>, id: &str) -> Result<u8, PaletteError> {
+        if id.is_empty() || id.starts_with("gap~") {
+            return Err(PaletteError::InvalidMaterialId(id.to_owned()));
+        }
+        self.paint_entry(matter, look, Some(id), true)
+    }
+
     /// Define or resolve a painted entry combining physical `matter` with visual `look`,
     /// without creating a new physical material. Matches `materials.ts:definePaint`.
     pub fn define_paint(
@@ -602,10 +654,14 @@ impl Palette {
         look: LookSpec<'_>,
         id: Option<&str>,
     ) -> Result<u8, PaletteError> {
+        self.paint_entry(matter, look, id, false)
+    }
+
+    fn paint_entry(&mut self, matter: MaterialRef<'_>, look: LookSpec<'_>, id: Option<&str>, terrain: bool) -> Result<u8, PaletteError> {
         let m_idx = self.matter_of(self.material_index_ref(matter)?);
         let (looks, version) = (self.looks.len(), self.version);
         let l_idx = self.define_look(look)?;
-        let result = self.place_paint(m_idx, l_idx, id);
+        let result = self.place_paint(m_idx, l_idx, id, terrain);
         if result.is_err() {
             self.looks.truncate(looks);
             self.version = version;
@@ -613,7 +669,7 @@ impl Palette {
         result
     }
 
-    fn place_paint(&mut self, m_idx: u8, l_idx: u8, id: Option<&str>) -> Result<u8, PaletteError> {
+    fn place_paint(&mut self, m_idx: u8, l_idx: u8, id: Option<&str>, terrain: bool) -> Result<u8, PaletteError> {
         if m_idx == 0 {
             return Err(PaletteError::PaintOnAir);
         }
@@ -635,15 +691,17 @@ impl Palette {
             return Ok(i as u8);
         }
 
-        if self.materials.len() > MAX_ENTRIES {
-            return Err(PaletteError::PaletteFull);
-        }
+        let base = &self.materials[m_idx as usize];
+        let l = &self.looks[l_idx as usize];
+        let idx = self.next_row(Some(l.light(&base.id)), terrain)?;
+        let entry_id = id.map(str::to_owned).unwrap_or_else(|| format!("{}+{}", base.id, l.id));
+        self.install_row(idx, self.paint_row(m_idx, l_idx, entry_id));
+        Ok(idx)
+    }
+
+    fn paint_row(&self, m_idx: u8, l_idx: u8, entry_id: String) -> Material {
         let base = self.materials[m_idx as usize].clone();
         let l = self.looks[l_idx as usize].clone();
-        self.check_growth(Some(l.light(&base.id)))?;
-        let entry_id = id
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("{}+{}", base.id, l.id));
         let look_name = l.name.as_deref().unwrap_or(&l.id);
         let entry_name = format!("{} ({})", base.name, look_name);
 
@@ -654,10 +712,7 @@ impl Palette {
         entry.matter = m_idx;
         entry.look = l_idx;
 
-        let idx = self.materials.len() as u8;
-        self.materials.push(entry);
-        self.version += 1;
-        Ok(idx)
+        entry
     }
 
     /// A painted entry of `matter` showing `look`, a look given whole (a region's, `apply_regions`): one of the same appearance if there is.
@@ -687,6 +742,15 @@ impl Palette {
     /// Define a custom physical material (optionally inheriting fields from `spec.base`),
     /// matching `materials.ts:defineMaterial`.
     pub fn define_material(&mut self, spec: MaterialDraft) -> Result<u8, PaletteError> {
+        self.material_entry(spec, false)
+    }
+
+    /// Like `define_material`, with the same opt-in reservations as `define_terrain_paint`.
+    pub fn define_terrain_material(&mut self, spec: MaterialDraft) -> Result<u8, PaletteError> {
+        self.material_entry(spec, true)
+    }
+
+    fn material_entry(&mut self, spec: MaterialDraft, terrain: bool) -> Result<u8, PaletteError> {
         if !is_valid_material_id(&spec.id) {
             return Err(PaletteError::InvalidMaterialId(spec.id));
         }
@@ -848,20 +912,18 @@ impl Palette {
             return Ok(known as u8);
         }
 
-        if self.materials.len() > MAX_ENTRIES {
-            return Err(PaletteError::PaletteFull);
-        }
+        let mat_idx = self.next_row(None, terrain)?;
         if self.looks.len() >= MAX_LOOKS {
             return Err(PaletteError::LooksFull);
         }
-        self.check_growth(None)?;
-        let mat_idx = self.materials.len() as u8;
+        if terrain && self.looks.iter().any(|l| l.id == m.id) {
+            return Err(PaletteError::LookConflict(m.id));
+        }
         let look_idx = self.looks.len() as u8;
         m.matter = mat_idx;
         m.look = look_idx;
         self.looks.push(m.to_look());
-        self.materials.push(m);
-        self.version += 1;
+        self.install_row(mat_idx, m);
         Ok(mat_idx)
     }
 
@@ -947,11 +1009,31 @@ impl Palette {
         }
 
         seen.fill(false);
+        // States are sorted by byte. A gap paint can precede its newly appended matter.
+        let mut reserved_paints = Vec::new();
         for (i, id, matter, look, own) in &state.entries {
             if *i < BUILT_IN || *i > MAX_ENTRIES || std::mem::replace(&mut seen[*i], true) {
                 return Err(PaletteError::InvalidState(format!("invalid entry index {i}")));
             }
             if *i < self.materials.len() {
+                let row = *i as u8;
+                if self.materials[*i].id != *id && self.unclaimed_gap(row) {
+                    if id.is_empty() || id.starts_with("gap~") || self.world_entry(id).is_some() {
+                        return Err(PaletteError::EntryConflict(id.clone()));
+                    }
+                    let appearance = self.look(*look).ok_or_else(|| PaletteError::UnknownLook(look.to_string()))?;
+                    if let Some(m) = own {
+                        if !is_valid_material_id(id) || m.id != *id || m.matter != row || *matter != row
+                            || m.look != *look || m.to_look() != *appearance || !m.density.is_finite()
+                        {
+                            return Err(PaletteError::InvalidState(format!("invalid material at {row}")));
+                        }
+                        self.install_row(row, m.clone());
+                    } else {
+                        reserved_paints.push((row, *matter, *look, id));
+                    }
+                    continue;
+                }
                 let current = &self.materials[*i];
                 if current.id != *id || current.matter != *matter || current.look != *look
                     || (*i == usize::from(*matter)) != own.is_some() || own.as_ref().is_some_and(|m| m != current)
@@ -989,6 +1071,15 @@ impl Palette {
                 }
             }
         }
+        for (row, matter, look, id) in reserved_paints {
+            if matter == 0 || !self.material(matter).is_some_and(|m| m.matter == matter) {
+                return Err(PaletteError::InvalidState(format!("invalid paint at {row}")));
+            }
+            if self.world_entry(id).is_some() {
+                return Err(PaletteError::EntryConflict(id.clone()));
+            }
+            self.install_row(row, self.paint_row(matter, look, id.clone()));
+        }
         for (k, own) in state.own.iter().enumerate() {
             if self.own.get(k).is_some_and(|o| o.id != own.id) {
                 return Err(PaletteError::IncompatibleState(format!("own palette {k} is `{}`, not `{}`", self.own[k].id, own.id)));
@@ -1001,21 +1092,33 @@ impl Palette {
     }
 
     pub fn mark(&self) -> PaletteMark {
-        PaletteMark {
-            entries: self.materials.len(),
-            looks: self.looks.len(),
+        let mut claimed_terrain = [0; 4];
+        for &(row, _) in &self.terrain_gaps {
+            if !self.materials[usize::from(row)].id.starts_with("gap~") {
+                claimed_terrain[usize::from(row / 64)] |= 1u64 << (row % 64);
+            }
         }
+        PaletteMark { entries: self.materials.len(), looks: self.looks.len(), claimed_terrain }
     }
 
-    /// Truncate entries and looks back to `mark` (never below `BUILT_IN`).
+    /// Restore the rows reserved at `mark` and truncate both tables (never below `BUILT_IN`).
     pub fn reset(&mut self, mark: PaletteMark) {
         let entries = mark.entries.clamp(BUILT_IN, self.materials.len());
         let looks = mark.looks.clamp(BUILT_IN, self.looks.len());
-        if self.materials.len() == entries && self.looks.len() == looks {
+        if self.materials.len() == entries && self.looks.len() == looks && self.mark().claimed_terrain == mark.claimed_terrain {
             return;
         }
         self.materials.truncate(entries);
         self.looks.truncate(looks);
+        self.terrain_gaps.retain(|&(row, _)| usize::from(row) < entries);
+        for &(row, base) in &self.terrain_gaps {
+            let at = usize::from(row);
+            if mark.claimed_terrain[at / 64] & (1u64 << (at % 64)) == 0
+                || usize::from(self.materials[at].look) >= looks || usize::from(self.materials[at].matter) >= entries
+            {
+                self.materials[at] = self.paint_row(base, self.look_of(base), format!("gap~{row}"));
+            }
+        }
         self.own.retain(|o| o.entries.iter().all(|e| usize::from(e.matter) < entries && !matches!(e.look, OwnLook::World(l) if usize::from(l) >= looks)));
         self.version += 1;
     }

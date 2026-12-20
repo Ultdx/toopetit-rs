@@ -80,9 +80,56 @@ fn facing_groups(mut mask: u64, step: [i32; 3]) -> u64 {
 pub struct EditStore {
     levels: Vec<FxHashMap<[i32; 3], Cells>>,
     bounds: Vec<Option<[i32; 6]>>,
+    live: Option<Box<LiveRows>>,
+}
+
+/// The generator keeps its immutable scene dictionary, even for requests already in flight.
+/// Only edit ancestors built after an alias collision use native world bytes. Decode generated
+/// input before reducing children, so an old leaf and a new material can share the same brick.
+#[derive(Default)]
+struct LiveRows {
+    source: Vec<u8>,
+    native: FxHashSet<(u8, [i32; 3])>,
 }
 
 impl EditStore {
+    pub(crate) fn extend_palette(&mut self, len: usize, near: &[(u8, u8)], far: &[(u8, u8)]) {
+        if self.live.is_some() || !near.iter().chain(far).any(|&(m, row)| m != row && usize::from(row) < len) {
+            return;
+        }
+        let mut source: Vec<u8> = (0..=255).collect();
+        for &(m, row) in near.iter().chain(far) {
+            source[usize::from(row)] = m;
+        }
+        self.live = Some(Box::new(LiveRows { source, ..Default::default() }));
+    }
+
+    pub(crate) fn has_live_rows(&self) -> bool {
+        self.live.is_some()
+    }
+
+    pub(crate) fn native(&self, k: u8, b: [i32; 3]) -> bool {
+        k >= 2 && self.live.as_ref().is_some_and(|live| live.native.contains(&(k, b)))
+    }
+
+    pub(crate) fn generated_for_edit(&self, k: u8, cells: &mut [u8; BRICK_CELLS]) {
+        if k >= 2 && let Some(live) = &self.live {
+            for c in cells {
+                *c = live.source[usize::from(*c)];
+            }
+        }
+    }
+
+    pub(crate) fn reduce_child(&self, parent: &mut Cells, o: usize, k: u8, b: [i32; 3]) {
+        let Some(child) = self.get(k, b) else { return };
+        if k >= 2 && self.live.is_some() && !self.native(k, b) {
+            let mut original = Box::new(*child);
+            self.generated_for_edit(k, &mut original);
+            reduce_octant(parent, o, NodeCellsRef::Detailed(&original), ThinMode::Off);
+        } else {
+            reduce_octant(parent, o, NodeCellsRef::Detailed(child), ThinMode::Off);
+        }
+    }
     pub fn get(&self, k: u8, b: [i32; 3]) -> Option<&[u8; BRICK_CELLS]> {
         self.levels.get(k as usize)?.get(&b).map(|c| &**c)
     }
@@ -92,6 +139,9 @@ impl EditStore {
     }
 
     pub fn set(&mut self, k: u8, b: [i32; 3], cells: Cells) {
+        if k >= 2 && let Some(live) = &mut self.live {
+            live.native.insert((k, b));
+        }
         let k = k as usize;
         if self.levels.len() <= k {
             self.levels.resize_with(k + 1, FxHashMap::default);
@@ -402,13 +452,17 @@ impl RenderTreeLod {
                 }
                 // (stored or resident since it was asked: those cells; asked anew: what was made, all its edited children in it)
                 let there = self.edits.has(k, b) || self.node_at(k, b) > 0;
+                let mut made = made;
+                if !there || anew {
+                    self.edits.generated_for_edit(k, &mut made);
+                }
                 let before = if there { self.cells_of(k, b) } else { made.clone() };
                 let mut cells = if anew { made } else { before.clone() };
                 let reduced = if anew { 0xff } else { octants };
                 for o in 0..8usize {
                     let child = [2 * b[0] + (o & 1) as i32, 2 * b[1] + ((o >> 1) & 1) as i32, 2 * b[2] + (o >> 2) as i32];
-                    if let (true, Some(c)) = (reduced & (1 << o) != 0, self.edits.get(k - 1, child)) {
-                        reduce_octant(&mut cells, o, NodeCellsRef::Detailed(c), ThinMode::Off);
+                    if reduced & (1 << o) != 0 {
+                        self.edits.reduce_child(&mut cells, o, k - 1, child);
                     }
                 }
                 if changed_octants(&cells, &before, octants) {
@@ -511,6 +565,14 @@ impl RenderTreeLod {
 
     /// A copy of the cells of node `(k, b)` (`cellsOf`): edited, resident, or from the CPU generator.
     fn cells_of(&mut self, k: u8, b: [i32; 3]) -> Cells {
+        let mut cells = self.raw_cells(k, b);
+        if !self.edits.native(k, b) {
+            self.edits.generated_for_edit(k, &mut cells);
+        }
+        cells
+    }
+
+    fn raw_cells(&mut self, k: u8, b: [i32; 3]) -> Cells {
         if let Some(c) = self.edits.get(k, b) {
             return Box::new(*c);
         }

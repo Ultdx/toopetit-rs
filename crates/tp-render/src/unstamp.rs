@@ -25,7 +25,7 @@ use glam::DQuat;
 use rustc_hash::FxHashSet;
 use tp_scene::RegionInstance;
 use tp_scene::scatter::instance_cell;
-use tp_voxel::{BRICK_CELLS, NodeCellsRef, NodeContent, SparseVolume, ThinMode, reduce_octant};
+use tp_voxel::{BRICK_CELLS, NodeContent, SparseVolume};
 
 use crate::objects::Stamped;
 use crate::tree_lod::{OCT, RenderTreeLod};
@@ -323,10 +323,9 @@ impl RenderTreeLod {
         } else {
             let Some(m) = made(self) else { return };
             cells = m;
+            self.edits.generated_for_edit(k, &mut cells);
             for (o, d) in OCT.iter().enumerate() {
-                if let Some(c) = self.edits.get(k - 1, [2 * b[0] + d[0], 2 * b[1] + d[1], 2 * b[2] + d[2]]) {
-                    reduce_octant(&mut cells, o, NodeCellsRef::Detailed(c), ThinMode::Off);
-                }
+                self.edits.reduce_child(&mut cells, o, k - 1, [2 * b[0] + d[0], 2 * b[1] + d[1], 2 * b[2] + d[2]]);
             }
         }
         self.store_edited(k, b, cells);

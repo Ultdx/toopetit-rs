@@ -6822,3 +6822,29 @@ remain separate. See [characters](docs/architecture/characters.md).
   tp-scene, five in tp-game and seven in tp-render. Naga validated the
   layouts of all 19 ray variants and the canopy mask. No full workspace
   run or GPU timing benchmark.
+
+## Live terrain rows and generated crown bytes
+
+- Add physical materials and painted entries while streaming. An explicit
+  regional reservation is usable when appending fails, even with row 255
+  pinned. Checkpoints track claims and a same-size change refreshes
+  density and rendering. Existing model, region and world rows stay put.
+- Keep generated crown aliases immutable. On collision decode just the
+  affected edit parents, including old siblings and late generator data.
+  Mark these rows with the GPU parent sign. Age and lighting keep their
+  bits. Edited parents use the source leaf without its optional proxy
+  fades. No sweep of the tree or reset of the generator is needed.
+- Restore reserved paints after physical materials. A new paint in a
+  lower byte failed to read a later physical row. Tested both orders and
+  rejection of air, self and paint references without partial changes.
+- Passed 23 focused release checks. Ten in tp-voxel, two in tp-scene,
+  one in tp-world and ten in tp-render, including Naga layout validation,
+  a CPU benchmark and 256 headless GPU samples of material, look, light
+  and transparent continuation. In a coarse brick of 4096 cells the old
+  interpretation confused 512 edited cells with leaves. The new one
+  confused none. The late batch test replays the completion order.
+- In two alternating pairs of 256-parent batches, the first conversion
+  added 532 and 174 microseconds. Across 63 subsequent passes the median
+  added 12 and 6 microseconds per batch. The respective p95 times changed
+  from 338 to 321 and 322 to 324 microseconds. This isolates CPU reduction.
+  No full workspace test, frame or GPU timing benchmark.

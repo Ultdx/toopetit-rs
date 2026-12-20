@@ -1027,6 +1027,12 @@ enum PendingTerrainGen {
     EditParents(Vec<(u8, [i32; 3])>),
 }
 
+/// The high bit of a positive parent distinguishes native edit bytes. A negative root
+/// sentinel is never climbed. Keep the time and all four flags in the fourth word intact.
+fn gpu_parent(parent: i32, native: bool) -> i32 {
+    if native { parent.max(0) | i32::MIN } else { parent }
+}
+
 /// Shared `BrickTree` manager + GPU node/mask/root buffers for terrain and objects.
 pub struct RenderTreeLod {
     pub store: BrickTree,
@@ -2901,6 +2907,10 @@ impl RenderTreeLod {
                         continue;
                     }
 
+                    // An earlier attempt may have kept a row in the generator's dictionary.
+                    if self.edits.has_live_rows() {
+                        self.store.dirty.insert(id);
+                    }
                     // Stage normals (prefer 1536-byte GPU-generated normals+surface, else 1024-byte CPU normals).
                     let cover = self.store.cover.get(&id).map(|b| &**b);
                     if let Some(nrm_surf) = self.pending_normals.remove(&id) {
@@ -3008,7 +3018,22 @@ impl RenderTreeLod {
             &mut self.tree_own,
             Some(&mut self.dirty_masks),
         );
-        self.crowns.update(&self.store, &dirty_list, &self.tree_own);
+        // A row waiting for atlas space still shows the previous dictionary. Switch
+        // the marker with its successful upload and before updating CPU frond masks.
+        let live_rows = self.edits.has_live_rows();
+        if live_rows {
+            for &id in &dirty_list {
+                let p = &mut self.tree_table[id * 4 + 2];
+                let native = if self.store.modified.contains(&id) {
+                    *p < -1
+                } else {
+                    self.terrain.as_ref().and_then(|rt| rt.node_coords.get(&id))
+                        .is_some_and(|&(k, x, y, z)| self.edits.native(k, [x, y, z]))
+                };
+                *p = gpu_parent(self.store.parent[id], native);
+            }
+        }
+        self.crowns.update(&self.store, &dirty_list, &self.tree_own, live_rows.then_some(&self.tree_table[..]));
         for &id in &self.dirty_masks {
             let lo = self.tree_mask[2 * id];
             let hi = self.tree_mask[2 * id + 1];
@@ -3052,7 +3077,9 @@ impl RenderTreeLod {
                 self.store.hidden.remove(&id);
             }
             self.tree_table[at + 1] = shown;
-            self.tree_table[at + 2] = self.store.parent[id];
+            if !live_rows {
+                self.tree_table[at + 2] = self.store.parent[id];
+            }
             let open_flag = if self.store.open[id] != 0 && self.store.child[id] == 0 {
                 1i32 << 30
             } else {
@@ -3659,6 +3686,10 @@ fn create_storage_buf(
         mapped_at_creation: false,
     })
 }
+
+#[cfg(test)]
+#[path = "live_rows.rs"]
+mod live_rows;
 
 #[cfg(test)]
 mod tests {

@@ -194,12 +194,14 @@ impl Palette {
     /// The cells of a picture for `entries`, each where light does as at that colour: of the bytes no entry has, from the last one, a little
     /// over the world's entries (which grow); else in the place of an entry that does as it does, from the last one, never a matter's.
     pub(crate) fn cells_for(&self, entries: &[OwnEntry]) -> Vec<u8> {
-        let (first, len) = (256 - self.own_most(), self.len());
+        let len = self.len();
         let light: Vec<u32> = (0..=255u8)
             .map(|m| if usize::from(m) < len { self.light_of(m) } else { u32::from(CLEAR.contains(&usize::from(m))) | u32::from(GLOWING.contains(&usize::from(m))) << 1 })
             .collect();
         let free = ((len + ROOM).min(256)..256).rev();
-        let order: Vec<usize> = free.chain((first..len).rev()).chain((len..(len + ROOM).min(256)).rev()).collect();
+        // A live terrain material can sit between paints. Only actual matter rows are unavailable.
+        let paints = (crate::materials::BUILT_IN..len).rev().filter(|&i| self.materials()[i].matter as usize != i);
+        let order: Vec<usize> = free.chain(paints).chain((len..(len + ROOM).min(256)).rev()).collect();
         let mut taken = [false; 256];
         entries
             .iter()
@@ -370,6 +372,90 @@ mod tests {
         let second = OwnEntry { id: "steps-c1".into(), ..p.entry_as_own(250) };
         p.put_own(OwnPalette::new("steps", vec![first, second])).unwrap();
         (p, cloth, 250)
+    }
+
+    #[test]
+    fn restoring_reserved_paint_handles_both_matter_orders_and_rejects_bad_targets() {
+        for pinned in [254, 255] {
+            let mut p = Palette::new();
+            let base = p.world_entry("stone").unwrap();
+            while p.len() < pinned {
+                p.reserve_terrain_gap(base).unwrap();
+            }
+            p.define_paint(MaterialRef::Index(base), LookSpec::Index(2), Some("cap")).unwrap();
+            let mut receiver = p.clone();
+            let matter = p.define_terrain_material(crate::MaterialDraft {
+                id: "marl".into(), base: Some("stone".into()), color: Some([0.63, 0.48, 0.33]),
+                density: Some(1730.0), ..Default::default()
+            }).unwrap();
+            let paint = p.define_terrain_paint(MaterialRef::Index(matter), LookSpec::Index(1), "ochre").unwrap();
+            assert_eq!(matter > paint, pinned == 254);
+            for target in [0, paint, pinned as u8] {
+                let mut bad = p.state();
+                bad.entries.iter_mut().find(|e| e.0 == paint as usize).unwrap().2 = target;
+                let before = (receiver.state(), receiver.version());
+                assert!(receiver.apply_state(&bad).is_err());
+                assert_eq!((receiver.state(), receiver.version()), before);
+            }
+            receiver.apply_state(&p.state()).unwrap();
+            assert_eq!(receiver.state(), p.state());
+            assert_eq!(receiver.matter_of(paint), matter);
+            assert_eq!(receiver.material(paint).unwrap().density, 1730.0);
+        }
+    }
+
+    #[test]
+    fn resetting_same_size_tables_releases_only_later_terrain_rows() {
+        let mut p = Palette::new();
+        let base = p.world_entry("stone").unwrap();
+        while p.len() < 256 {
+            p.reserve_terrain_gap(base).unwrap();
+        }
+        let empty = (p.mark(), p.state());
+        let add = |p: &mut Palette, id| p.define_terrain_paint(MaterialRef::Index(base), LookSpec::Index(2), id).unwrap();
+        add(&mut p, "first");
+        let first = (p.mark(), p.state());
+        let slot = add(&mut p, "second");
+        assert_eq!((p.len(), p.looks().len()), (first.0.entries, first.0.looks));
+        p.reset(first.0);
+        assert_eq!(p.state(), first.1);
+        assert_eq!(add(&mut p, "replacement"), slot);
+        p.reset(empty.0);
+        assert_eq!(p.state(), empty.1);
+    }
+
+    #[test]
+    fn only_reserved_unowned_rows_can_be_filled_at_capacity() {
+        let mut p = Palette::new();
+        let base = p.world_entry("stone").unwrap();
+        let name = format!("gap~{}", p.len());
+        let ordinary = p.define_paint(MaterialRef::Index(base), LookSpec::Index(2), Some(&name)).unwrap();
+        let occupied = p.reserve_terrain_gap(base).unwrap();
+        let free = p.reserve_terrain_gap(base).unwrap();
+        let mut owner = OwnPalette::new("plate", vec![p.entry_as_own(base)]);
+        owner.cells = vec![occupied];
+        p.put_own(owner).unwrap();
+        for row in p.len()..256 {
+            p.define_paint(MaterialRef::Index(base), LookSpec::Index(1), Some(&format!("row-{row}"))).unwrap();
+        }
+        let mut receiver = p.clone();
+        let add = |p: &mut Palette| p.define_terrain_paint(MaterialRef::Index(base), LookSpec::Inline(red()), "stripe");
+        assert_eq!(add(&mut p).unwrap(), free);
+        assert_eq!(add(&mut p).unwrap(), free);
+        assert_eq!(p.world_entry(&name), Some(ordinary));
+        assert_eq!(p.own()[0].cells, [occupied]);
+        assert_eq!(p.light_of(free), 1);
+        let mut bad = p.state();
+        bad.entries.last_mut().unwrap().1 = "collision".to_owned();
+        let original = receiver.state();
+        assert!(receiver.apply_state(&bad).is_err());
+        assert_eq!(receiver.state(), original);
+        receiver.apply_state(&p.state()).unwrap();
+        assert_eq!(receiver.state(), p.state());
+        let before = (p.state(), p.version());
+        let extra = LookSpec::Inline(LookDraft::color([0.11, 0.21, 0.31]));
+        assert_eq!(p.define_terrain_paint(MaterialRef::Index(base), extra, "extra"), Err(PaletteError::PaletteFull));
+        assert_eq!((p.state(), p.version()), before);
     }
 
     #[test]

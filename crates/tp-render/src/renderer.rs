@@ -850,6 +850,7 @@ impl VoxelRenderer {
     pub fn extend_palette(&mut self, ctx: &GpuContext, palette: &Palette) {
         let (device, queue) = (&ctx.device, &ctx.queue);
         self.palette = palette.clone();
+        self.tree_lod.edits.extend_palette(self.palette.len(), &self.crown_aliases, &self.far_crowns);
         self.params.write_palette(&self.palette);
         queue.write_buffer(&self.param_buf, 0, bytemuck::bytes_of(&self.params));
         queue.write_buffer(&self.layers_buf, 0, &pack_layer_tables(&self.palette).bytes);

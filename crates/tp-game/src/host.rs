@@ -1086,7 +1086,11 @@ impl Running {
         let version = self.world.palette.version();
         if std::mem::take(&mut self.asks.palette_grew) || version != self.palette_version {
             self.palette_version = version;
+            let started = self.frames.on().then(Instant::now);
             self.gpu.renderer.extend_palette(&self.gpu.ctx, &self.world.palette);
+            if let Some(started) = started {
+                self.frames.tell("palette", started.elapsed().as_secs_f64() * 1e3);
+            }
         }
         // Always sync moving poses at sub-step `alpha` so animated characters, held tools, and
         // vehicles glide smoothly in lockstep with `CameraRig` at high refresh rates.

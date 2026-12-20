@@ -140,7 +140,8 @@ impl VoxelWorld {
     pub fn grow_palette(&mut self, state: &tp_voxel::PaletteState) -> Result<bool, String> {
         let mut p = (*self.palette).clone();
         p.apply_state(state).map_err(|e| e.to_string())?;
-        let grew = p.len() > self.palette.len() || p.looks().len() > self.palette.looks().len() || p.own().len() > self.palette.own().len();
+        // Filling a reserved regional gap can leave all three table sizes unchanged.
+        let grew = p.version() != self.palette.version();
         if grew {
             self.take_palette(p);
         }

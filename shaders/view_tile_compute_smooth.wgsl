@@ -167,6 +167,10 @@ fn smoothing(m: i32) -> f32 { return P.entries[m].y; }
 // Coarse terrain and stamped foliage use a separate byte map. A private or later
 // world colour at the same byte keeps its own light, flags, matter and look.
 fn crownRow(m: i32) -> u32 { return P.crownRows[m >> 2u][m & 3]; }
+fn skipEntry(m: i32, skipMat: i32, coarse: bool) -> bool {
+  if (skipMat > 0 && coarse) { return i32((crownRow(m) >> 8u) & 255u) == skipMat; }
+  return m == skipMat;
+}
 fn cellFlags(m: i32, coarse: bool) -> u32 {
   if (coarse) { return crownRow(m); }
   return u32(P.entries[m].w);
@@ -428,7 +432,7 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
       if (all(v >= lo) && all(v < lo + vec3i(16 << u32(level)))) { break; }
       // (from a root or an entry slot's level: the next one is looked up, never climbed to)
       if (level >= select(view.R, view.Rg, objects)) { node = -1; break; }
-      node = treeNodes[node].z; level += 1; if (STEP_KINDS) { stepKind(10, -1); }
+      node = treeNodes[node].z & 0x7fffffff; level += 1; if (STEP_KINDS) { stepKind(10, -1); }
       lo = lo & vec3i(~((16 << u32(level)) - 1));
     }
     if (node < 0) {
@@ -502,7 +506,8 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
     if (beamHit) { (*hit).t = t * 0.01; (*hit).id = view.id; return; }
     let n = treeNodes[node];
     let c = (v - lo) >> vec3u(u32(level));
-    let coarseCrown = view.crowns && level >= 2;
+    // The sign marks native edit rows. A generated root still has parent -1.
+    let coarseCrown = view.crowns && level >= 2 && n.z >= -1;
     var m = 0; var skipLo = lo; var skip = vec3i(16 << u32(level));
     if (clear) {
       let sb = c >> vec3u(2u); let bmin = select(sb, max(sb - 1, vec3i(0)), wide); let bmax = select(sb + 1, min(sb + 2, vec3i(4)), wide);
@@ -513,7 +518,7 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
       let info = brickInfo(n.x);
       m = cellIn(info, c);
       // (skipMat -2: the light's rays go through every transparent look; -3 also through the emitters, a light's own: phase 20.2)
-      if (m == skipMat || farCrownAir(m, coarseCrown) || (skipMat <= -2 && skipThrough(m, skipMat, coarseCrown)) || (view.crowns && crownAir(m, coarseCrown, t, v, base, view.frac))) { m = 0; }
+      if (skipEntry(m, skipMat, coarseCrown) || farCrownAir(m, coarseCrown) || (skipMat <= -2 && skipThrough(m, skipMat, coarseCrown)) || (view.crowns && crownAir(m, coarseCrown, t, v, base, view.frac))) { m = 0; }
       if (m == 0) {
         let bits = info.xy;
         let sb = c >> vec3u(2u); let bit = sb.x + (sb.y << 2u) + (sb.z << 4u);
@@ -523,7 +528,7 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
         else if ((P.treeFlags & 256) != 0 && blockAir(info, c)) { skip = vec3i(2 << u32(level)); skipLo = lo + ((c & vec3i(~1)) << vec3u(u32(level))); if (STEP_KINDS) { stepKind(5, level); } }
         else { skip = vec3i(1 << u32(level)); skipLo = lo + (c << vec3u(u32(level))); if (STEP_KINDS) { stepKind(6, level); } }
       }
-    } else if (n.x < 0 && -n.x != skipMat && !farCrownAir(-n.x, coarseCrown) && !(skipMat <= -2 && skipThrough(-n.x, skipMat, coarseCrown)) && !(view.crowns && crownAir(-n.x, coarseCrown, t, v, base, view.frac))) { m = -n.x; }
+    } else if (n.x < 0 && !skipEntry(-n.x, skipMat, coarseCrown) && !farCrownAir(-n.x, coarseCrown) && !(skipMat <= -2 && skipThrough(-n.x, skipMat, coarseCrown)) && !(view.crowns && crownAir(-n.x, coarseCrown, t, v, base, view.frac))) { m = -n.x; }
     if (m > 0 && coarseCrown) { m = i32((crownRow(m) >> 8u) & 255u); }
     if (STEP_KINDS && m > 0) { stepKind(7, level); } else if (STEP_KINDS && !clear && n.x == 0) { stepKind(3, level); }
     // Stored normal of the cell's block of 2³ (smooth matter), else the face. Right after a cut cell the ray went through (phase
@@ -1147,6 +1152,7 @@ fn partedTrace(rd: vec3f, hit: ptr<function, Hit>) {
       if (moved.x > 0 && moved.x >= moved.y && moved.x >= moved.z) { normal = vec3f(-sign(rd.x), 0.0, 0.0); } else if (moved.y >= moved.z) { normal = vec3f(0.0, -sign(rd.y), 0.0); } else { normal = vec3f(0.0, 0.0, -sign(rd.z)); }
       last = v;
     }
+    if (m > 0 && k >= 2u && n.z >= -1) { m = i32((crownRow(m) >> 8u) & 255u); }
     if (m > 0 && (u32(P.entries[m].w) & 40u) != 0u) {
       let cellM = f32(1 << k) * 0.01; var hn = normal; var stored = 0;
       if (n.x > 0 && leaf.y < P.treeGrid.w) {

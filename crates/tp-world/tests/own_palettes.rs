@@ -63,6 +63,30 @@ fn painted_as(w: &VoxelWorld, o: &VoxelObject, whole: &rustc_hash::FxHashMap<IVe
 }
 
 #[test]
+fn live_terrain_rows_refresh_even_with_unchanged_table_lengths() {
+    use tp_voxel::{LookSpec, MaterialDraft, Palette};
+    let mut p = Palette::new();
+    let stone = p.world_entry("stone").unwrap();
+    while p.len() < 255 {
+        p.reserve_terrain_gap(stone).unwrap();
+    }
+    p.define_paint(MaterialRef::Index(stone), LookSpec::Index(1), Some("top")).unwrap();
+    let mut w = VoxelWorld::new_empty(p.clone());
+    let row = p.define_terrain_material(MaterialDraft {
+        id: "marl".into(), base: Some("stone".into()), density: Some(1660.0), ..Default::default()
+    }).unwrap();
+    assert!(w.grow_palette(&p.state()).unwrap());
+    assert_eq!(w.density_lut[row as usize], 1660.0);
+    let at = p.define_terrain_paint(MaterialRef::Index(stone), LookSpec::Index(p.look_of(row)), "finish").unwrap();
+    assert_eq!(p.len(), w.palette.len());
+    assert_eq!(p.looks().len(), w.palette.looks().len());
+    assert!(w.grow_palette(&p.state()).unwrap());
+    assert!(!w.grow_palette(&p.state()).unwrap());
+    assert_eq!(w.terrain.palette.world_entry("finish"), Some(at));
+    assert_eq!(w.palette.world_entry("top"), Some(255));
+}
+
+#[test]
 fn every_cell_is_an_entry_of_the_worlds_palette() {
     let w = world(|_| {});
     let mut own = 0;

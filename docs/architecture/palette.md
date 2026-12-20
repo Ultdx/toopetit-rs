@@ -114,9 +114,52 @@ private colour or a transparent world row after streaming starts leaves loaded c
 Ship the matching shaders with the renderer.
 
 Crown slots come from unused bytes. When they run out, the source leaf stays visible and has no separate
-far flag. Near fronds sharing a source byte can then share the fade. Define the terrain's materials before
-streaming. A new material stamped into a coarse brick at an existing crown slot would be indistinguishable
-from the older crown in that byte. Reload the scene to change those assignments.
+far flag. Near fronds sharing a source byte can then share the fade.
+
+### Adding terrain materials while streaming
+
+Use a clone of the world's palette. Add a physical material with `define_terrain_material(MaterialDraft)`
+or an appearance on an existing matter with `define_terrain_paint(MaterialRef, LookSpec, &str)`.
+Install the resulting state before writing the new byte into any terrain cells.
+
+```rust,ignore
+let mut p = (*world.palette).clone();
+let row = p.define_terrain_material(tp_voxel::MaterialDraft {
+    id: "marl".into(), base: Some("stone".into()), density: Some(1730.0),
+    ..Default::default()
+})?;
+world.grow_palette(&p.state())?;
+// Apply terrain edits using row.
+```
+
+- Both methods first try the usual append path. When blocked they can claim an unused
+  `gap~n` created by the regional loader. The name alone gives no such permission. Keep these
+  placeholders out of authored cells. A claim cannot take an existing regional row or a
+  model's paint byte or referenced material. A full table without a usable reservation
+  returns an error. Looks still have their own capacity. Failed additions leave the
+  palette intact. Regular `define_material` and `define_paint` retain their append policy.
+- Load a save or a mirror over the same base scene and pinned reservations. A claim never
+  moves another entry. A version change refreshes physics and rendering even when the new
+  entry reuses a look and neither table grows. Obtain checkpoints from `Palette::mark()`.
+  The mark now includes four words for claimed reservations. When constructing a mark by
+  hand, supply `claimed_terrain` or use `..Default::default()` for an unclaimed base.
+- The host forwards palette changes to `VoxelRenderer::extend_palette` before syncing edits.
+  A custom host must do the same. In `TP_FRAMES`, `palette` reports CPU milliseconds inside
+  this upload on the frame that changes it. This time is included in `sync`.
+- A collision with a crown alias activates a 256-byte conversion table and a set of
+  rewritten coarse edit coordinates. Generation keeps the original scene dictionary.
+  Only parents built from edits after activation decode generated cells to their source
+  before reducing edited children. This includes late batches and previously stored
+  siblings. Such parents retain the source colour and light response of leaves but
+  omit the optional near and far proxy fades. Untouched crowns retain both flags.
+  Neither resident data nor the generation queue needs a sweep. This supports adding
+  materials to edited cells. It does not change the original terrain generator's rules.
+- In the GPU node copy the parent sign distinguishes rewritten rows. A generated root
+  still has parent -1. Climbing strips the sign on positive parent indices. The fourth
+  word, including arrival time and lighting, keeps its old layout. Atlas and uniform
+  sizes are unchanged. Run the ignored CPU test `live_crown_cost` with `--nocapture`
+  to compare merge costs. The headless `live_crown_gpu_resolution` checks the same
+  source selection as the view and light rays.
 
 ## Step 2: regions of the terrain
 
