@@ -6888,3 +6888,18 @@ remain separate. See [characters](docs/architecture/characters.md).
   beside it. After leaving, 0.03% differed by more than 24 in any
   8-bit RGB channel. The isolated first-hit comparison used a separate
   test harness. Only targeted tests ran, without a workspace-wide run.
+
+## Coarse priority on a fast turn
+
+- For retention profile 3, a rapid horizontal reversal of at least
+  120 degrees in 600 ms gives already requested visible 16 cm cells
+  at 25 to 50 m a temporary priority within the coarse queue. It lasts
+  3.2 seconds. Preserve the request set, admission rules, child counts,
+  pruning, fine quota and the larger projected errors. Other queued
+  work can wait longer within the same budget.
+- Eleven targeted release CPU checks passed. In a synthetic 768-request
+  queue the 44 m surface moved from index 436 to 401, while the
+  10 m control stayed at index 279. Checked the angle, time window,
+  field of view, score bands and existing retention safeguards. This
+  rank comparison leaves frame time and visibility to a live test.
+  No graphics or workspace-wide tests in this experiment.

@@ -52,6 +52,7 @@ const LOOK_FOR: std::time::Duration = std::time::Duration::from_micros(700);
 const ASK_AGAIN_MS: u128 = 1000;
 const UNSEEN_FROM: f64 = 400.0;
 mod near;
+mod turn;
 /// Default angular threshold factor (`TREE_DETAIL = 2.0` pixels at 890p, 48 deg vertical FOV).
 pub const DEFAULT_DETAIL_RAD: f64 = 0.002003; // 2 * tan(24 deg) / 890 * 2.0
 
@@ -1092,6 +1093,7 @@ pub struct RenderTreeLod {
     pub unseen: f64,
     near_retention: u8,
     near_reserve: f64,
+    turn: turn::Turn,
     pub(crate) near_view: Option<WarmFrustum>,
     pressed_at: Option<Instant>,
     /// The nodes edits wrote, in the order written: given their rows before the other modified nodes (the oracle's `modified`, a
@@ -1288,6 +1290,7 @@ impl RenderTreeLod {
             unseen: 0.0,
             near_retention: near::profile(),
             near_reserve: 0.0,
+            turn: turn::Turn::default(),
             near_view: None,
             pressed_at: None,
             edited_first: Vec::new(),
@@ -1375,6 +1378,7 @@ impl RenderTreeLod {
         self.over_target = false;
         self.unseen = 0.0;
         self.near_reserve = 0.0;
+        self.turn = turn::Turn::default();
         self.pressed_at = None;
         self.edited_first.clear();
         self.sent.clear();
@@ -1517,7 +1521,14 @@ impl RenderTreeLod {
                     .max(1e-3);
                 let f = if store.open[id] == 2 { buried_most.min((d / 800.0).max(1.0)) } else { 1.0 };
                 if cell / (d - reach).max(1e-3) / f > detail {
-                    queue.push((want_first(cell / d / f, d, detail, false, false), id, store.stamp[id], k, bx, by, bz));
+                    let mut key = want_first(cell / d / f, d, detail, false, false);
+                    if store.open[id] == 1 {
+                        key = self.turn.score(key, k, d, || {
+                            let b = [bx, by, bz];
+                            [0, 1, 2].map(|i| (f64::from(b[i]) + 0.5) * size - eye[i])
+                        });
+                    }
+                    queue.push((key, id, store.stamp[id], k, bx, by, bz));
                 }
             }
             queue.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
@@ -1955,6 +1966,9 @@ impl RenderTreeLod {
                                 if cell / (d - reach).max(1e-3) > detail {
                                     rt.ray_asked.insert(cid, t_ask);
                                     let key = want_first(cell / d, d, detail, false, false);
+                                    let key = self.turn.score(key, ck, d, || {
+                                        [0, 1, 2].map(|i| (f64::from(b[i]) + 0.5) * size - eye[i])
+                                    });
                                     self.asked_queue.push((key, cid, self.store.stamp[cid], ck, b[0], b[1], b[2]));
                                     self.trace.followed += 1;
                                 }
@@ -2026,6 +2040,9 @@ impl RenderTreeLod {
         warm_frustum: Option<WarmFrustum>,
     ) -> Result<usize, RenderError> {
         let warm_up_mode = warm_frustum.is_some();
+        if self.near_retention == 3 {
+            self.turn.observe(Instant::now(), forward, if warm_up_mode { None } else { self.near_view });
+        }
         self.edit_queue.eye = eye_m;
         self.trace.frames += 1;
         if !self.pending_gen.is_empty() {
@@ -2399,6 +2416,9 @@ impl RenderTreeLod {
                 behind,
                 !warm_up_mode && !asked_recently,
             );
+            if profile == 3 && asked_recently && !behind {
+                key = self.turn.score(key, k, d, || cc);
+            }
             // Fill interrupted surfaces at arm's reach before remote fine work.
             // Keep the coarse queue and its visible ray requests ahead of these.
             if profile > 0 && !urgent && d <= 500.0 && self.store.kind[id] < 0 {
