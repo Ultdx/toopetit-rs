@@ -108,6 +108,7 @@ struct TreeWalk {
     join2: f64,
     buried_f: f64,
     unseen: f64,
+    view: Option<WarmFrustum>,
     stack: Vec<(usize, u32, u8, i32, i32, i32)>,
     wants: Vec<(f64, usize, u32, u8, i32, i32, i32, bool)>,
 }
@@ -1068,7 +1069,9 @@ pub struct RenderTreeLod {
     /// The atlas's first strain (0 to 1, not the oracle's), long before the pressure: the nodes out of the view drawn up to
     /// `UNSEEN_COARSER` times coarser, their rows given to what is seen.
     pub unseen: f64,
-    near_retention: bool,
+    near_retention: u8,
+    near_reserve: f64,
+    pub(crate) near_view: Option<WarmFrustum>,
     pressed_at: Option<Instant>,
     /// The nodes edits wrote, in the order written: given their rows before the other modified nodes (the oracle's `modified`, a
     /// `Set` in insertion order, the edited ones first; the port drained a hash set, a dig's nodes waiting behind any others).
@@ -1259,7 +1262,9 @@ impl RenderTreeLod {
             sight: ([0.0; 3], 1.0, 0.0),
             pressure: 0.0,
             unseen: 0.0,
-            near_retention: near::enabled(),
+            near_retention: near::profile(),
+            near_reserve: 0.0,
+            near_view: None,
             pressed_at: None,
             edited_first: Vec::new(),
             sent: VecDeque::new(),
@@ -1342,6 +1347,7 @@ impl RenderTreeLod {
         self.asked_queue.clear();
         self.pressure = 0.0;
         self.unseen = 0.0;
+        self.near_reserve = 0.0;
         self.pressed_at = None;
         self.edited_first.clear();
         self.sent.clear();
@@ -1583,6 +1589,7 @@ impl RenderTreeLod {
             return;
         }
         self.pressed_at = Some(now);
+        self.near_reserve = near::reserve(self.near_reserve, free_room, self.pressure);
         // (the rows behind the eye first: the whole image was drawn up to twice as coarse while half of the atlas held what is not seen)
         if free_room < 0.25 {
             self.unseen = (self.unseen + 0.1).min(1.0);
@@ -2213,7 +2220,8 @@ impl RenderTreeLod {
             Some(w) => w,
             None => {
                 let unseen = if warm_up_mode { 1.0 } else { 1.0 + (UNSEEN_COARSER - 1.0) * self.unseen };
-                let mut w = TreeWalk { eye_v, forward, split2, join2, buried_f, unseen, stack: Vec::new(), wants: Vec::new() };
+                let view = if !warm_up_mode && self.near_retention > 0 && unseen > 1.0 { self.near_view } else { None };
+                let mut w = TreeWalk { eye_v, forward, split2, join2, buried_f, unseen, view, stack: Vec::new(), wants: Vec::new() };
                 for (slot_idx, &root_id) in self.store.roots.iter().enumerate() {
                     if root_id <= 0 {
                         continue;
@@ -2261,10 +2269,12 @@ impl RenderTreeLod {
             ];
             let cc_len = (cc[0] * cc[0] + cc[1] * cc[1] + cc[2] * cc[2]).sqrt().max(1.0);
             let dot_fwd = (cc[0] * wfwd[0] + cc[1] * wfwd[1] + cc[2] * wfwd[2]) / cc_len;
-            let behind = dot_fwd < 0.25 && d2 > size * size;
+            let behind = d2 > size * size && (dot_fwd < 0.25 || (d > 1000.0
+                && walk.view.is_some_and(|v| near::outside(v, cc, dot_fwd * cc_len, size))));
             // (short of rows: out of the view as if that much farther, for its children to come as for them to go)
             let child = self.store.child[id];
-            let g = near::factor(self.near_retention, d, behind, child != 0, walk.unseen, self.pressure);
+            let profile = if buried || self.store.open[id] == 3 { 0 } else { self.near_retention };
+            let g = near::factor(profile, d, behind, child != 0, walk.unseen, self.pressure, self.near_reserve);
             let lod_d = (d - detail_reach_voxels / g).max(1e-3);
             let r2 = (cell * cell) / (lod_d * lod_d) / (f * f * g * g);
 
@@ -2296,7 +2306,7 @@ impl RenderTreeLod {
             let soil = self.store.open[id] == 3;
             let seen_only = soil || self.store.kind[id] > 0;
             let near_limit = if buried { near_buried2 } else { near2 };
-            let is_far = d2 > near_limit && !(self.near_retention && !buried && self.store.kind[id] < 0
+            let is_far = d2 > near_limit && !(self.near_retention > 0 && !buried && self.store.kind[id] < 0
                 && near::anticipate(d, r2, split2, self.unseen, self.pressure));
             let asked_recently = rt
                 .ray_asked
@@ -2353,6 +2363,11 @@ impl RenderTreeLod {
                 behind,
                 !warm_up_mode && !asked_recently,
             );
+            // Fill interrupted surfaces at arm's reach before remote fine work.
+            // Keep the coarse queue and its visible ray requests ahead of these.
+            if profile > 0 && !urgent && d <= 500.0 && self.store.kind[id] < 0 {
+                key = key.max(if behind { 40.0 } else { 80.0 } + 10.0 * (1.0 - d / 500.0));
+            }
             if warm_up_mode {
                 if !behind && d2 <= warm_near_prio2 {
                     key += 2e6;

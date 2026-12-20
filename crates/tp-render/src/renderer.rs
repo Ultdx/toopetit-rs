@@ -1881,6 +1881,10 @@ impl VoxelRenderer {
         }
         self.tree_lod.press(self.atlas.free_room_share());
         self.tree_lod.rows_room = self.atlas.rows_room();
+        // Match the projected image with extra lateral room for turns.
+        self.tree_lod.near_view = Some(WarmFrustum::new(
+            camera.right(), camera.up(), camera.tan_half_fov() as f64 * 1.12, tw as f64 / th.max(1) as f64,
+        ));
         let generated_nodes = self.tree_lod.step_terrain(
             ctx,
             camera.eye,

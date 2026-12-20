@@ -1,33 +1,57 @@
 //! Optional local residency policy and a CPU probe of the terrain table visible to the renderer.
 
-use super::{RenderTreeLod, TerrainRuntime, UNSEEN_FROM};
+use super::{RenderTreeLod, TerrainRuntime, WarmFrustum, UNSEEN_FROM};
 
 const KEEP: f64 = 5000.0;
 const INNER: f64 = 1200.0;
 
-pub(super) fn enabled() -> bool {
-    let compiled = option_env!("TP_NEAR_RETENTION") == Some("1");
-    match std::env::var("TP_NEAR_RETENTION").as_deref() {
-        Ok("0") => false,
-        Ok("1") => true,
-        _ => compiled,
+pub(super) fn profile() -> u8 {
+    let parse = |s: &str| s.parse::<u8>().ok().filter(|n| *n <= 2);
+    std::env::var("TP_NEAR_RETENTION").ok().as_deref().and_then(parse)
+        .or_else(|| option_env!("TP_NEAR_RETENTION").and_then(parse)).unwrap_or(0)
+}
+
+/// The circumradius keeps any box intersecting the expanded viewport.
+/// The projection already includes an extra 15% for camera motion.
+#[inline]
+pub(super) fn outside(view: WarmFrustum, cc: [f64; 3], z: f64, size: f64) -> bool {
+    let radius = 0.87 * size;
+    let project = |axis: [f64; 3]| (cc[0] * axis[0] + cc[1] * axis[1] + cc[2] * axis[2]).abs();
+    z < -radius || project(view.right) > z.max(0.0) * view.fov_x + radius * view.sec_x
+        || project(view.up) > z.max(0.0) * view.fov_y + radius * view.sec_y
+}
+
+/// If ordinary pressure relief cannot make room, stop protecting the
+/// outer rings first. The input is the smaller share of free rows and bytes.
+pub(super) fn reserve(was: f64, free: f64, pressure: f64) -> f64 {
+    if free < 0.04 && pressure >= 1.8 {
+        (was + 0.125).min(1.0)
+    } else if free > 0.17 && pressure < 1.7 {
+        (was - 0.025).max(0.0)
+    } else {
+        was
     }
 }
 
-/// Keep a resident split through a turn. Fill the back more conservatively than
-/// the front, taper the protected range and yield to actual atlas pressure.
-pub(super) fn factor(enabled: bool, d: f64, behind: bool, split: bool, unseen: f64, pressure: f64) -> f64 {
+/// Keep a resident split through a turn. Fill the back more conservatively
+/// than the front and yield to actual atlas pressure.
+#[inline]
+pub(super) fn factor(profile: u8, d: f64, behind: bool, split: bool, unseen: f64, pressure: f64, reserve: f64) -> f64 {
     if !behind || d <= UNSEEN_FROM {
         return 1.0;
     }
-    if !enabled || d >= KEEP + 1000.0 {
+    if profile == 0 || d >= KEEP + 1000.0 || reserve >= 1.0 {
         return unseen;
     }
-    let outer = ((d - INNER) / (KEEP - INNER)).clamp(0.0, 1.0);
+    let inner = if profile == 1 { 900.0 } else { INNER };
+    let outer = ((d - inner) / (KEEP - inner)).clamp(0.0, 1.0);
     let taper = ((d - KEEP) / 1000.0).max(0.0);
     let strain = (pressure - 1.0).clamp(0.0, 1.0);
-    let back = if split { 0.0 } else { 0.25 * outer };
-    1.0 + (unseen - 1.0) * taper.max(back + strain * (outer - back))
+    let back = if split { 0.0 } else { outer * 0.4 };
+    let last = if !split { (outer * 2.0).min(1.0) } else if profile == 1 { outer } else { outer * 0.33 };
+    let retreat = (reserve * 2.0 - ((INNER - d) / (INNER - UNSEEN_FROM)).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    let loss = taper.max(back + strain * (last - back));
+    1.0 + (unseen - 1.0) * (loss + retreat * (1.0 - loss))
 }
 
 /// Only mixed surface cells can get ahead of rays. Back off speculative
@@ -82,7 +106,8 @@ impl RenderTreeLod {
         let front = 1.0 / (1.0 + tan_x * tan_x).sqrt();
         let palette = &rt.job.palette;
         let plant = ["wood", "foliage", "stem"].map(|name| palette.material_index(name).unwrap_or(0));
-        tell("near.on", f64::from(u8::from(self.near_retention)));
+        tell("near.on", f64::from(self.near_retention));
+        tell("near.reserve", self.near_reserve);
         tell("near.pressure", self.pressure);
         tell("near.unseen", self.unseen);
         tell("near.mrad", detail * 1000.0);
@@ -162,7 +187,7 @@ mod tests {
             let z = (depth / size).floor() * size;
             let d = 170.0f64.hypot(z);
             let behind = !before && d > size;
-            let g = factor(keep, d, behind, true, 4.0, pressure);
+            let g = factor(u8::from(keep), d, behind, true, 4.0, pressure, 0.0);
             let initial = cell / (d - reach).max(1e-3);
             let held = cell / (d - reach / g).max(1e-3) / g;
             if initial <= detail || held < detail * merge {
@@ -210,14 +235,42 @@ mod tests {
         assert!(!anticipate(5001.0, 100.0, 1.0, 0.0, 0.0));
         for pressure in [0.0, 1.0, 1.5, 2.0] {
             for d in [400.0, 1000.0, 2000.0, 5000.0, 6000.0, 2e6] {
-                let split = factor(true, d, true, true, 4.0, pressure);
-                let fill = factor(true, d, true, false, 4.0, pressure);
+                let split = factor(1, d, true, true, 4.0, pressure, 0.0);
+                let fill = factor(1, d, true, false, 4.0, pressure, 0.0);
                 assert!(split >= 1.0 && fill >= split && fill <= 4.0);
-                assert_eq!(factor(true, d, false, false, 4.0, pressure), 1.0);
+                assert_eq!(factor(1, d, false, false, 4.0, pressure, 0.0), 1.0);
                 if d >= 6000.0 {
                     assert_eq!(split, 4.0);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn admission_yields_under_sustained_pressure_in_both_profiles() {
+        let mut r = 0.0;
+        for _ in 0..8 {
+            r = reserve(r, 0.01, 2.0);
+        }
+        assert_eq!(r, 1.0);
+        for profile in [1, 2] {
+            for d in [401.0, 650.0, 1000.0, 2500.0, 4500.0] {
+                assert_eq!(factor(profile, d, true, true, 4.0, 2.0, r), 4.0);
+                assert_eq!(factor(profile, d, false, true, 4.0, 2.0, r), 1.0);
+            }
+        }
+        assert_eq!(reserve(r, 0.12, 1.5), 1.0);
+        assert!(reserve(r, 0.20, 1.3) < 1.0);
+    }
+
+    #[test]
+    fn side_and_top_contacts_survive_a_view_margin() {
+        let v = WarmFrustum::new([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 0.5, 2.0);
+        for sign in [-1.0, 1.0] {
+            assert!(!outside(v, [sign * 114.0, 57.0, -100.0], 100.0, 1.0));
+            assert!(!outside(v, [sign * 118.0, 60.0, -100.0], 100.0, 8.0));
+            assert!(outside(v, [sign * 135.0, 60.0, -100.0], 100.0, 8.0));
+            assert!(outside(v, [0.0, sign * 72.0, -100.0], 100.0, 8.0));
         }
     }
 
