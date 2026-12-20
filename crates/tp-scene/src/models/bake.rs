@@ -71,9 +71,8 @@ fn usage() -> SceneError {
 pub fn parse_bake_args(args: &[String], palette: &tp_voxel::Palette) -> Result<BakeArgs, SceneError> {
     let file = args.iter().find(|a| !a.starts_with("--")).cloned().ok_or_else(usage)?;
     let id = flag(args, "id").unwrap_or_default().to_string();
-    let b = id.as_bytes();
-    if b.is_empty() || !(b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) || !b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-') {
-        return Err(SceneError::validation("--id: a model's id (lower case letters, digits, -)"));
+    if !super::valid_model_id(&id) {
+        return Err(SceneError::validation("--id: a model's id must match [a-z0-9][a-z0-9_-]*"));
     }
     let clips: Vec<SceneClipSpec> = flag(args, "clips")
         .unwrap_or_default()

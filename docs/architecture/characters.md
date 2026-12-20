@@ -20,6 +20,20 @@ The same keys are read in a scene's model, in a baked file (`voxel-model/1`: a s
 **What the world knows stays the rigid parts.** Physics, ragdolls, cuts, blasts, queries and the network have nothing of a skin or of a cloth. Each
 machine draws its own, and nothing is read back from the GPU.
 
+## Model identifiers
+
+A scene model's `id` and `tp-bake --id` both match `[a-z0-9][a-z0-9_-]*` in ASCII.
+A letter or digit must come first. Use the exact same spelling in `model` references.
+For example, `field_unit` and `field-unit` are distinct. Each name may be declared
+only once within a scene, including models whose optional files are missing.
+
+The scene supplies the model identifier when it reads a baked file. Its colour names
+remain as baked. For instance, baking with `--id=field_unit` can produce
+`field_unit-c0` and `field_unit-interior`. Scene paint identifiers accept
+`[a-z0-9][a-z0-9+_-]*` so these names also work in a shared palette. In a private
+palette use `model:colour` to qualify a reference. A colon is never part of a model
+identifier. Scene identifiers and asset paths retain their separate rules.
+
 ## Walking capsules and dynamic bodies
 
 A game's simulation can choose how a live dynamic body responds to all walkers. Set the response on the authoritative world before its next step.

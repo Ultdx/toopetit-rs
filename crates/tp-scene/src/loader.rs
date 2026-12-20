@@ -89,13 +89,14 @@ fn is_valid_grid_path(s: &str) -> bool {
         })
 }
 
+// Imported model colours keep their model's spelling, including underscores.
 fn is_valid_palette_id(s: &str) -> bool {
     let mut chars = s.chars();
     let Some(first) = chars.next() else {
         return false;
     };
     (first.is_ascii_lowercase() || first.is_ascii_digit())
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '+' || c == '-')
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '+' | '-' | '_'))
 }
 
 fn is_valid_lower_id(s: &str) -> bool {
@@ -505,7 +506,7 @@ pub fn apply_paints(items: &[ScenePaletteItem], palette: &mut Palette) -> Result
         };
         if !is_valid_palette_id(&entry.id) {
             return Err(SceneError::validation(format!(
-                "palette entry id must be lowercase alphanumeric/+/−: '{}'",
+                "palette entry id must match [a-z0-9][a-z0-9+_-]*: '{}'",
                 entry.id
             )));
         }

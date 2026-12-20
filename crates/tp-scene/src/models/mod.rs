@@ -814,9 +814,12 @@ pub fn model_data(
     Ok(data)
 }
 
+/// The same ASCII identifier in a scene and in `tp-bake --id`: [a-z0-9][a-z0-9_-]*.
 fn valid_model_id(id: &str) -> bool {
-    let b = id.as_bytes();
-    !b.is_empty() && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+    let mut bytes = id.bytes();
+    let Some(first) = bytes.next() else { return false };
+    (first.is_ascii_lowercase() || first.is_ascii_digit())
+        && bytes.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'))
 }
 
 /// `BAKED_URL`: a `.json` or `.json.gz` path beside the scene, never `..`.
@@ -848,6 +851,13 @@ pub fn resolve_models_on(desc: &mut SceneDescription, source: &dyn AssetSource, 
         .iter()
         .map(|m| serde_json::from_value(m.clone()).map_err(|e| SceneError::validation(format!("model: {e}"))))
         .collect::<Result<_, _>>()?;
+    // A missing optional asset still owns its declared name.
+    let mut ids = rustc_hash::FxHashSet::default();
+    for spec in &specs {
+        if !valid_model_id(&spec.id) || desc.model_data.contains_key(&spec.id) || !ids.insert(spec.id.as_str()) {
+            return Err(SceneError::validation(format!("model: invalid or repeated id ({})", spec.id)));
+        }
+    }
     let entries: Vec<ScenePaletteItem> = desc.palette.take().unwrap_or_default();
     let stamped = own::stamped_models(desc);
     let mut unread: Vec<String> = Vec::new();
@@ -855,9 +865,6 @@ pub fn resolve_models_on(desc: &mut SceneDescription, source: &dyn AssetSource, 
     // (each model's colours as entries, and whether it asks for a palette of its own)
     let mut colours: Vec<(Vec<ScenePaintEntry>, bool)> = Vec::new();
     for spec in &specs {
-        if !valid_model_id(&spec.id) || desc.model_data.contains_key(&spec.id) || read.iter().any(|r| r.0 == spec.id) {
-            return Err(SceneError::validation(format!("model: invalid or repeated id ({})", spec.id)));
-        }
         let (data, matter, interior_matter) = match &spec.baked {
             Some(path) => {
                 if !valid_baked_path(path) {
@@ -1071,7 +1078,11 @@ pub fn read_scene_model(scene: &str, model: &str, source: &dyn AssetSource) -> R
         Err(e) => return Err(e),
     };
     let mut value: Value = serde_json::from_str(&text).map_err(|source| SceneError::Json { path: path.clone(), source })?;
-    let Some(spec) = value["models"].as_array().and_then(|m| m.iter().find(|m| m["id"] == model)).cloned() else { return Ok(None) };
+    let mut matches = value["models"].as_array().into_iter().flatten().filter(|m| m["id"] == model);
+    let Some(spec) = matches.next().cloned() else { return Ok(None) };
+    if matches.next().is_some() {
+        return Err(SceneError::validation(format!("model: invalid or repeated id ({model})")));
+    }
     let ragdoll = spec.get("ragdoll").cloned();
     let o = value.as_object_mut().ok_or_else(|| SceneError::validation(format!("{scene}: an object expected")))?;
     o.insert("models".into(), Value::Array(vec![spec]));

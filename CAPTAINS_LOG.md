@@ -7005,3 +7005,20 @@ remain separate. See [characters](docs/architecture/characters.md).
   and exact map contents across repeated posts, including lava, air,
   soak and ground-only traces, and the water worker with pockets and
   solidification. No full workspace or graphics run for this CPU change.
+
+## Model identifiers with underscores
+
+- Share the model identifier check between scene loading and `tp-bake --id`.
+  Allow underscores after the first ASCII lowercase letter or digit.
+  Accept the same separator in scene paint names so generated colours
+  can stay in the shared palette. Preserve names without rewriting
+  separators, including when a model uses a private palette.
+- Reject duplicate declarations even when the first optional file is
+  absent or the caller reads only one model. Scene identifiers, asset
+  paths and the baked file format retain their existing rules.
+- Seven targeted release checks in `tp-scene` passed. Three in `model_ids`
+  exercise the grammar, duplicate and path checks, and GLB to compressed
+  model to scene, object, actor, isolated import and palette restoration.
+  Two in `own_palettes` cover repeated overrides and both import orders.
+  The baked scene and bake output match the existing reference fixtures.
+  No graphics or full workspace run for this loader change.
