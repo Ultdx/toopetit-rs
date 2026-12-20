@@ -1092,6 +1092,48 @@ mod tests {
     }
 
     #[test]
+    fn distant_sea_filters_both_pixel_axes_without_dimming_the_near_surface() {
+        let span = |width: f32, sine: f32, filtered: f32| {
+            let across = scalar("wavePixel", &format!("const width = {width:?}; const filtered = {filtered:?};"));
+            scalar("facetSpan", &format!(
+                "const foot = vec2f({across:?}, {:?}); const filtered = {filtered:?};", across / sine.max(0.025)
+            ))
+        };
+        let transmitted = |span: f32, frequency: f32| {
+            let t = ((span * frequency - 0.19) / 0.28).clamp(0.0, 1.0);
+            1.0 - t * t * (3.0 - 2.0 * t)
+        };
+        assert!(SEA.contains("smoothstep(60.0, 160.0, d) * smoothstep(0.07, 0.26, width)"));
+        assert!(SEA.contains("seaWave(p, vec4f(sp, sp, 1.0, 0.0), shoreAt(p))"));
+        assert!(SEA.contains("seaFacets(i.world.xz, foot, gain, w, filtered)"));
+        for sine in [0.025, 0.2, 0.5, 1.0] {
+            let width = 0.1;
+            let near = span(width, sine, 0.0);
+            let before = 0.7 * width * (0.9 + 0.1 / (sine * sine)).sqrt();
+            assert!((near - before).abs() < 1e-6);
+            let mut last = near;
+            for step in 1..=16 {
+                let current = span(width, sine, step as f32 / 16.0);
+                assert!(current >= last);
+                last = current;
+            }
+        }
+        // Centre rays, 70 degree vertical field of view, 720 lines. The two
+        // noise derivatives must not sparkle in the solar lobe below a pixel.
+        for (height, angle, frequency) in [(300.0, 18.0_f32, 0.127), (300.0, 50.0, 0.443), (700.0, 50.0, 0.127)] {
+            let sine = angle.to_radians().sin();
+            let width = height / sine * 2.0 * 35.0_f32.to_radians().tan() / 720.0;
+            let a = transmitted(span(width, sine, 0.0), frequency);
+            let b = transmitted(span(width, sine, 1.0), frequency);
+            eprintln!("height={height} pitch={angle} width={width:.3} band={frequency} slope={a:.3}->{b:.3}");
+            assert!(a > 0.75 && b < 0.15);
+            let lost = scalar("lostPower", &format!("const f = {b:?};"));
+            assert!((b * b + lost - 1.0).abs() < 1e-6);
+        }
+        assert!(transmitted(span(0.75, 0.8, 1.0), 0.127) > 0.95);
+    }
+
+    #[test]
     fn fading_waves_preserve_the_solar_lobes_variance() {
         let mut old_dip = 0.0f32;
         let mut error = 0.0f32;

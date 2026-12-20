@@ -604,11 +604,26 @@ fn swellFields(p: vec2f) -> vec3f {
 fn crestFoot(a2: f32, b2: f32, c: f32) -> f32 {
   return sqrt(a2 + b2 * (0.0625 + 0.9375 * c * c));
 }
+// The close surface keeps its existing footprint. Resolve a full pixel
+// farther out, including the long axis in a grazing view. Only the optical
+// path uses this width. The spacing used for vertex heights is unchanged.
+fn wavePixel(width: f32, filtered: f32) -> f32 {
+  return width * (0.7 + 0.3 * filtered);
+}
+// A simplex slope contains gradients in all orientations, unlike a swell
+// with one propagation direction. Use the RMS extent of both axes at range.
+// Start the roll-off early enough for the extra frequencies produced by
+// differentiating the noise and reflecting the sun through the result.
+fn facetSpan(foot: vec2f, filtered: f32) -> f32 {
+  let along = 0.1 + 0.4 * filtered;
+  let rms = sqrt((1.0 - along) * foot.x * foot.x + along * foot.y * foot.y);
+  return rms * (1.0 + 0.65 * filtered);
+}
 // Keep the large waves' height and direction. Replace part of the coherent
 // optical slope with irregular facets carried by the wind. Two simplex bands
 // share the twelve waves' reference slope variance (0.016251).
-fn seaFacets(p: vec2f, foot: vec2f, k: f32, w: vec4f) -> vec3f {
-  let span = sqrt(0.9 * foot.x * foot.x + 0.1 * foot.y * foot.y);
+fn seaFacets(p: vec2f, foot: vec2f, k: f32, w: vec4f, filtered: f32) -> vec3f {
+  let span = facetSpan(foot, filtered);
   let ordered = 0.78 - 0.34 * smoothstep(0.12, 1.15, span);
   let scattered = lostPower(ordered);
   let a = 1.0 - smoothstep(0.19, 0.47, span * 0.127);
@@ -963,7 +978,9 @@ fn surfAt(p: vec3f, pix: vec2f, crest: f32) -> f32 {
   if (i.far > 0.5 && abs(textureLoad(sceneCopy, vec2i(i.position.xy), 0).w) < d * 0.9995) { discard; }
   // (the pixel's footprint across the view and along it, the view's direction on the water: seaWave fades each wave by its own)
   let view = (P.eye.xyz - i.world) / max(d, 1e-4);
-  let across = d * 2.0 * P.fov / P.resolution.y * 0.7;
+  let width = d * 2.0 * P.fov / P.resolution.y;
+  let filtered = smoothstep(60.0, 160.0, d) * smoothstep(0.07, 0.26, width);
+  let across = wavePixel(width, filtered);
   let toward = normalize(i.world.xz - P.eye.xz + vec2f(1e-4, 0.0));
   let foot = vec2f(across, across / max(abs(view.y), 0.025));
   let shore = shoreAt(i.world.xz);
@@ -982,7 +999,7 @@ fn surfAt(p: vec3f, pix: vec2f, crest: f32) -> f32 {
   }
   // (never under 0: waterColor takes a negative crest for a river's turbid water, and every trough of the swell was drawn as one,
   // dark bands moving with the waves)
-  let facets = seaFacets(i.world.xz, foot, gain, w);
+  let facets = seaFacets(i.world.xz, foot, gain, w, filtered);
   let roller = shoreRoll(i.world.xz, shore, waterFoot(d, view), wind);
   let slope = facets.xy + roller.xy;
   var surf = 0.0;
