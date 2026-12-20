@@ -1083,13 +1083,27 @@ fn unparted(p0: vec3f) -> vec4f {
   return vec4f(p, 1.0);
 }
 // The leaf of the terrain's tree that holds voxel v: its node and level (none: node 0).
+// Consecutive samples of one bent ray often share the same aligned 128 cm branch.
+// Keep that exact ancestor for this invocation. Traversal below it is unchanged.
+var<private> partBranch: vec4i;
 fn leafAt(v: vec3i) -> vec2i {
-  let R = P.treeGrid.w; let rc = v >> vec3u(u32(R + 4));
-  if (any(rc < vec3i(0)) || any(rc >= P.treeGrid.xyz)) { return vec2i(0); }
-  let slot = (rc + P.treeWrap.xyz) % P.treeGrid.xyz;
-  var node = treeRoots[slot.x + P.treeGrid.x * (slot.y + P.treeGrid.y * slot.z)]; var level = R;
-  if (node <= 0) { return vec2i(0); }
-  for (var i = 0; i < R; i++) {
+  let key = v >> vec3u(7u);
+  var node = partBranch.w; var level = 3;
+  if (node == 0 || any(partBranch.xyz != key)) {
+    let R = P.treeGrid.w; let rc = v >> vec3u(u32(R + 4));
+    if (any(rc < vec3i(0)) || any(rc >= P.treeGrid.xyz)) { return vec2i(0); }
+    let slot = (rc + P.treeWrap.xyz) % P.treeGrid.xyz;
+    node = treeRoots[slot.x + P.treeGrid.x * (slot.y + P.treeGrid.y * slot.z)]; level = R;
+    if (node <= 0) { return vec2i(0); }
+    for (var i = 3; i < R; i++) {
+      let n = treeNodes[node];
+      if (n.y == 0) { return vec2i(node, level); }
+      let o = (v >> vec3u(u32(level) + 3u)) & vec3i(1);
+      node = n.y + o.x + 2 * o.y + 4 * o.z; level -= 1;
+    }
+    if (level == 3) { partBranch = vec4i(key, node); }
+  }
+  for (var i = 0; i < 3 && level > 0; i++) {
     let n = treeNodes[node];
     if (n.y == 0) { break; }
     let o = (v >> vec3u(u32(level) + 3u)) & vec3i(1);
