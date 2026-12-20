@@ -100,7 +100,7 @@ impl RenderTreeLod {
     /// Diagnostic only. Sample fixed world bearings, grouped by horizontal
     /// field of view. Each vertical column counts at most one plant and one
     /// ground hit. These are available cells, not pixel or occlusion queries.
-    pub fn report_near(&self, yaw: f64, tan_x: f64, mut tell: impl FnMut(&str, f64)) {
+    pub fn report_near(&self, atlas: &crate::atlas::BrickAtlas, yaw: f64, tan_x: f64, mut tell: impl FnMut(&str, f64)) {
         let Some(rt) = self.terrain.as_ref() else { return };
         let (eye, detail, reach) = self.sight;
         let front = 1.0 / (1.0 + tan_x * tan_x).sqrt();
@@ -108,6 +108,22 @@ impl RenderTreeLod {
         let plant = ["wood", "foliage", "stem"].map(|name| palette.material_index(name).unwrap_or(0));
         tell("near.on", f64::from(self.near_retention));
         tell("near.reserve", self.near_reserve);
+        // Post-sync snapshot. No device queries or allocation when diagnostics are off.
+        let (used, limit) = atlas.cell_occupancy();
+        let mib = (1 << 20) as f64;
+        let free = atlas.rows_room();
+        let reserved = super::EDIT_ROWS + self.store.modified.len() + 8 * self.in_flight.len();
+        let slots = free.saturating_sub(reserved) / 8;
+        tell("near.layers", atlas.layers() as f64);
+        tell("near.max_layers", atlas.most_layers as f64);
+        tell("near.rows", atlas.used_rows() as f64);
+        tell("near.free_rows", free as f64);
+        tell("near.cell_mib", atlas.data_bytes() as f64 / mib);
+        tell("near.used_mib", used as f64 / mib);
+        tell("near.max_mib", limit as f64 / mib);
+        tell("near.free", atlas.free_room_share());
+        tell("near.admit", slots as f64);
+        tell("near.full", f64::from(u8::from(slots == 0)));
         tell("near.pressure", self.pressure);
         tell("near.unseen", self.unseen);
         tell("near.mrad", detail * 1000.0);

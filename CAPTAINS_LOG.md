@@ -6607,3 +6607,77 @@ remain separate. See [characters](docs/architecture/characters.md).
   was a single pair. No idle A-B-A-B timing, full workspace run or GPU test in
   this change. A cold area can still wait for placements, and adjacent parents
   can still show different levels of detail.
+
+## Local residency and repeatable view changes
+
+- `TP_NEAR_RETENTION` accepts 0 (baseline), 1 (shorter protection)
+  or 2 (longer protection). The runtime choice overrides the build-time
+  value. Without either, the policy is off. This is separate from the
+  canopy and the frame budget. It does not change ray precision or the
+  atlas limits.
+- A turn used to increase the effective distance of split nodes behind
+  the eye by up to four times beyond 4 m. On a constrained atlas this
+  pruned detail even when the eye stayed still. The optional policy
+  distinguishes keeping a loaded split from making a new one. It
+  protects surface nodes through 50 m while room permits, tapers out
+  by 60 m and prioritizes nearby mixed cells over remote fine work.
+  Buried nodes do not get this protection. To leave space for the
+  active view, a live traversal also classifies off-screen boxes with
+  the camera's aspect ratio, a 28.8% margin in projected half-extents
+  and the brick's bounding radius. The warm-up keeps its own rules.
+- Holding every nearby split indiscriminately can leave no complete
+  batch of eight children beyond the 256 reserved edit rows. The
+  fallback samples the smaller of free row and byte shares at the
+  existing pressure interval. With pressure at least 1.8 and under 4%
+  free, it steps back from the outside inward. At full retreat the
+  previous distance penalty applies again. Recovery starts below 1.7
+  pressure with over 17% free. This is an admission policy, not an
+  allocation or a guarantee of centimeter pitch in dense scenes.
+- CPU half-turn probe, flat surface, eye 1.70 m high, one sample per cm
+  along the former sightline, 3 m requested reach, 0.5 detail scale and
+  maximum ordinary off-screen penalty. At pressure 2, before emergency
+  retreat, the mean retained pitch in cm on 5-10, 10-25 and 25-50 m
+  changed from 3.696 / 8.640 / 18.509 to 1 / 3.664 / 13.350 in mode 1.
+  At pressure 1 or lower every sampled split initially available through
+  50 m was retained. This is a geometric test, not a frame-time estimate.
+- With `TP_FRAMES` enabled, `TP_NEAR_REPORT=1` adds a probe every
+  15 frames and on requested captures. `near.on` is the mode,
+  `near.unseen`, `near.pressure` and `near.reserve` are the off-screen
+  penalty fraction, atlas pressure and emergency retreat. `near.mrad`
+  and `near.reach` are the effective angle and reach in cm. `near.ms`
+  is the cost of the probe. For example, `near.f10.g.n` counts ground
+  samples inside the horizontal field of view between 5 and 10 m.
+  `o` means outside it. Upper radii 5, 10, 25 and 50 delimit horizontal
+  rings. `v` tracks wood, stems and foliage in the terrain. `g` counts
+  other solid entries. `.cm` is mean available pitch and `.late` counts
+  samples coarser than the distance-based target. Both are omitted for
+  empty bins. The 48 fixed bearings at two radii per ring are probed
+  vertically from 18 m above to 12 m below the eye. Each column counts
+  at most one plant and stops at the first ground sample. It follows
+  child links published to the draw table, so queued nodes are excluded.
+  The probe measures availability, not visible pixels. Occlusion, separate
+  objects, fronds, temporal history and the ray's own early exit are not
+  measured. Use separate runs without probes for timing.
+- At the same cadence, `near.layers` and `near.max_layers` count
+  allocated and allowed layers of 2,048 rows. `near.rows` counts used
+  rows and `near.free_rows` includes the remaining growth allowance.
+  Each layer holds 5.53125 MiB of fixed payload across normals, surface,
+  occlusion, lighting and sub-blocks, excluding device alignment and
+  transient growth copies. `near.cell_mib` is the separately allocated
+  cell buffer, `near.used_mib` its occupied payload and `near.max_mib`
+  its ceiling. `near.free` is the lower of free row and byte fractions.
+  `near.admit` counts complete groups of eight rows after allowing for
+  edits, dirty nodes and requests in flight. `near.full` flags a zero
+  count at the post-sync sample, not cumulative stalls or fragmentation.
+- The native host accepts `GameContext::capture_frame(path)` to request
+  a pre-interface PNG without ending the session. Last request wins.
+  `TP_FRAME_CAPTURE=1` requests direct surface readback where available.
+  Otherwise the host draws a second time offscreen. With frame tracing
+  enabled, `capture=1`, `capture.direct` and `capture.ms` identify such
+  frames. Readback can delay presentation, and a single PNG encoder
+  bounds outstanding work. Do not mix capture runs with timing runs.
+- Eleven targeted CPU tests covered margins, allocation, saturation fallback,
+  retention and frame budgets. Four projection and video settings tests
+  covered the host build.
+  No full workspace run, GPU timing series or automated visual comparison
+  was performed by the engine tests.

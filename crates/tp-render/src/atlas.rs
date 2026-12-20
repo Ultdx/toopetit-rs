@@ -544,6 +544,11 @@ impl BrickAtlas {
         self.units.capacity() * UNIT_BYTES
     }
 
+    /// Occupied and maximum cell bytes, separate from the allocation in `data_bytes`.
+    pub(crate) fn cell_occupancy(&self) -> (usize, u64) {
+        (self.units.used_units() * UNIT_BYTES, self.max_data_bytes)
+    }
+
     /// Fraction (`0.0..=1.0`) of remaining atlas headroom across both brick rows (`131,072` soft
     /// ceiling, matching oracle `ATLAS_MOST`) and compressed storage buffer bytes (`<= 512 MB`).
     /// Drives `RenderTreeLod::press` hysteresis tightening before the atlas can ever saturate.

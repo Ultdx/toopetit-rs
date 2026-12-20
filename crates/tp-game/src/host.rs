@@ -1169,7 +1169,7 @@ impl Running {
                 let started = Instant::now();
                 let tan_x = shaken.tan_half_fov() as f64 * w as f64 / h as f64;
                 let frames = &mut self.frames;
-                self.gpu.renderer.tree_lod.report_near(shaken.yaw, tan_x, |name, v| frames.tell(name, v));
+                self.gpu.renderer.tree_lod.report_near(&self.gpu.renderer.atlas, shaken.yaw, tan_x, |name, v| frames.tell(name, v));
                 self.frames.tell("near.ms", started.elapsed().as_secs_f64() * 1e3);
             }
         }
