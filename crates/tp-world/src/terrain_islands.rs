@@ -135,6 +135,18 @@ impl Parts {
     }
 
     fn lows(labels: Box<[u16; BRICK_CELLS]>, n: usize, w: &mut Runs) -> Self {
+        // A connected brick has only one list. Stop each column at its first
+        // solid voxel, even when a cavity separates two spans of the same part.
+        if n == 1 {
+            let mut lows = Vec::with_capacity(256);
+            for xz in 0..256 {
+                let base = (xz & 15) + 256 * (xz >> 4);
+                if let Some(y) = (0..16).find(|&y| labels[base + 16 * y] != 0) {
+                    lows.push((base + 16 * y) as u16);
+                }
+            }
+            return Self { labels, from: vec![0, 0, lows.len() as u32], lows };
+        }
         // (counted, then placed)
         let mut from = vec![0u32; n + 2];
         let each = |seen: &mut [u16], f: &mut dyn FnMut(usize, u16)| {
@@ -449,12 +461,7 @@ impl<'a> ColumnsView<'a> {
     fn runs(&mut self, bx: i32, bz: i32) -> Option<(&(Box<[i32; 256]>, i32), i32)> {
         let col = self.column(bx, bz)?;
         let runs = self.runs.entry((bx, bz)).or_insert_with(|| {
-            let (lx, lz) = ((bx & 3) * 16, (bz & 3) * 16);
-            let base = uniform_base(&col.volume, (bx & 3) as u32, (bz & 3) as u32);
-            let mut runs = Box::new([0i32; 256]);
-            for (i, r) in runs.iter_mut().enumerate() {
-                *r = solid_run(&col.volume, lx + (i as i32 & 15), lz + (i as i32 >> 4), base);
-            }
+            let runs = solid_runs(&col.volume, (bx & 3) as u32, (bz & 3) as u32);
             let most = runs.iter().copied().max().unwrap_or(0);
             (runs, most)
         });
@@ -502,6 +509,98 @@ impl<'a> IslandView<'a> for ColumnsView<'a> {
         let Some((runs, base)) = self.runs(b.x, b.z) else { return true };
         b.y * 16 - base < runs.1
     }
+}
+
+/// Resolve all 256 anchor heights together. A mixed but unbroken stratum
+/// need not turn every uniform layer above it into 4096 map lookups.
+fn solid_runs(v: &SparseVolume, bx: u32, bz: u32) -> Box<[i32; 256]> {
+    let base = uniform_base(v, bx, bz);
+    let mut runs = Box::new([v.dims.y; 256]);
+    let (x, z) = (bx as i32 * 16, bz as i32 * 16);
+    if x + 16 > v.dims.x || z + 16 > v.dims.z {
+        for (i, r) in runs.iter_mut().enumerate() {
+            *r = solid_run(v, x + (i as i32 & 15), z + (i as i32 >> 4), base);
+        }
+        return runs;
+    }
+    let mut open = 256;
+    for by in base..(v.dims.y + 15) / 16 {
+        let key = BrickKey::new(bx, by as u32, bz);
+        let y = by * 16;
+        let Some(brick) = v.bricks.get(&key) else {
+            if v.uniform_at(key) != 0 {
+                continue;
+            }
+            for r in runs.iter_mut() {
+                *r = (*r).min(y);
+            }
+            break;
+        };
+        let height = (v.dims.y - y).min(16) as usize;
+        for (xz, r) in runs.iter_mut().enumerate() {
+            if *r != v.dims.y {
+                continue;
+            }
+            let at = (xz & 15) + 256 * (xz >> 4);
+            if let Some(d) = (0..height).find(|&d| brick.cells[at + 16 * d] == 0) {
+                *r = y + d as i32;
+                open -= 1;
+            }
+        }
+        if open == 0 {
+            break;
+        }
+    }
+    runs
+}
+
+#[test]
+fn anchor_heights_match_first_air_through_layers_edits_and_clipped_edges() {
+    let mut v = SparseVolume::new(IVec3::new(31, 83, 16));
+    let check = |v: &SparseVolume| {
+        for bx in 0..2 {
+            let base = uniform_base(v, bx, 0);
+            let runs = solid_runs(v, bx, 0);
+            for (i, &r) in runs.iter().enumerate() {
+                assert_eq!(r, solid_run(v, bx as i32 * 16 + (i as i32 & 15), i as i32 >> 4, base));
+            }
+        }
+    };
+    check(&v);
+    for by in 0..6 {
+        for bx in 0..2 {
+            v.set_uniform(BrickKey::new(bx, by, 0), 2);
+        }
+    }
+    check(&v);
+    v.set(3, 5, 6, 3);
+    v.set(18, 8, 2, 4);
+    check(&v);
+    for i in 0..256 {
+        v.set(i & 15, (i * 19) % 83, i >> 4, 0);
+    }
+    check(&v);
+    v.replace_brick_uniform(BrickKey::new(0, 2, 0), 0);
+    check(&v);
+    v.replace_brick_uniform(BrickKey::new(0, 2, 0), 1);
+    check(&v);
+}
+
+#[test]
+fn one_part_keeps_the_first_support_per_column_in_order() {
+    let mut labels = Box::new([0u16; BRICK_CELLS]);
+    let mut expected = Vec::new();
+    for xz in 0..256 {
+        if xz % 7 != 0 {
+            let first = (xz & 15) + 256 * (xz >> 4) + (xz % 13) * 16;
+            expected.push(first as u16);
+            labels[first] = 1;
+            labels[first + 32] = 1;
+        }
+    }
+    let p = Parts::lows(labels, 1, &mut Runs::default());
+    assert_eq!(p.from, vec![0, 0, expected.len() as u32]);
+    assert_eq!(p.lows, expected);
 }
 
 /// The uniform layers of matter from the bottom of brick column `(bx, bz)` of `v`.

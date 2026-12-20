@@ -4,22 +4,35 @@ use crate::transactions::shape_contains;
 use tp_voxel::BrickKey;
 
 fn rock() -> (VoxelWorld, u8) {
+    layered_rock(0)
+}
+
+fn layered_rock(extra: i32) -> (VoxelWorld, u8) {
     let mut w = VoxelWorld::new_empty(Palette::new());
     let m = w.palette.material_index("stone").unwrap();
     let other = w.palette.material_index("brick").unwrap();
     for x in -2..2 {
         for z in -2..4 {
             let col = w.terrain.ensure_column(x, z, 0);
-            let mut v = SparseVolume::new(IVec3::new(64, 224, 64));
+            col.y_min_cm -= extra;
+            let mut v = SparseVolume::new(IVec3::new(64, 224 + extra, 64));
             for a in 0..4 {
-                for b in 0..14 {
+                for b in 0..14 + extra as u32 / 16 {
                     for c in 0..4 {
                         v.set_uniform(BrickKey::new(a, b, c), m);
                     }
                 }
             }
             // An uncuttable inclusion inside some strokes.
-            for y in 0..224 {
+            // A mixed but continuous base under every brick column.
+            if extra != 0 {
+                for a in 0..4 {
+                    for c in 0..4 {
+                        v.set(a * 16 + 5, 6, c * 16 + 3, other);
+                    }
+                }
+            }
+            for y in 0..224 + extra {
                 v.set(37, y, 22, other);
             }
             v.dirty.clear();
@@ -276,6 +289,123 @@ fn repeated_cuts() {
         println!(
             "{name} cuts=7 cells={removed} dirty={dirty} face_cm={faces:?} mean_ms count/remove/statics/wake+islands/drain+ground/ray/islands/grains/next_grains {:.4?}",
             totals.map(|v| v / 7.)
+        );
+    }
+}
+
+#[test]
+#[ignore = "CPU simulation after terrain removal, with threaded water"]
+fn cut_steps() {
+    use std::hash::{Hash, Hasher};
+    use tp_physics::{GroundSourceAdapter, WaterLink, WaterStepInput};
+
+    for (name, extra) in [
+        ("slab", 0),
+        ("bands", 0),
+        ("bands", 256),
+        ("overlap", 256),
+        ("sphere", 256),
+    ] {
+        let (mut w, m) = layered_rock(extra);
+        w.granular_flow = true;
+        w.has_water = true;
+        w.water.config.cell = 0.16;
+        let mut link = WaterLink::new(
+            w.water.origin,
+            w.water.config,
+            None,
+            None,
+            None,
+            false,
+            false,
+            true,
+        );
+        let mut tile = Box::new([0.; 256]);
+        tile[0] = 0.75;
+        link.set_water(
+            false,
+            vec![(0, 0, tile)],
+            Vec::new(),
+            &mut GroundSourceAdapter(&mut w.water_ground()),
+        );
+        let mut hash = rustc_hash::FxHasher::default();
+        let mut times = [0.; 6];
+        let mut removed = 0;
+        for step in 0..7 {
+            let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.;
+            let shapes = strokes(name, step);
+            let expected = count(&w, &shapes, m);
+            let mut changed = 0;
+            for shape in shapes {
+                let cmd = Command::ModifyVolume {
+                    shape,
+                    op: ModifyOp::Remove,
+                    material: 0,
+                    only_materials: Some(vec![m]),
+                    undo: UndoMode::None,
+                    targets: None,
+                };
+                let CommandOutcome::Modify(report) = w.apply_command(cmd) else {
+                    panic!("unexpected refusal")
+                };
+                changed += report.cells_changed;
+            }
+            assert_eq!(expected, changed);
+            changed.hash(&mut hash);
+            removed += changed;
+            w.refresh_statics();
+            let start = Instant::now();
+            w.terrain_islands();
+            times[0] += ms(start);
+            times[1] += w.stats.islands_ms;
+            for tick in 0..2 {
+                let t = Instant::now();
+                w.step_granular(true);
+                times[2] += ms(t);
+                let input = WaterStepInput {
+                    tick: w.tick,
+                    edits: std::mem::take(&mut w.water_input.edits),
+                    ground: std::mem::take(&mut w.water_input.ground),
+                    full_snapshot: true,
+                    ..Default::default()
+                };
+                let mut g = w.water_ground();
+                let mut air = w.water_air();
+                let t = Instant::now();
+                link.post(
+                    input,
+                    &mut GroundSourceAdapter(&mut g),
+                    None::<&mut GroundSourceAdapter<'_, crate::water_world::WorldGround<'_>>>,
+                    &mut air,
+                    16,
+                );
+                times[3 + tick] += ms(t);
+                let t = Instant::now();
+                let snapshots = link.sync();
+                times[5] += ms(t);
+                assert_eq!(snapshots.len(), 1);
+                for s in snapshots {
+                    s.water_m3.to_bits().hash(&mut hash);
+                    s.pocket_cells.hash(&mut hash);
+                    s.asked_air_blocks.hash(&mut hash);
+                    for tile in s.changed_tiles {
+                        (tile.tx, tile.tz).hash(&mut hash);
+                        tile.ground_m.map(f32::to_bits).hash(&mut hash);
+                        tile.depth_m.map(f32::to_bits).hash(&mut hash);
+                    }
+                }
+                w.tick += 1;
+            }
+            let hit = w
+                .raycast(DVec3::new(0.005, 0.725, 0.005), DVec3::Z, 2.)
+                .unwrap();
+            hit.point.z.to_bits().hash(&mut hash);
+            w.stats.islands.hash(&mut hash);
+        }
+        println!(
+            "{name}+{extra} cells={removed} digest={:016x} mean_ms wake+islands/islands/grains/post/post_next/wait {:.4?}",
+            hash.finish(),
+            times.map(|v| v / 7.)
         );
     }
 }

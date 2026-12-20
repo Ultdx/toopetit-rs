@@ -1165,6 +1165,77 @@ impl GroundMapSource for TileSource<'_> {
     }
 }
 
+/// A writer sees one terrain snapshot during a post. Adjacent edits often cover
+/// the same water cells. Keep only the previous inclusive box, never a hull:
+/// no unedited cell is touched, even across a gap between two distant edits.
+#[derive(Default)]
+struct LastPatch<const N: usize>(Option<([i32; N], [i32; N])>);
+
+impl<const N: usize> LastPatch<N> {
+    fn refresh(&mut self, mut lo: [i32; N], mut hi: [i32; N], mut visit: impl FnMut([i32; N], [i32; N])) {
+        if (0..N).any(|i| lo[i] > hi[i]) {
+            return;
+        }
+        let Some((a, b)) = self.0.replace((lo, hi)) else { return visit(lo, hi) };
+        if (0..N).any(|i| hi[i] < a[i] || lo[i] > b[i]) {
+            return visit(lo, hi);
+        }
+        // Peel off up to two disjoint slabs per axis, leaving the intersection.
+        for i in 0..N {
+            if lo[i] < a[i] {
+                let mut end = hi;
+                end[i] = a[i] - 1;
+                visit(lo, end);
+                lo[i] = a[i];
+            }
+            if hi[i] > b[i] {
+                let mut start = lo;
+                start[i] = b[i] + 1;
+                visit(start, hi);
+                hi[i] = b[i];
+            }
+        }
+    }
+}
+
+#[test]
+fn edit_refresh_covers_exact_difference_without_touching_gaps() {
+    let boxes = [
+        ([-2, 1, -3], [3, 5, 0]),
+        ([-2, 1, -3], [3, 5, 0]),
+        ([-4, -1, -4], [4, 6, 1]),
+        ([4, 3, 0], [5, 5, 2]),
+        ([18, 19, -20], [20, 20, -17]),
+        ([19, 20, -18], [19, 20, -18]),
+        ([i32::MIN, 0, 0], [i32::MIN + 1, 0, 0]),
+        ([i32::MAX, 0, 0], [i32::MAX, 0, 0]),
+    ];
+    let mut previous = rustc_hash::FxHashSet::default();
+    let mut patch = LastPatch::default();
+    for (lo, hi) in boxes {
+        let mut got = rustc_hash::FxHashSet::default();
+        patch.refresh(lo, hi, |[x, y, z], [u, v, w]| {
+            for a in x..=u {
+                for b in y..=v {
+                    for c in z..=w {
+                        assert!(got.insert([a, b, c]));
+                    }
+                }
+            }
+        });
+        let mut current = rustc_hash::FxHashSet::default();
+        for a in lo[0]..=hi[0] {
+            for b in lo[1]..=hi[1] {
+                for c in lo[2]..=hi[2] {
+                    current.insert([a, b, c]);
+                }
+            }
+        }
+        assert_eq!(got, current.difference(&previous).copied().collect());
+        previous = current;
+    }
+}
+
 /// Authority-side bridge to an off-thread [`WaterThread`] (`src/engine/physics/water-link.ts`).
 ///
 /// Owns the writer-side [`GroundMap`]s (water & optional lava) and [`AirMap`], services tile/block
@@ -1427,6 +1498,8 @@ impl WaterLink {
 
     /// Service pending map requests (up to `fill_budget` tiles/blocks), refresh edited regions on
     /// the writer maps, and dispatch the next step to the off-thread worker.
+    /// Each source describes one snapshot throughout this call. Repeated samples
+    /// can be reused here. The worker receives every edit in the original order.
     pub fn post<WS, LS, AS>(
         &mut self,
         input: WaterStepInput,
@@ -1473,6 +1546,9 @@ impl WaterLink {
         }
 
         // 2. Refresh writer maps where terrain changed (`edits` + `ground`).
+        let mut ground_patch = LastPatch::default();
+        let mut lava_patch = LastPatch::default();
+        let mut air_patch = LastPatch::default();
         let o = self.origin;
         let c = self.cell;
         for &(p, r) in &input.edits {
@@ -1482,7 +1558,9 @@ impl WaterLink {
             let y1 = ((p.y + r - o.y) / c).floor() as i32;
             let z0 = ((p.z - r - o.z) / c).floor() as i32;
             let z1 = ((p.z + r - o.z) / c).floor() as i32;
-            self.ground.refresh(x0, x1, z0, z1, water_src);
+            ground_patch.refresh([x0, z0], [x1, z1], |[x, z], [u, w]| {
+                self.ground.refresh(x, u, z, w, water_src);
+            });
             for bz in ((z0 - 1) >> 4)..=((z1 + 1) >> 4) {
                 for by in (y0 >> 4)..=(y1 >> 4) {
                     for bx in ((x0 - 1) >> 4)..=((x1 + 1) >> 4) {
@@ -1490,7 +1568,9 @@ impl WaterLink {
                     }
                 }
             }
-            self.air.refresh(x0 - 1, x1 + 1, y0, y1, z0 - 1, z1 + 1, air_src);
+            air_patch.refresh([x0 - 1, y0, z0 - 1], [x1 + 1, y1, z1 + 1], |[x, y, z], [u, v, w]| {
+                self.air.refresh(x, u, y, v, z, w, air_src);
+            });
             if let (Some(lg), Some(lc), Some(lsrc)) =
                 (self.lava_ground.as_mut(), self.lava_cell, lava_src.as_deref_mut())
             {
@@ -1498,7 +1578,9 @@ impl WaterLink {
                 let lx1 = ((p.x + r - o.x) / lc).floor() as i32;
                 let lz0 = ((p.z - r - o.z) / lc).floor() as i32;
                 let lz1 = ((p.z + r - o.z) / lc).floor() as i32;
-                lg.refresh(lx0, lx1, lz0, lz1, lsrc);
+                lava_patch.refresh([lx0, lz0], [lx1, lz1], |[x, z], [u, w]| {
+                    lg.refresh(x, u, z, w, lsrc);
+                });
             }
         }
         for &(p, r) in &input.ground {
@@ -1506,7 +1588,9 @@ impl WaterLink {
             let x1 = ((p.x + r - o.x) / c).floor() as i32;
             let z0 = ((p.z - r - o.z) / c).floor() as i32;
             let z1 = ((p.z + r - o.z) / c).floor() as i32;
-            self.ground.refresh(x0, x1, z0, z1, water_src);
+            ground_patch.refresh([x0, z0], [x1, z1], |[x, z], [u, w]| {
+                self.ground.refresh(x, u, z, w, water_src);
+            });
         }
 
         self.thread.send(WaterCommand::StepWorld(input));

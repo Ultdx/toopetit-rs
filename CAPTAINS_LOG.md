@@ -6962,3 +6962,46 @@ remain separate. See [characters](docs/architecture/characters.md).
   removing a tree over dug terrain matched the synchronous brick sets and
   materials on six levels. Temporary phase timers were off in these tests
   and were removed after measurement.
+
+## Simulation after repeated terrain cuts
+
+- Read all 256 anchor heights of a brick column together. Keep the
+  first air per voxel column, skip solid uniform layers even above a
+  mixed layer, stop at an empty layer. Use the scalar query at clipped
+  horizontal edges. With one connected component, collect its lowest
+  cells in one pass in the same order. No persistent cache survives
+  the search, so later refills take effect on the next search.
+- During `WaterLink::post`, each terrain source describes one snapshot.
+  Reuse samples already refreshed in the immediately preceding patch,
+  separately for water, lava and air (including the horizontal padding).
+  This needs three boxes on the stack. A single enclosing box would
+  change cells between edits. Keep the original requests for air blocks
+  and send all commands unchanged, including repeats, to the worker.
+  A new post reads the world again. No change to public signatures.
+- Release CPU benchmark `world::removal_probe::cut_steps`, ignored by
+  default. Five cases, seven cuts per case, loaded columns. Sum of
+  granular wake, island search, two grain advances and two writer
+  updates per cut, in ms. A is the parent revision plus the probe.
+  B has both optimizations. No removal, worker wait, drawing, streaming
+  or resting object checks are included.
+
+  | Cut | A | B | A | B |
+  | --- | ---: | ---: | ---: | ---: |
+  | Slab | 11.94 | 10.75 | 12.14 | 11.43 |
+  | 160 oblique strips | 16.11 | 11.38 | 16.26 | 12.45 |
+  | Same, mixed base 2.56 m deeper | 24.55 | 11.25 | 25.80 | 11.75 |
+  | Half overlap, mixed base | 20.14 | 9.08 | 20.79 | 8.48 |
+  | Sphere, mixed base | 1.710 | 0.277 | 1.624 | 0.303 |
+
+- With the deeper base, the 160 strips took 16.23 / 6.27 / 17.14 / 6.47 ms
+  for islands alone and 3.27 / 0.18 / 3.48 / 0.23 ms to post the first
+  water step. Worker waits stayed around 2.2 ms. The same 2,257,632 cells
+  were removed in each seven-cut run. For each case all four digests
+  agreed on per-cut counts, next ray depth, island counts, water volume,
+  pocket counts, air block requests and tile locations, grounds and depths.
+- Eight focused release checks passed besides the timing harness.
+  They cover clipped columns and edits, first supports, wake order,
+  attached and detached blocks, the ordered island oracle, patch overlap
+  and exact map contents across repeated posts, including lava, air,
+  soak and ground-only traces, and the water worker with pockets and
+  solidification. No full workspace or graphics run for this CPU change.

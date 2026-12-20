@@ -54,6 +54,61 @@ where
     }
 }
 
+#[test]
+fn overlapping_edits_refresh_exact_air_ground_and_lava_on_each_post() {
+    let water = ShallowConfig { cell: 0.125, ..ShallowConfig::default() };
+    let lava = ShallowConfig { cell: 0.25, ..ShallowConfig::lava() };
+    let mut link = WaterLink::new(DVec3::ZERO, water, Some(lava), None, None, false, true, true);
+    let source = |h: f64| FnGroundSource { g: move |_, _| h, s: move |_, _| h as f32, e: |_, _| false };
+    let mut initial = FnAirSource { a: |_, _, _| None, f: |_, _, _| {} };
+    for x in -1..=0 {
+        for z in -1..=0 {
+            link.ground.ask(x, z, &mut source(0.));
+            link.lava_ground.as_mut().unwrap().ask(x, z, &mut source(0.));
+            for y in -1..=0 {
+                link.air.ask(x, y, z, &mut initial);
+            }
+        }
+    }
+    let mut reader = link.air.attach();
+    let a = (DVec3::ZERO, 0.25);
+    let b = (DVec3::new(0.25, -0.125, 0.125), 0.25);
+    let press = (DVec3::new(0.75, 0., -0.75), 0.125);
+    for tick in 1..=2 {
+        let input = WaterStepInput { tick, edits: vec![a, a, b, b], ground: vec![b, press], ..Default::default() };
+        let mut reads = 0;
+        let mut air = FnAirSource {
+            a: |_, _, _| {
+                reads += 1;
+                Some(tick == 1)
+            },
+            f: |_, _, _| panic!("blocks already populated"),
+        };
+        let h = tick as f64;
+        link.post(input, &mut source(h), Some(&mut source(h + 2.)), &mut air, 0);
+        assert_eq!(link.sync().len(), 1);
+        let mut expected = 0;
+        for x in -16i32..16 {
+            for z in -16i32..16 {
+                let col = |map: &GroundMap| map.column(map.find(x >> 4, z >> 4).unwrap(), ((x & 15) + 16 * (z & 15)) as usize);
+                let wet = (x.abs() <= 2 && z.abs() <= 2)
+                    || ((x - 2).abs() <= 2 && (z - 1).abs() <= 2)
+                    || ((x - 6).abs() <= 1 && (z + 6).abs() <= 1);
+                assert_eq!(col(&link.ground), if wet { (h, h as f32) } else { (0., 0.) });
+                let hot = (x.abs() <= 1 && z.abs() <= 1) || ((0..=2).contains(&x) && z.abs() <= 1);
+                assert_eq!(col(link.lava_ground.as_ref().unwrap()).0, if hot { h + 2. } else { 0. });
+                for y in -16i32..16 {
+                    let touched = (x.abs() <= 3 && z.abs() <= 3 && y.abs() <= 2)
+                        || ((x - 2).abs() <= 3 && (z - 1).abs() <= 3 && (y + 1).abs() <= 2);
+                    assert_eq!(reader.air(x, y, z), touched.then_some(tick == 1));
+                    expected += usize::from(touched);
+                }
+            }
+        }
+        assert_eq!(reads, expected);
+    }
+}
+
 /// Oracle `ground-map.test.mjs` test 1: fill, grow, attach reader, refresh box without creating tiles.
 #[test]
 fn ground_map_fill_refresh_grow_and_attach() {
