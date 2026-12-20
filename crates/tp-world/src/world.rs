@@ -3567,6 +3567,10 @@ impl VoxelWorld {
 }
 
 #[cfg(test)]
+#[path = "removal_probe.rs"]
+mod removal_probe;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use tp_voxel::BrickKey;

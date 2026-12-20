@@ -374,6 +374,44 @@ pub fn shape_changes_volume(
     false
 }
 
+/// Only whole cells go. Read one brick once, then use the same ordered batch clear as craters.
+/// Capturing the selected coordinates first also preserves island seed order and per-cell revisions.
+#[allow(clippy::too_many_arguments)]
+fn remove_from_brick(
+    vol: &mut SparseVolume,
+    key: BrickKey,
+    base: glam::IVec3,
+    lo: glam::IVec3,
+    hi: glam::IVec3,
+    origin: DVec3,
+    rotation: glam::DQuat,
+    shape: &ModifyShape,
+    only_materials: Option<&[u8]>,
+    exact_box: bool,
+    out: &mut Vec<glam::IVec3>,
+) -> u64 {
+    let brick = vol.bricks.get(&key);
+    let allowed = |m| m != 0 && only_materials.is_none_or(|filter| filter.contains(&m));
+    if brick.is_none() && !allowed(vol.uniform_at(key)) {
+        return 0;
+    }
+    let from = out.len();
+    for y in lo.y..=hi.y {
+        for z in lo.z..=hi.z {
+            for x in lo.x..=hi.x {
+                if brick.is_some_and(|b| !allowed(b.get(x as usize, y as usize, z as usize))) {
+                    continue;
+                }
+                let c = base + glam::IVec3::new(x, y, z);
+                if exact_box || shape_contains(shape, origin + rotation * ((c.as_dvec3() + DVec3::splat(0.5)) * VOXEL_SIZE_M)) {
+                    out.push(c);
+                }
+            }
+        }
+    }
+    vol.clear_cells(&out[from..]) as u64
+}
+
 /// Apply a [`ModifyShape`] + [`ModifyOp`] to a single volume positioned at `(origin, rotation)`.
 /// Records before/after brick deltas when `deltas` is `Some`. Returns number of voxels changed.
 #[allow(clippy::too_many_arguments)]
@@ -390,7 +428,27 @@ pub fn apply_shape_to_volume(
     revision_after: u64,
     mut removed: Option<&mut Vec<glam::IVec3>>,
 ) -> u64 {
-    let Some(([vx0, vy0, vz0], [vx1, vy1, vz1])) = voxels_under(vol.dims, origin, rotation, shape) else { return 0 };
+    let Some((mut lo, mut hi)) = voxels_under(vol.dims, origin, rotation, shape) else { return 0 };
+    // On aligned boxes the exact test separates by axis. Use the same centre arithmetic and
+    // inclusive boundaries as shape_contains, even on reversed or fractional box faces.
+    let exact_box = op == ModifyOp::Remove && rotation == glam::DQuat::IDENTITY
+        && matches!(shape, ModifyShape::Box { .. }) && origin.is_finite();
+    if exact_box {
+        let (min, max) = shape_world_aabb(shape);
+        for i in 0..3 {
+            let inside = |v| {
+                let p = origin[i] + (f64::from(v) + 0.5) * VOXEL_SIZE_M;
+                p >= min[i] && p <= max[i]
+            };
+            while lo[i] <= hi[i] && !inside(lo[i]) { lo[i] += 1; }
+            while lo[i] <= hi[i] && !inside(hi[i]) { hi[i] -= 1; }
+            if lo[i] > hi[i] {
+                return 0;
+            }
+        }
+    }
+    let ([vx0, vy0, vz0], [vx1, vy1, vz1]) = (lo, hi);
+    let mut scratch = Vec::new();
 
     let bx0 = vx0 >> 4;
     let by0 = vy0 >> 4;
@@ -416,35 +474,45 @@ pub fn apply_shape_to_volume(
                 let lz1 = (vz1 - (bz << 4)).min(15);
 
                 let mut brick_changed = 0u64;
-                for ly in ly0..=ly1 {
-                    let wy_local = ((by << 4) + ly) as f64 + 0.5;
-                    for lz in lz0..=lz1 {
-                        let wz_local = ((bz << 4) + lz) as f64 + 0.5;
-                        for lx in lx0..=lx1 {
-                            let wx_local = ((bx << 4) + lx) as f64 + 0.5;
-                            let world_p = origin
-                                + rotation
-                                    * (DVec3::new(wx_local, wy_local, wz_local) * VOXEL_SIZE_M);
-                            if !shape_contains(shape, world_p) {
-                                continue;
-                            }
-                            let gx = (bx << 4) + lx;
-                            let gy = (by << 4) + ly;
-                            let gz = (bz << 4) + lz;
-                            let cur = vol.get(gx, gy, gz);
-                            if let Some(filter) = only_materials {
-                                if !filter.contains(&cur) {
+                if op == ModifyOp::Remove {
+                    scratch.clear();
+                    brick_changed = remove_from_brick(
+                        vol, key, glam::IVec3::new(bx << 4, by << 4, bz << 4),
+                        glam::IVec3::new(lx0, ly0, lz0), glam::IVec3::new(lx1, ly1, lz1),
+                        origin, rotation, shape, only_materials, exact_box,
+                        removed.as_deref_mut().unwrap_or(&mut scratch),
+                    );
+                } else {
+                    for ly in ly0..=ly1 {
+                        let wy_local = ((by << 4) + ly) as f64 + 0.5;
+                        for lz in lz0..=lz1 {
+                            let wz_local = ((bz << 4) + lz) as f64 + 0.5;
+                            for lx in lx0..=lx1 {
+                                let wx_local = ((bx << 4) + lx) as f64 + 0.5;
+                                let world_p = origin
+                                    + rotation
+                                        * (DVec3::new(wx_local, wy_local, wz_local) * VOXEL_SIZE_M);
+                                if !shape_contains(shape, world_p) {
                                     continue;
                                 }
-                            }
-                            let next = modified(op, cur, material);
-                            if next != cur {
-                                vol.set(gx, gy, gz, next);
-                                brick_changed += 1;
-                                // (a cell taken: noted for the island pass, as the oracle's `setVoxel(…, 0)`)
-                                if next == 0 {
-                                    if let Some(r) = removed.as_mut() {
-                                        r.push(glam::IVec3::new(gx, gy, gz));
+                                let gx = (bx << 4) + lx;
+                                let gy = (by << 4) + ly;
+                                let gz = (bz << 4) + lz;
+                                let cur = vol.get(gx, gy, gz);
+                                if let Some(filter) = only_materials {
+                                    if !filter.contains(&cur) {
+                                        continue;
+                                    }
+                                }
+                                let next = modified(op, cur, material);
+                                if next != cur {
+                                    vol.set(gx, gy, gz, next);
+                                    brick_changed += 1;
+                                    // (a cell taken: noted for the island pass, as the oracle's `setVoxel(…, 0)`)
+                                    if next == 0 {
+                                        if let Some(r) = removed.as_mut() {
+                                            r.push(glam::IVec3::new(gx, gy, gz));
+                                        }
                                     }
                                 }
                             }

@@ -336,6 +336,20 @@ pub fn terrain_islands<'a, V: IslandView<'a>>(view: &mut V, removed: &[IVec3]) -
     // (the removed cells' brick, the last one read across a face and the last node reached kept aside: they come brick by brick)
     let (mut own, mut other, mut reached) = (None::<(IVec3, Brick)>, None::<(IVec3, Brick)>, None);
     for &r in removed {
+        // Inside one brick, skip six coordinate conversions when no face touches matter.
+        // Read the live brick, not membership in 'removed': a later edit may have refilled a cell.
+        let local = r & IVec3::splat(15);
+        if (local - IVec3::ONE).as_uvec3().max_element() < 14 {
+            let at = r >> 4;
+            if own.as_ref().is_none_or(|l| l.0 != at) {
+                own = Some((at, s.brick(at)));
+            }
+            let cells = own.as_ref().unwrap().1.cells;
+            let i = tp_voxel::Brick::index(local.x as usize, local.y as usize, local.z as usize);
+            if [1, 16, 256].into_iter().all(|d| cells.at(i - d) == 0 && cells.at(i + d) == 0) {
+                continue;
+            }
+        }
         for [dx, dy, dz] in OFFSETS {
             let p = r + IVec3::new(dx, dy, dz);
             let at: IVec3 = p >> 4;
@@ -509,6 +523,69 @@ pub fn solid_run(v: &SparseVolume, x: i32, z: i32, base: i32) -> i32 {
     v.dims.y
 }
 
+/// Emit the surface of an edit in the original order, including repeated writes. A compact edit
+/// needs just one bit per cell plus a one-cell air border. Sparse edits, including simultaneous
+/// cuts far apart, keep the set path so storage never depends on the distance between cuts.
+fn wake_surface(taken: &[IVec3], lo: IVec3, hi: IVec3, mut emit: impl FnMut(IVec3)) {
+    const MAX_BITS: usize = 16 * 1024 * 1024;
+    let dims = [0, 1, 2].map(|i| i64::from(hi[i]) - i64::from(lo[i]) + 3);
+    let limit = MAX_BITS.min(taken.len().saturating_mul(64));
+    let size = dims.into_iter().try_fold(1usize, |n, d| n.checked_mul(usize::try_from(d).ok()?));
+    if let Some(size) = size.filter(|&n| n <= limit) {
+        let row = dims[0] as usize;
+        let plane = row * dims[1] as usize;
+        let index = |c: IVec3| {
+            let p = c - lo + IVec3::ONE;
+            p.x as usize + row * p.y as usize + plane * p.z as usize
+        };
+        let mut bits = vec![0u64; size.div_ceil(64)];
+        for &c in taken {
+            let i = index(c);
+            bits[i >> 6] |= 1 << (i & 63);
+        }
+        let present = |i: usize| bits[i >> 6] & (1 << (i & 63)) != 0;
+        for &c in taken {
+            let i = index(c);
+            if ![1, row, plane].into_iter().all(|d| present(i - d) && present(i + d)) {
+                emit(c);
+            }
+        }
+    } else {
+        let set: rustc_hash::FxHashSet<IVec3> = taken.iter().copied().collect();
+        for &c in taken {
+            if !OFFSETS.iter().all(|&d| set.contains(&(c + IVec3::from_array(d)))) {
+                emit(c);
+            }
+        }
+    }
+}
+
+#[test]
+fn removal_surface_preserves_order_across_holes_duplicates_and_distant_cuts() {
+    let mut taken = Vec::new();
+    for x in -18..20 {
+        for y in -6..9 {
+            for z in -2..2 {
+                if (x + y + z) % 17 != 0 {
+                    taken.push(IVec3::new(x, y, z));
+                }
+            }
+        }
+    }
+    for cell in [taken[0], IVec3::splat(10_000_000)] {
+        taken.push(cell);
+        let set: rustc_hash::FxHashSet<IVec3> = taken.iter().copied().collect();
+        let mut got = Vec::new();
+        let want: Vec<_> = taken.iter().copied().filter(|c| {
+            OFFSETS.iter().any(|&d| !set.contains(&(*c + IVec3::from_array(d))))
+        }).collect();
+        let lo = taken.iter().copied().fold(IVec3::MAX, IVec3::min);
+        let hi = taken.iter().copied().fold(IVec3::MIN, IVec3::max);
+        wake_surface(&taken, lo, hi, |c| got.push(c));
+        assert_eq!(got, want);
+    }
+}
+
 impl crate::world::VoxelWorld {
     /// The terrain cut off by the edits since the last step, detached (`splitDisconnected` on the terrain's columns, then
     /// `detachClosed`): searched around the cells they took (`terrain_taken`), within `ISLAND_REACH` columns of their box.
@@ -517,25 +594,18 @@ impl crate::world::VoxelWorld {
             return;
         }
         let taken = std::mem::take(&mut self.terrain_taken);
-        // (the cells taken wake the granular matter around them, as the oracle's list of every cell written in static matter, `o.edited`:
-        // those of its surface only, beside matter left; inside, all air, a blast's 300 000 cells marked their neighbours by the million,
-        // seconds a step)
-        if self.granular_flow {
-            let set: rustc_hash::FxHashSet<IVec3> = taken.iter().copied().collect();
-            let sides = [IVec3::X, IVec3::NEG_X, IVec3::Y, IVec3::NEG_Y, IVec3::Z, IVec3::NEG_Z];
-            for &c in &taken {
-                if !sides.iter().all(|d| set.contains(&(c + *d))) {
-                    self.granular.relaxation.edit(None, c);
-                }
-            }
-        }
-        let t0 = web_time::Instant::now();
+        let bounds_at = web_time::Instant::now();
         let side = crate::terrain_stream::COL_SIDE;
-        let (mut lo, mut hi) = (IVec3::splat(i32::MAX), IVec3::splat(i32::MIN));
+        let (mut lo, mut hi) = (IVec3::MAX, IVec3::MIN);
         for &c in &taken {
             lo = lo.min(c);
             hi = hi.max(c);
         }
+        let bounds_time = bounds_at.elapsed();
+        if self.granular_flow {
+            wake_surface(&taken, lo, hi, |c| self.granular.relaxation.edit(None, c));
+        }
+        let t0 = web_time::Instant::now();
         let mid = (lo + hi) / 2;
         let centre = (mid.x.div_euclid(side), mid.z.div_euclid(side));
         let reach = ISLAND_REACH + ((hi.x - lo.x).max(hi.z - lo.z) / 2 + side - 1) / side;
@@ -544,7 +614,7 @@ impl crate::world::VoxelWorld {
         for (i, island) in islands.into_iter().enumerate() {
             self.detach_terrain(i, island);
         }
-        self.stats.islands_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        self.stats.islands_ms = (bounds_time + t0.elapsed()).as_secs_f64() * 1000.0;
     }
 
     /// An island of the terrain taken out of its columns and dropped (`detachClosed`, `flushFragments`): its sand as grains
