@@ -6581,3 +6581,29 @@ remain separate. See [characters](docs/architecture/characters.md).
   with zero, one and several aliases, overlapping zones, the colour report,
   profile grouping and shader validation. The preceding paired GPU readings
   used tags before this change. No GPU or workspace run for this follow-up.
+
+### Experimental branch — 20/12/2026 — Relief probes and moving scatter batches
+
+- [Projected stands](docs/architecture/plants.md) can be selected at compile
+  time, with an explicit run-time override. The packaged default remains off
+  unless requested. No shader, view distance or terrain budget change.
+- [Relief bounds](docs/architecture/terrain.md) let an overhead static ray
+  miss and a presence query accept a solid column without a fine tile. On a
+  sloping beach, 256 points 8 m apart, two rays per point at 150 m elevation,
+  the outward pass went from 269 new tiles to 8. The return needed none.
+  The initial pair took 46.165 and 0.726 ms outward, 33.801 and 0.353 ms back.
+  A second run of the bounded version took 0.443 and 0.367 ms. An exact probe
+  still caught a rising slope and a fine peak missing from coarse samples.
+  The one-node hole fixture needed a linear map because a smooth spline had
+  filled the hole.
+- The release CPU test `moving_region_queries` in `tp-scene` (`stamped_pose`,
+  ignored by default) used 512 rules including inactive copies and 64 batches
+  of 768 queries across a warmed forest. The return visited the same batches
+  in reverse. Each way found 82,382 candidates both before and after the
+  bounded selection cache. Median time fell from 3.754 to 1.412 ms per batch.
+  The 61st ordered sample of 64 fell from 5.057 to 1.965 ms. A separate pose
+  check matched 4,489 instances across five locations.
+- These are targeted CPU samples on a shared machine. The scatter comparison
+  was a single pair. No idle A-B-A-B timing, full workspace run or GPU test in
+  this change. A cold area can still wait for placements, and adjacent parents
+  can still show different levels of detail.

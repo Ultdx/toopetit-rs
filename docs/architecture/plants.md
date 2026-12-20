@@ -177,10 +177,21 @@ The source volumes, collision geometry and close-ups are unchanged.
 ## Projected stands (experimental branch)
 
 A native renderer with `far_canopy` enabled can compare two modes in one binary.
-Use `TP_CANOPY_HYBRID=0` for the reference behaviour (also the default), or
-`TP_CANOPY_HYBRID=1` before loading the scene. The scene, physical plants and
-saved world are unchanged. Keep settings, hardware, route, time and warm-up
-identical. For timings, unset `TP_CANOPY_MASK`.
+Set `TP_CANOPY_HYBRID=1` while compiling `tp-render` to package projected
+stands as the default. Without it the default is the reference behaviour.
+Setting the same variable to `0` or `1` before loading a scene overrides that
+choice on native targets. Other values keep the packaged default. The scene,
+physical plants and saved world are unchanged. Keep settings, hardware, route,
+time and warm-up identical. For timings, unset `TP_CANOPY_MASK`.
+
+In both modes each terrain job reuses the scatter selection for each of the
+five stamping thresholds (0, 8, 16, 32 and 64 voxels). The rule mask, least
+eligible size and search radius depend only on the terrain's rule dimensions.
+Other thresholds are computed on demand. Region availability and the relief
+level are checked on each query. A live region thread already checks the batch
+for missing regions. Only a warm-up or a synchronous fallback needs a separate
+placement pass. The parent stays visible until all eight children are available.
+Adjacent parents can still refine on different frames.
 
 At level 8 (2.56 m cells) and above, mode 1 places tall density profiles first.
 If the input exceeds 96 slots, crowns with the same growing conditions can share

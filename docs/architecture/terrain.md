@@ -191,6 +191,20 @@ and its plants may name a zone that comes with it. The rest, and a scene without
   It tells what is empty, and nothing else: what fills a node of cut rock, or looks for the ground of a plant on it, goes by the heights of its own
   level (`grid_range_here`), or each plant seen from afar by a cliff searches hundreds of metres of nothing.
 
+**Presence and empty space.** After `TerrainChunkJob::warm_probe`,
+`has_top_at_world(x, z)` answers `top_at_world(x, z).is_some()`. It checks the
+terrain extent first, then accepts a positive lower bound. A possible hole
+still takes the exact probe. `above_given_relief(lo, hi)` takes ordered world
+corners in metres. Only a true result proves the box clear of generated relief.
+Static rays between 0.64 and 32 m with no candidate objects and no resident
+column in their footprint can then skip the fine march. Edited columns and
+object hits keep their usual tests. These bounds cover a replacement tile map
+without an added pyramid. They include tile slack, the possible displacement
+of two wall recipes, total ground cuts and lifts, and rounding margins.
+The coarse level is selected for 128-voxel cells. A missing coarse tile can
+still take time to generate. The correctness of both shortcuts depends on
+the source honouring the `slack` contract above.
+
 **On the card** (`card_tiles.rs`, `terrain_gen.wgsl`: `tilesOf`): each batch tells its nodes their tiles (`HeightGrid::node_tiles`: what a node reads,
 its border, its bounds and what its rock may be moved from), which are in 1,024 places (30 MB, more when one batch reads more), the place of the
 one read longest ago given to the next. What is sent is the processor's own tile. A tile not made yet is asked of the background threads, its
