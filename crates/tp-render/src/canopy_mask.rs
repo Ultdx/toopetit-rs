@@ -81,8 +81,8 @@ impl CanopyMask {
 
     pub(super) fn flag(&self, p: &mut super::GpuParams) {
         if let Some([volume, footprint]) = self.diagnostic.tags {
-            p.entries[volume as usize] = [0.0, 0.0, 0.0, 64.0];
-            p.entries[footprint as usize] = [0.0; 4];
+            p.crown_rows[volume as usize] = (u32::from(volume) << 8) | 64;
+            p.crown_rows[footprint as usize] = u32::from(footprint) << 8;
         }
     }
 
@@ -97,12 +97,13 @@ impl CanopyMask {
         for m in 1..=255u8 {
             let (word, bit) = (usize::from(m >> 5), 1u32 << (m & 31));
             if self.diagnostic.selected[word] & bit == 0 { continue; }
+            let source = p.crown_source(m);
             let reason = if self.diagnostic.other[word] & bit != 0 {
                 "shared"
-            } else if (p.entries[usize::from(m)][3] as u32 & 8) == 0 {
+            } else if (p.entries[usize::from(source)][3] as u32 & 8) == 0 {
                 "non-leaf"
             } else {
-                self.entries[word] |= bit;
+                self.entries[usize::from(source >> 5)] |= 1u32 << (source & 31);
                 "included"
             };
             #[cfg(not(target_arch = "wasm32"))]

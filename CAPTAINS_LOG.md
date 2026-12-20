@@ -6802,3 +6802,23 @@ remain separate. See [characters](docs/architecture/characters.md).
   colours, a late model, spare foliage aliases, mask fallback and Naga
   validation of both terrain and lighting variants and the canopy mask.
   No full workspace or GPU run.
+
+## Isolated palette rows, temporary tints and crown flags
+
+- Validate restored palettes on a copy. Preserve identical repeated colour
+  references at their file positions. Reject conflicting definitions within
+  a model and keep unrelated models independent in either load order.
+  Reject growth that changes a private row's light response.
+- Resolve a temporary world tint once per target and colour on changes.
+  Mask private paint only at the marked cells, even over the same matter.
+  A reserved byte needs an exact free equivalent. Otherwise keep the
+  original and warn once per byte.
+- Coarse terrain and stamped foliage read an extra 1,024 bytes in the ray
+  uniform. Loaded crown aliases retain their source and flags as the
+  palette grows. World entries, private tables and light bits stay intact.
+  Define materials for coarse terrain before streaming. A full table
+  still draws the original leaf, without a separate far flag.
+- 28 focused tests passed in release mode. Seven in tp-voxel, nine in
+  tp-scene, five in tp-game and seven in tp-render. Naga validated the
+  layouts of all 19 ray variants and the canopy mask. No full workspace
+  run or GPU timing benchmark.

@@ -95,7 +95,7 @@ pub fn own_tables(palette: &Palette, first_tile: usize, aliases: &[(u8, u8)], re
         }
         // A model can join a running world after the terrain picked its aliases.
         for &(orig, alias) in aliases {
-            if !own.cells.contains(&alias) {
+            if palette.material(alias).is_none() && !own.cells.contains(&alias) {
                 words[table + usize::from(alias)] = words[table + usize::from(orig)];
             }
         }
@@ -103,7 +103,7 @@ pub fn own_tables(palette: &Palette, first_tile: usize, aliases: &[(u8, u8)], re
     }
     // (the regions' palettes in their order, then their map, none of it known yet: no region)
     let regions = regions.map(|r| {
-        let tables: Vec<u32> = palette.own().iter().zip(&at).filter(|(o, _)| o.id.starts_with("region:")).map(|(_, &a)| a).collect();
+        let tables: Vec<u32> = palette.own().iter().zip(&at).filter(|(o, _)| o.is_region()).map(|(_, &a)| a).collect();
         let head = words.len();
         words.extend([(r.cell as f32).to_bits() as i32, 0, 0, r.n[0] as i32, r.n[1] as i32, tables.len() as i32, 0, 0]);
         words.extend(tables.iter().map(|&a| a as i32));

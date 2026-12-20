@@ -37,6 +37,7 @@ impl VoxelWorld {
         } else {
             apply_paints(&m.palette, &mut palette)?;
         }
+        palette.model_entries(&m.id, &m.data.palette)?;
         self.take_palette(palette);
         // (its data under its id: its own palette's)
         let mut data = Arc::clone(&m.data);
@@ -53,9 +54,7 @@ impl VoxelWorld {
     /// Model `id` as another world has it (`data`, `ragdoll`: a server's), its entries in this world's palette already (`grow_palette`).
     pub fn add_model_data(&mut self, id: &str, mut data: tp_scene::models::ModelData, ragdoll: Option<serde_json::Value>) -> Result<(), String> {
         data.id = id.to_string();
-        if let Some(e) = data.palette.iter().find(|e| self.palette.material_index(e.as_str()).is_err()) {
-            return Err(format!("model {id}: no palette entry {e}"));
-        }
+        self.palette.model_entries(id, &data.palette).map_err(|e| e.to_string())?;
         self.model_actors.model_data.insert(id.to_string(), Arc::new(data));
         if let Some(r) = ragdoll {
             self.model_actors.model_ragdolls.insert(id.to_string(), r);

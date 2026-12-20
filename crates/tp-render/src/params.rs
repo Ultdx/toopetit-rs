@@ -17,7 +17,7 @@ pub const LAYER_TOTAL: usize = 400;
 pub const LAYER_STRIDE: usize = 40;
 pub const LAYER_WORDS: usize = LAYER_HEAD * 4 + LAYER_TOTAL * LAYER_STRIDE;
 
-/// Exact `#[repr(C)]` layout matching WGSL `struct Params` (`39,408` bytes < `65,536` bytes).
+/// Exact `#[repr(C)]` layout matching WGSL `struct Params` (`40,688` bytes < `65,536` bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct GpuParams {
@@ -139,6 +139,9 @@ pub struct GpuParams {
 
     pub entries: [[f32; 4]; PALETTE_ENTRIES],
     pub looks: [[f32; 4]; PALETTE_LOOKS * 4],
+    /// For coarse terrain and stamped foliage only. The low byte holds traversal flags,
+    /// the next byte is the source material, bit 16 marks a shaded frond source.
+    pub crown_rows: [u32; PALETTE_ENTRIES],
     /// The bodies that push the plants aside (`partings.rs`): how many, then two rows each; the view's shaders alone have it.
     pub partings: [[f32; 4]; 1 + 2 * crate::partings::PARTINGS_MOST],
 }
@@ -147,13 +150,13 @@ pub struct GpuParams {
 unsafe impl Zeroable for GpuParams {}
 unsafe impl Pod for GpuParams {}
 
-/// Exact byte size of `GpuParams` (39,664 bytes; 39,392 without the view's `partings`, after what the other shaders read), strictly under WebGPU's 65,536-byte uniform cap.
+/// Exact byte size of `GpuParams` (40,688 bytes; 40,416 without the view's `partings`, after what the other shaders read), strictly under WebGPU's 65,536-byte uniform cap.
 pub const GPU_PARAMS_SIZE: usize = std::mem::size_of::<GpuParams>();
 /// Byte offset of `entries` so per-frame updates only need to upload the header when palette is clean.
 pub const GPU_PARAMS_HEAD_BYTES: usize = std::mem::offset_of!(GpuParams, entries);
 
 const _: () = {
-    assert!(GPU_PARAMS_SIZE == 39_392 + 16 * (1 + 2 * crate::partings::PARTINGS_MOST));
+    assert!(GPU_PARAMS_SIZE == 40_416 + 16 * (1 + 2 * crate::partings::PARTINGS_MOST));
     assert!(GPU_PARAMS_SIZE < 65_536);
     assert!(GPU_PARAMS_SIZE % 16 == 0);
     assert!(GPU_PARAMS_HEAD_BYTES == 39_392 - (256 + 1024) * 16);
@@ -260,7 +263,26 @@ impl GpuParams {
             self.looks[4 * k..4 * k + 4].copy_from_slice(&look_rows(l));
         }
 
+        self.map_crowns(&[], &[]);
         any_clear
+    }
+
+    /// Keep the aliases already present in streamed nodes across palette growth.
+    /// No alias ever writes into the world table, even when a new entry takes that byte.
+    pub(crate) fn map_crowns(&mut self, near: &[(u8, u8)], far: &[(u8, u8)]) {
+        for (i, row) in self.crown_rows.iter_mut().enumerate() {
+            *row = ((i as u32) << 8) | self.entries[i][3] as u32;
+        }
+        for (&(source, slot), flag) in near.iter().map(|p| (p, 4)).chain(far.iter().map(|p| (p, 64))) {
+            self.crown_rows[slot as usize] = (u32::from(source) << 8) | self.entries[source as usize][3] as u32 | flag;
+            if flag == 4 {
+                self.crown_rows[source as usize] |= 1 << 16;
+            }
+        }
+    }
+
+    pub(crate) fn crown_source(&self, slot: u8) -> u8 {
+        (self.crown_rows[slot as usize] >> 8) as u8
     }
 }
 
@@ -498,11 +520,61 @@ mod tests {
     use super::*;
     use crate::shaders::ShaderLibrary;
 
+    #[test]
+    fn loaded_crown_slots_survive_new_global_and_private_rows() {
+        use tp_voxel::{LookDraft, LookSpec, MaterialRef, OwnPalette};
+        let mut p = Palette::new();
+        let leaf = p.world_entry("foliage").unwrap();
+        let near = [(leaf, 247)];
+        let far = [(leaf, 246)];
+        let mut gpu = GpuParams::default();
+        for stage in 0..3 {
+            if stage == 1 {
+                for i in p.len()..=246 {
+                    let look = if i == 246 {
+                        LookSpec::Inline(LookDraft { opacity: Some(0.1), ..LookDraft::color([0.1, 0.3, 0.4]) })
+                    } else {
+                        LookSpec::Index(1)
+                    };
+                    p.define_paint(MaterialRef::Id("stone"), look, Some(&format!("row-{i}"))).unwrap();
+                }
+            }
+            if stage == 2 {
+                let mut own = OwnPalette::new("plate", vec![p.entry_as_own(1)]);
+                own.cells = vec![247];
+                p.put_own(own).unwrap();
+            }
+            gpu.write_palette(&p);
+            let before = gpu.entries;
+            gpu.map_crowns(&near, &far);
+            assert_eq!(gpu.entries, before);
+            assert_eq!(gpu.crown_source(247), leaf);
+            assert_eq!(gpu.crown_source(246), leaf);
+            assert_eq!(gpu.crown_rows[247] & 71, 4);
+            assert_eq!(gpu.crown_rows[246] & 71, 64);
+            assert_eq!(gpu.entries[246][3] as u32 & 3, u32::from(stage > 0));
+            assert_eq!(gpu.entries[247][3] as u32, 0);
+            let original = crate::own::own_tables(&p, 0, &[], None);
+            let after = crate::own::own_tables(&p, 0, &[near[0], far[0]], None);
+            assert_eq!(original.words, after.words);
+        }
+        let before = gpu.entries;
+        gpu.map_crowns(&[(leaf, leaf)], &[]);
+        assert_eq!(gpu.entries, before);
+        assert_eq!(gpu.crown_source(leaf), leaf);
+        assert_eq!(gpu.crown_rows[leaf as usize] & 4, 4);
+    }
+
     /// Every field where each shader has it: those that read the view's rays alone have the bodies that push the plants, at the end.
     #[test]
     fn gpu_params_layout_matches_wgsl_naga_reflection_byte_for_byte() {
         assert!(GPU_PARAMS_SIZE < 65_536, "Params must stay < 64 KB uniform limit");
-        layout_matches("bare", std::mem::offset_of!(GpuParams, partings), false);
+        for shader in [
+            "bare", "beam", "normals", "particle_light", "ray_default", "ray_lit_weather", "ray_phase42", "ray_phase42_toon",
+            "ray_plain", "sky_bake", "sky_grid", "sky_grid_objects", "sun_map", "sun_map_far", "surface_fit", "torch_cube", "view_default",
+        ] {
+            layout_matches(shader, std::mem::offset_of!(GpuParams, partings), false);
+        }
         layout_matches("view_tile_compute", GPU_PARAMS_SIZE, true);
         layout_matches("view_tile_compute_smooth", GPU_PARAMS_SIZE, true);
     }
@@ -555,6 +627,7 @@ mod tests {
             ("cloudGrid", std::mem::offset_of!(GpuParams, cloud_grid)),
             ("entries", std::mem::offset_of!(GpuParams, entries)),
             ("looks", std::mem::offset_of!(GpuParams, looks)),
+            ("crownRows", std::mem::offset_of!(GpuParams, crown_rows)),
         ];
 
         let last = partings.then_some(("partings", std::mem::offset_of!(GpuParams, partings)));

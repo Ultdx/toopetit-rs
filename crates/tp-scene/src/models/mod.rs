@@ -337,6 +337,15 @@ pub struct ModelGenerator {
 }
 
 impl ModelGenerator {
+    /// Resolve directly against the owning table for scenes and live actor imports.
+    pub fn from_palette(data: Arc<ModelData>, part: Option<usize>, palette: &tp_voxel::Palette) -> Result<Self, SceneError> {
+        if let Some(k) = part.filter(|&k| k >= data.parts.len()) {
+            return Err(SceneError::validation(format!("model generator: no part {k}")));
+        }
+        let map = palette.model_entries(&data.id, &data.palette)?;
+        Ok(Self { data, part, map })
+    }
+
     /// `entry`: a palette entry's index by its id (a colour of the model's own palette: the entry its cells are in the world, asked by its whole
     /// name, `model:colour`).
     pub fn new(
@@ -890,6 +899,9 @@ pub fn resolve_models_on(desc: &mut SceneDescription, source: &dyn AssetSource, 
                 )));
             }
         }
+        if data.palette.len() > 255 || data.palette.iter().any(String::is_empty) {
+            return Err(SceneError::validation(format!("model {}: invalid colour table", spec.id)));
+        }
         let mut its = Vec::with_capacity(data.palette.len());
         for (k, id) in data.palette.iter().enumerate() {
             if let Some(e) = asked.and_then(|a| a.iter().find(|e| e.id == *id)) {
@@ -904,6 +916,11 @@ pub fn resolve_models_on(desc: &mut SceneDescription, source: &dyn AssetSource, 
                 look: SceneLookSpec::Inline(tp_voxel::LookDraft { color, ..Default::default() }),
             });
         }
+        for (i, row) in its.iter().enumerate() {
+            if its[..i].iter().any(|prev| prev.id == row.id && prev != row) {
+                return Err(SceneError::validation(format!("model {}: conflicting definitions of {}", spec.id, row.id)));
+            }
+        }
         colours.push((its, asked.is_some()));
         let data = ModelData { id: spec.id.clone(), ..data };
         read.push((spec.id.clone(), data));
@@ -913,6 +930,32 @@ pub fn resolve_models_on(desc: &mut SceneDescription, source: &dyn AssetSource, 
         ScenePaletteItem::Inline(x) => x.id.clone(),
         ScenePaletteItem::Ref(x) => x.clone(),
     };
+    let scenes: rustc_hash::FxHashSet<String> = entries.iter().map(name).collect();
+    // Two files can reuse a local name for different looks. An explicit scene
+    // override still wins. Otherwise isolate both owners, regardless of load order.
+    let mut shared = rustc_hash::FxHashMap::<&str, &ScenePaintEntry>::default();
+    let mut conflict = rustc_hash::FxHashSet::default();
+    for (its, asked) in &colours {
+        if *asked {
+            continue;
+        }
+        for e in its.iter().filter(|e| !scenes.contains(&e.id)) {
+            if shared.insert(&e.id, e).is_some_and(|prev| prev != e) {
+                conflict.insert(e.id.as_str());
+            }
+        }
+    }
+    let mut stamped_names = rustc_hash::FxHashMap::<&str, &ScenePaintEntry>::default();
+    let mut separate = vec![false; colours.len()];
+    for (k, (its, _)) in colours.iter().enumerate() {
+        for e in its.iter().filter(|e| conflict.contains(e.id.as_str())) {
+            if !stamped.contains(&read[k].0) {
+                separate[k] = true;
+            } else if stamped_names.insert(&e.id, e).is_some_and(|prev| prev != e) {
+                return Err(SceneError::validation(format!("different stamped model colours named {}", e.id)));
+            }
+        }
+    }
     let with = |apart: &dyn Fn(usize) -> bool| {
         let mut all = entries.clone();
         for (k, (its, asked)) in colours.iter().enumerate() {
@@ -924,11 +967,15 @@ pub fn resolve_models_on(desc: &mut SceneDescription, source: &dyn AssetSource, 
         }
         all
     };
-    let together = with(&|_| false);
-    let fits = own::palette_holds(base, &together);
-    let apart = |k: usize| !fits && !stamped.contains(&read[k].0);
+    let together = with(&|k| separate[k]);
+    let fits = own::palette_holds(base, &together) && desc.terrain.as_ref().is_none_or(|terrain| {
+        let Some(regions) = &terrain.palettes else { return true };
+        let mut trial = base.clone();
+        crate::loader::apply_paints(&together, &mut trial).is_ok()
+            && own::apply_regions(regions, terrain.region_bytes.as_ref(), &mut trial).is_ok()
+    });
+    let apart = |k: usize| separate[k] || (!fits && !stamped.contains(&read[k].0));
     let all = if fits { together } else { with(&apart) };
-    let scenes: rustc_hash::FxHashSet<String> = entries.iter().map(name).collect();
     for (k, (its, asked)) in colours.iter().enumerate() {
         // (one whose colours are all the scene's takes nothing: as it was)
         if !asked && (!apart(k) || its.iter().all(|e| scenes.contains(&e.id))) {
@@ -1036,8 +1083,18 @@ pub fn read_scene_model(scene: &str, model: &str, source: &dyn AssetSource) -> R
     resolve_models(&mut desc, source)?;
     let Some(data) = desc.model_data.remove(model) else { return Ok(None) };
     let own = desc.own_palettes.pop().map(|o| o.1);
-    let palette = own.clone().or(desc.palette).unwrap_or_default();
-    Ok(Some(AddedModel { id: model.to_string(), data, ragdoll, palette, own: own.is_some() }))
+    let private = own.is_some();
+    let mut palette = own.or(desc.palette).unwrap_or_default();
+    // A scene deduplicates common entries. A later import may need every local row again.
+    if !private && palette.len() < data.palette.len() {
+        palette = data.palette.iter().map(|name| {
+            palette.iter().find(|row| match row {
+                ScenePaletteItem::Inline(e) => &e.id == name,
+                ScenePaletteItem::Ref(id) => id == name,
+            }).cloned().ok_or_else(|| SceneError::validation(format!("model {model}: missing {name}")))
+        }).collect::<Result<_, _>>()?;
+    }
+    Ok(Some(AddedModel { id: model.to_string(), data, ragdoll, palette, own: private }))
 }
 
 /// Where an actor's part stands when its world is built: its clip's first pose at its root and yaw (`Actors.add`).

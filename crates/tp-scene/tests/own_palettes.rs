@@ -35,6 +35,27 @@ fn paints(n: usize) -> Value {
 }
 
 #[test]
+fn imported_models_with_the_same_colour_names_are_independent_in_both_orders() {
+    for reverse in [false, true] {
+        let scene = changed(|s| {
+            let one = json!({"id": "dressed", "baked": "models/dressed.vox.json.gz", "matter": "wood"});
+            let two = json!({"id": "armour", "baked": "models/dressed.vox.json.gz", "matter": "steel"});
+            s["models"] = if reverse { json!([two, one]) } else { json!([one, two]) };
+        }).unwrap();
+        for (model, expected) in [("dressed", "wood"), ("armour", "steel")] {
+            let data = &scene.description.model_data[model];
+            let mut palette = scene.palette.clone();
+            let id = format!("{model}:{}", data.palette[0]);
+            palette.define_paint(tp_voxel::MaterialRef::Id("soil"), tp_voxel::LookSpec::Index(2), Some(&id)).unwrap();
+            let map = palette.model_entries(model, &data.palette).unwrap();
+            assert_eq!(map[1], palette.world_entry(expected).unwrap());
+            assert_ne!(Some(map[1]), palette.world_entry(&id));
+            tp_scene::models::ModelGenerator::from_palette(data.clone(), None, &palette).unwrap();
+        }
+    }
+}
+
+#[test]
 fn a_scene_that_fits_keeps_its_models_colours_in_its_palette() {
     let plain = changed(|_| {}).unwrap();
     assert!(plain.palette.own().is_empty() && plain.description.own_palettes.is_empty());
@@ -68,6 +89,18 @@ fn a_scene_that_fits_keeps_its_models_colours_in_its_palette() {
     assert_eq!(some.palette.material(entry).unwrap().id, "dressed-c3");
     assert_eq!((own.entries[3].matter, &own.entries[3].look), (entry, &OwnLook::World(some.palette.look_of(entry))));
     assert!(matches!(&own.entries[17].look, OwnLook::Own(_)));
+}
+
+#[test]
+fn repeated_model_overrides_must_agree() {
+    let entry = json!({ "id": "dressed-c3", "matter": "cloth", "look": { "color": [1.0, 0.0, 0.0] } });
+    let once = changed(|s| s["models"][0]["palette"] = json!([entry])).unwrap();
+    let twice = changed(|s| s["models"][0]["palette"] = json!([entry, entry])).unwrap();
+    assert_eq!(once.palette.state(), twice.palette.state());
+    let mut different = entry.clone();
+    different["look"]["color"][2] = json!(1.0);
+    let error = changed(|s| s["models"][0]["palette"] = json!([entry, different])).err().unwrap();
+    assert!(error.to_string().contains("defined differently twice"));
 }
 
 #[test]

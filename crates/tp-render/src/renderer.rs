@@ -446,7 +446,7 @@ impl RenderStats {
 /// Resolve the same alias, matter and base colour as a distant crown's shader.
 #[cfg(any(test, not(target_arch = "wasm32")))]
 fn canopy_colour(palette: &Palette, gpu: &GpuParams, source: u8, entry: u8) -> String {
-    let row = gpu.entries[entry as usize];
+    let row = gpu.entries[gpu.crown_source(entry) as usize];
     let [r, g, b, _] = gpu.looks[4 * row[0] as usize];
     let matter = palette.material(row[2] as u8).map_or("unknown", |m| m.id.as_str());
     let look = palette.look(row[0] as u8).map_or("unknown", |l| l.id.as_str());
@@ -1173,8 +1173,8 @@ impl VoxelRenderer {
         // (the scene before's objects freed on a thread of their own: `ville`'s took 20 s on this one)
         crate::drop_later(self.objects.take());
         mark("objects cleared");
-        // (the bytes that show another's look in every own table, and the map of the terrain's regions, made on a thread of its own)
-        self.objects.table_aliases = self.crown_aliases.iter().chain(&self.far_crowns).copied().collect();
+        // The traversal resolves a crown to its source before the region or model reads its look.
+        self.objects.table_aliases.clear();
         self.objects.region_layout = None;
         self.region_map = None;
         if let Some(rt) = self.tree_lod.terrain.as_ref() {
@@ -1266,36 +1266,14 @@ impl VoxelRenderer {
             self.params.entries[e][3] = (if wanted(e, &self.params) { w | 32 } else { w & !32 }) as f32;
         }
         queue.write_buffer(&self.param_buf, GPU_PARAMS_HEAD_BYTES as u64, bytemuck::cast_slice(&self.params.entries));
+        self.flag_crowns(queue);
     }
 
-    /// The crowns drawn in fronds near the eye marked in the palette's table (`entries[e].w`: 4), which is sent with the palette, not with
-    /// each frame. Copies each crown alias entry from its original material entry and updates `mixes_buf` identically.
+    /// Terrain-only flags and source bytes, uploaded at palette or bending changes.
     fn flag_crowns(&mut self, queue: &wgpu::Queue) {
+        self.params.map_crowns(&self.crown_aliases, &self.far_crowns);
         if let Some(mask) = &self.canopy_mask { mask.flag(&mut self.params); }
-        if self.crowns.iter().all(Option::is_none) && self.far_crowns.is_empty() && self.canopy_mask.is_none() {
-            return;
-        }
-        // (an alias drawn as its entry is, and told apart: 4 a crown drawn in fronds near the eye, 64 a far crown)
-        let aliases = self.crown_aliases.iter().map(|&(o, a)| (o, a, 4u32)).chain(self.far_crowns.iter().map(|&(o, a)| (o, a, 64)));
-        let mut mixes = pack_blend_groups(&self.palette, self.mixes_by_matter);
-        let mut any = false;
-        for (orig, alias, flag) in aliases.collect::<Vec<_>>() {
-            self.params.entries[alias as usize] = self.params.entries[orig as usize];
-            let flags = &mut self.params.entries[alias as usize][3];
-            *flags = ((*flags as u32 & !4) | flag) as f32;
-            mixes[alias as usize] = mixes[orig as usize];
-            any = true;
-        }
-        if any {
-            queue.write_buffer(&self.mixes_buf, 0, bytemuck::cast_slice(&mixes));
-        }
-        if self.crown_aliases.is_empty() {
-            for c in self.crowns.iter().flatten() {
-                let flags = &mut self.params.entries[*c as usize][3];
-                *flags = (*flags as u32 | 4) as f32;
-            }
-        }
-        queue.write_buffer(&self.param_buf, 0, bytemuck::bytes_of(&self.params));
+        queue.write_buffer(&self.param_buf, std::mem::offset_of!(GpuParams, crown_rows) as u64, bytemuck::cast_slice(&self.params.crown_rows));
     }
 
     /// Pre-populate terrain LOD bricks, splat map, and shadow cascades around `camera` before
@@ -3320,7 +3298,7 @@ mod tests {
         let mut gpu = GpuParams::default();
         gpu.write_palette(&palette);
         let id = palette.material_index("foliage").unwrap();
-        gpu.entries[240] = gpu.entries[id as usize];
+        gpu.map_crowns(&[], &[(id, 240)]);
         let row = canopy_colour(&palette, &gpu, id, 240);
         assert!(row.contains(r#"entry=240 matter="foliage""#));
         assert!(row.contains("rgb=0.16000,0.44000,0.14000"));

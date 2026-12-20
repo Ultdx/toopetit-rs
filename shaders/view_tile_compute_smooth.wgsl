@@ -11,7 +11,7 @@ struct Params {
   movers: array<vec4f, 8>, moverInfo: vec4f, bake: vec4f, image: vec4f, skyGridLo: vec4f, skyGridInfo: vec4f, skyGridWrap: vec4f, sunMapO: vec4f, sunMapU: vec4f, sunMapV: vec4f, sunMapL: vec4f, coarseLo: vec4f, coarseInfo: vec4f, coarseWrap: vec4f, sunFarO: vec4f, sunFarU: vec4f, sunFarV: vec4f, sunFarL: vec4f,
   looksOn: vec4f, atmosphere: vec4f, scattering: vec4f, extras: vec4f, grids: vec4f, sunBoxU: vec4f, sunBoxV: vec4f, sunBoxes: array<vec4f, 8>,
   clouds: vec4f, cloudDrift: vec4f, wind: vec4f, windPhase: vec4f, seaWind: vec4f, cloudGridAt: vec4f, cloudShape: vec4f, cloudTower: vec4f, cirrus: vec4f, front: vec4f, frontAt: vec4f, frontTo: vec4f, flash: vec4f, flashColor: vec4f, wet: vec4f, precipSky: vec4f, snowCover: vec4f, rainbow: vec4f, frontShape: vec4f, frontExtra: vec4f, frontRain: vec4f, frontCell: vec4f, frontTint: vec4f, towers: vec4f, cloudGrid: array<vec4f, 1024>,
-  entries: array<vec4f, 256>, looks: array<vec4f, 1024>, partings: array<vec4f, 17>,
+  entries: array<vec4f, 256>, looks: array<vec4f, 1024>, crownRows: array<vec4u, 64>, partings: array<vec4f, 17>,
 };
 // The palette (phase 20): an entry's look and matter, a look's colour.
 fn entryLook(m: i32) -> i32 { return i32(P.entries[m].x); }
@@ -164,17 +164,24 @@ fn obj(i: i32, id: i32) -> vec4f { return textureLoad(objects, vec2i(i, id), 0);
 fn smoothing(m: i32) -> f32 { return P.entries[m].y; }
 // Does a ray of skipMat -2 (the light's) or -3 (a light's own, its cube map) go through matter m (P.entries[m].w: 1 transparent,
 // 2 emitter)?
-fn skipThrough(m: i32, skipMat: i32) -> bool { let f = u32(P.entries[m].w); return select((f & 1u) != 0u, (f & 3u) != 0u, skipMat == -3); }
-// The far plants' crowns (P.entries[m].w: 64, the far canopy's own entries): cells of 2.56 m and more, made for what is seen from a kilometre on. Seen
+// Coarse terrain and stamped foliage use a separate byte map. A private or later
+// world colour at the same byte keeps its own light, flags, matter and look.
+fn crownRow(m: i32) -> u32 { return P.crownRows[m >> 2u][m & 3]; }
+fn cellFlags(m: i32, coarse: bool) -> u32 {
+  if (coarse) { return crownRow(m); }
+  return u32(P.entries[m].w);
+}
+fn skipThrough(m: i32, skipMat: i32, coarse: bool) -> bool { let f = cellFlags(m, coarse); return select((f & 1u) != 0u, (f & 3u) != 0u, skipMat == -3); }
+// The far plants' crowns (crownRow(m): 64, the far canopy's own entries): cells of 2.56 m and more, made for what is seen from a kilometre on. Seen
 // nearer while the finer nodes of a place are made, they stood in big cubes: air there, the ground under them seen
 // as it was.
 // (only where the walk stopped at a node whose finer ones are asked for and not there yet: a node coarse by the budget, or far off, keeps its
 // crowns. Told by their size on the screen, 2.5 pixels, a forest coarse by a bound of the atlas lost them for good)
 var<private> waiting: bool = false;
-fn farCrownAir(m: i32, v: vec3i, level: i32) -> bool {
-  return waiting && (u32(P.entries[m].w) & 64u) != 0u;
+fn farCrownAir(m: i32, coarse: bool) -> bool {
+  return waiting && coarse && (crownRow(m) & 64u) != 0u;
 }
-// A crown drawn in fronds near the eye (P.entries[m].w: 4): its matter is in no node of 1 or 2 cm, and air to the view's rays up to
+// A crown drawn in fronds near the eye (crownRow(m): 4): its matter is in no node of 1 or 2 cm, and air to the view's rays up to
 // crownFrom (cm), then in fewer and fewer of its blocks of 8 cm up to crownTo (0: every other ray, which sees it everywhere, its shade
 // and the light under it those of the whole crown). The blocks count from the tree's corner, which moves by whole roots.
 var<private> crownFrom: f32; var<private> crownTo: f32;
@@ -182,14 +189,14 @@ var<private> crownFrom: f32; var<private> crownTo: f32;
 // plantTo. A leaf of 1 cm at 5 cm from the eye hid a tenth of the image. Their shade stays. Told by the crowns' own test, airTo the farther of the two and
 // airBits what either lets through: a test of its own cost each ray 3 %, asked for or not.
 var<private> plantFrom: f32; var<private> plantTo: f32; var<private> airTo: f32; var<private> airBits: u32;
-fn crownAir(m: i32, t: f32, v: vec3i, base: vec3i, eye: vec3f) -> bool {
-  if (PARTED && t >= partA && t < partB && (u32(P.entries[m].w) & 40u) != 0u) { return true; }
-  if (t >= airTo || (u32(P.entries[m].w) & airBits) == 0u) { return false; }
-  let near = t < plantTo && (u32(P.entries[m].w) & airBits & 24u) != 0u;
+fn crownAir(m: i32, coarse: bool, t: f32, v: vec3i, base: vec3i, eye: vec3f) -> bool {
+  if (PARTED && t >= partA && t < partB && (cellFlags(m, coarse) & 40u) != 0u) { return true; }
+  if (t >= airTo || (cellFlags(m, coarse) & airBits) == 0u) { return false; }
+  let near = t < plantTo && (cellFlags(m, coarse) & airBits & 24u) != 0u;
   let q = vec3u((v >> vec3u(select(3u, 0u, near))) & vec3i(511)); var h = (q.x * 1597334677u) ^ (q.y * 3812015801u) ^ (q.z * 2246822519u); h = (h ^ (h >> 15u)) * 2246822519u;
   let k = f32(h >> 16u) / 65535.0;
   // (a plant's cell whole or not at all: by its middle's distance to the eye, `base` + `eye` in its tree; by each ray's, some were left their edges alone)
-  return (near && distance(vec3f(v - base) + 0.5, eye) < mix(plantFrom, plantTo, k)) || ((u32(P.entries[m].w) & 4u) != 0u && t < mix(crownFrom, crownTo, k));
+  return (near && distance(vec3f(v - base) + 0.5, eye) < mix(plantFrom, plantTo, k)) || ((cellFlags(m, coarse) & 4u) != 0u && t < mix(crownFrom, crownTo, k));
 }
 // The looks past the 256 of P.looks (the models with a palette of their own, own.rs): at the head of objectSlots, 20 words each: its four rows as
 // P.looks has them, the word of its first layer and how many it has, its tile + 1 and 1 over its size.
@@ -495,6 +502,7 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
     if (beamHit) { (*hit).t = t * 0.01; (*hit).id = view.id; return; }
     let n = treeNodes[node];
     let c = (v - lo) >> vec3u(u32(level));
+    let coarseCrown = view.crowns && level >= 2;
     var m = 0; var skipLo = lo; var skip = vec3i(16 << u32(level));
     if (clear) {
       let sb = c >> vec3u(2u); let bmin = select(sb, max(sb - 1, vec3i(0)), wide); let bmax = select(sb + 1, min(sb + 2, vec3i(4)), wide);
@@ -505,7 +513,7 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
       let info = brickInfo(n.x);
       m = cellIn(info, c);
       // (skipMat -2: the light's rays go through every transparent look; -3 also through the emitters, a light's own: phase 20.2)
-      if (m == skipMat || farCrownAir(m, v, level) || (skipMat <= -2 && skipThrough(m, skipMat)) || (view.crowns && crownAir(m, t, v, base, view.frac))) { m = 0; }
+      if (m == skipMat || farCrownAir(m, coarseCrown) || (skipMat <= -2 && skipThrough(m, skipMat, coarseCrown)) || (view.crowns && crownAir(m, coarseCrown, t, v, base, view.frac))) { m = 0; }
       if (m == 0) {
         let bits = info.xy;
         let sb = c >> vec3u(2u); let bit = sb.x + (sb.y << 2u) + (sb.z << 4u);
@@ -515,7 +523,8 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
         else if ((P.treeFlags & 256) != 0 && blockAir(info, c)) { skip = vec3i(2 << u32(level)); skipLo = lo + ((c & vec3i(~1)) << vec3u(u32(level))); if (STEP_KINDS) { stepKind(5, level); } }
         else { skip = vec3i(1 << u32(level)); skipLo = lo + (c << vec3u(u32(level))); if (STEP_KINDS) { stepKind(6, level); } }
       }
-    } else if (n.x < 0 && -n.x != skipMat && !farCrownAir(-n.x, v, level) && !(skipMat <= -2 && skipThrough(-n.x, skipMat)) && !(view.crowns && crownAir(-n.x, t, v, base, view.frac))) { m = -n.x; }
+    } else if (n.x < 0 && -n.x != skipMat && !farCrownAir(-n.x, coarseCrown) && !(skipMat <= -2 && skipThrough(-n.x, skipMat, coarseCrown)) && !(view.crowns && crownAir(-n.x, coarseCrown, t, v, base, view.frac))) { m = -n.x; }
+    if (m > 0 && coarseCrown) { m = i32((crownRow(m) >> 8u) & 255u); }
     if (STEP_KINDS && m > 0) { stepKind(7, level); } else if (STEP_KINDS && !clear && n.x == 0) { stepKind(3, level); }
     // Stored normal of the cell's block of 2³ (smooth matter), else the face. Right after a cut cell the ray went through (phase
     // 15), normal is that cell's plane normal, 1.01 long (no variable more in the walk: one cost 2 to 5 % with the smooth surface

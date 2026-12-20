@@ -25,7 +25,7 @@ use tp_scene::models::gltf::js_hypot;
 use tp_scene::models::pose::{PartFrames, Poser, decode_skeleton, multiply_q, part_pose, rotate_to, yaw_q};
 use tp_scene::models::skeleton::SkeletonData;
 use tp_scene::models::{ModelData, ModelGenerator, actor_part_specs};
-use tp_scene::{SceneDescription, SceneError};
+use tp_scene::SceneDescription;
 use tp_voxel::SparseVolume;
 
 use crate::actors::StaticWalkerQueries;
@@ -1578,12 +1578,8 @@ impl ModelActors {
             .map_err(|e| format!("Actor {id}: {e}"))?;
         let mut parts = Vec::with_capacity(part_specs.len());
         for (k, ps) in part_specs.into_iter().enumerate() {
-            let maker = ModelGenerator::new(Arc::clone(&data), Some(k), |entry| {
-                w.palette
-                    .material_index(entry)
-                    .map_err(|e| SceneError::validation(format!("unknown material '{entry}': {e}")))
-            })
-            .map_err(|e| format!("Actor {id}: {e}"))?;
+            let maker = ModelGenerator::from_palette(Arc::clone(&data), Some(k), w.palette)
+                .map_err(|e| format!("Actor {id}: {e}"))?;
             let vol = SparseVolume::from_generator(IVec3::from_array(ps.dims.unwrap_or_else(|| maker.dims())), &maker, None).painted_as(data.paint(Some(k), w.palette));
             let oid = w.objects.insert_with_key(|oid| {
                 let mut obj = VoxelObject::new(oid, ps.id, Mode::Kinematic, vol);

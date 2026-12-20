@@ -7,8 +7,9 @@ use tp_voxel::SparseVolume;
 use tp_world::VoxelWorld;
 
 /// One solid centimetre cell as drawn for this frame. Air stays empty.
-/// On a painted part, use a different world entry from its base material and avoid
-/// indices reserved by its own palette. The other cells keep their model colours.
+/// The entry refers to the world even on painted parts and regional terrain.
+/// Check `Palette::can_tint` before submitting a tint. If no equivalent entry
+/// is available the original cell stays visible and the host warns once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CellAppearance {
     /// A rigid volume (including a skinned part), or None for detailed terrain.
@@ -36,6 +37,7 @@ pub(crate) struct Appearance {
     objects: HashMap<ObjectId, Drawn>,
     changed: HashSet<ObjectId>,
     terrain: Entries,
+    warned: HashSet<u8>,
 }
 
 impl Appearance {
@@ -58,21 +60,20 @@ impl Appearance {
         {
             return None;
         }
+        let palette_changed = self.palette != world.palette.version();
         self.palette = world.palette.version();
         std::mem::swap(&mut self.requested, &mut self.previous);
 
         let mut terrain = Entries::new();
         let mut objects = HashMap::<ObjectId, Entries>::new();
         for &CellAppearance { object, cell, entry } in &self.previous {
-            if entry != 0 && world.palette.material(entry).is_none() {
-                continue;
-            }
             if let Some(id) = object {
                 objects.entry(id).or_default().insert(cell, entry);
             } else {
                 terrain.insert(cell, entry);
             }
         }
+        resolve_entries(&world.palette, None, &mut terrain, &mut self.warned);
         self.objects.retain(|&id, _| {
             let keep = objects.contains_key(&id) && world.objects.contains_key(id);
             if !keep {
@@ -80,12 +81,13 @@ impl Appearance {
             }
             keep
         });
-        for (id, cells) in objects {
+        for (id, mut cells) in objects {
             let Some(o) = world.objects.get(id) else { continue };
             if o.regional.is_some() || o.soft.is_some() || o.scatter.is_some_and(|s| s.intact(o)) {
                 continue;
             }
-            if self.objects.get(&id).is_some_and(|d| d.cells == cells && d.revision == o.revision) {
+            resolve_entries(&world.palette, Some(&o.volume), &mut cells, &mut self.warned);
+            if !palette_changed && self.objects.get(&id).is_some_and(|d| d.cells == cells && d.revision == o.revision) {
                 continue;
             }
             let volume = drawn_volume(&o.volume, &cells);
@@ -101,20 +103,99 @@ impl Appearance {
     }
 }
 
+/// Resolve once per target and distinct colour, after the last request at each cell wins.
+fn resolve_entries(palette: &tp_voxel::Palette, target: Option<&SparseVolume>, cells: &mut Entries, warned: &mut HashSet<u8>) {
+    if cells.is_empty() {
+        return;
+    }
+    let mut resolved = [None; 256];
+    cells.retain(|_, entry| {
+        if *entry == 0 {
+            return true;
+        }
+        let Some(row) = *resolved[*entry as usize].get_or_insert_with(|| palette.tint_entry(target, *entry)) else {
+            if warned.insert(*entry) {
+                eprintln!("CellAppearance: no exact row for world tint {}, leaving the cell unchanged", *entry);
+            }
+            return false;
+        };
+        *entry = row;
+        true
+    });
+}
+
+/// Hide the paint only at marked cells, even when the tint uses the paint's underlying matter.
+/// The original source and its offset stay intact. The renderer asks for colours a brick at a time.
+struct Unpainted {
+    original: Arc<tp_voxel::Paint>,
+    marks: HashMap<[i32; 3], Vec<usize>>,
+}
+
+impl tp_voxel::PaintColours for Unpainted {
+    fn palette(&self) -> &str {
+        self.original.colours.palette()
+    }
+
+    fn part(&self) -> Option<usize> {
+        self.original.colours.part()
+    }
+
+    fn colour(&self, at: glam::IVec3) -> u8 {
+        let (lo, k) = mark_index(at);
+        if self.marks.get(&lo).is_some_and(|v| v.contains(&k)) {
+            0
+        } else {
+            self.original.colours.colour(at + self.original.at)
+        }
+    }
+
+    fn colours(&self, lo: glam::IVec3, out: &mut [u8; tp_voxel::BRICK_CELLS]) {
+        self.original.colours.colours(lo + self.original.at, out);
+        if (lo & 15) == glam::IVec3::ZERO {
+            if let Some(indices) = self.marks.get(&lo.to_array()) {
+                for &k in indices {
+                    out[k] = 0;
+                }
+            }
+        } else {
+            for (k, c) in out.iter_mut().enumerate() {
+                *c = self.colour(lo + glam::IVec3::new(k as i32 & 15, k as i32 >> 4 & 15, k as i32 >> 8));
+            }
+        }
+    }
+}
+
+fn mark_index(at: glam::IVec3) -> ([i32; 3], usize) {
+    let v = at & 15;
+    ((at - v).to_array(), (v.x + 16 * v.y + 256 * v.z) as usize)
+}
+
 /// A copy only on the first effective edit. The column directory can be shared
 /// across threads and bumped by set(), so detach it before any writes.
 fn drawn_volume(source: &SparseVolume, cells: &Entries) -> Option<Arc<SparseVolume>> {
     let mut changed = None;
+    let mut marks = HashMap::<_, Vec<usize>>::new();
     for (&[x, y, z], &entry) in cells {
         let old = source.get(x, y, z);
-        if old != 0 && old != entry {
+        let unpaint = source.paint.is_some() && entry != 0;
+        if old != 0 && (old != entry || unpaint) {
             let v = changed.get_or_insert_with(|| {
                 let mut v = source.clone();
                 v.dir = None;
                 v
             });
-            v.set(x, y, z, entry);
+            if unpaint {
+                let (lo, k) = mark_index(glam::IVec3::new(x, y, z));
+                marks.entry(lo).or_default().push(k);
+            }
+            if old != entry {
+                v.set(x, y, z, entry);
+            }
         }
+    }
+    if !marks.is_empty() && let (Some(v), Some(p)) = (&mut changed, &source.paint) {
+        let colours = Arc::new(Unpainted { original: Arc::clone(p), marks });
+        v.paint = Some(Arc::new(tp_voxel::Paint { colours, at: glam::IVec3::ZERO }));
     }
     changed.map(Arc::new)
 }
@@ -167,6 +248,70 @@ mod tests {
         a.update(&world, |_| {});
         assert!(!a.changed(id));
         assert!(world.take_terrain_edits().is_empty());
+    }
+
+    #[test]
+    fn appearance_masks_offset_paint_and_restores_it_after_a_palette_change() {
+        use tp_voxel::{LookDraft, LookSpec, MaterialRef};
+        let mut p = Palette::new();
+        let base = p.world_entry("cloth").unwrap();
+        let paint = p.own_entry("shade", MaterialRef::Index(base), LookDraft::color([0.3, 0.1, 0.1]).into()).unwrap();
+        let duplicate = p.define_paint(MaterialRef::Index(base), LookSpec::Index(p.look_of(base)), Some("other-cloth")).unwrap();
+        let mut model = OwnPalette::new("sample", vec![paint]);
+        model.cells = vec![duplicate];
+        p.put_own(model).unwrap();
+        let mut v = SparseVolume::new(IVec3::new(18, 3, 4));
+        let mut source = SparseVolume::new(IVec3::new(22, 4, 6));
+        let at = IVec3::new(2, 1, 1);
+        for x in 14..18 {
+            v.set(x, 2, 3, base);
+            source.set(x + 2, 3, 4, 1);
+        }
+        let colours = Arc::new(ColourVolume { palette: "sample".into(), colours: source });
+        v.paint = Some(Arc::new(Paint { colours, at }));
+        assert_eq!(p.tint_entry(Some(&v), duplicate), Some(base));
+        let mut w = VoxelWorld::new_empty(p);
+        let id = w.add_object("cloth", Mode::Static, v, DVec3::ZERO, DQuat::IDENTITY);
+        let revision = w.objects[id].revision;
+        let live = Arc::clone(&w.objects[id].volume);
+        let mut a = Appearance::default();
+        let set = |x, entry| CellAppearance { object: Some(id), cell: [x, 2, 3], entry };
+        let draw = |out: &mut Vec<_>| out.extend([set(15, base), set(16, duplicate)]);
+        a.update(&w, draw);
+        let image = |a: &Appearance, w: &VoxelWorld| {
+            let (_, image) = tp_voxel::painted(a.volume(id, &live), &w.palette).unwrap();
+            [14, 15, 16, 17].map(|x| image.get(x, 2, 3))
+        };
+        assert_eq!(image(&a, &w), [duplicate, base, base, duplicate]);
+        assert_eq!(w.palette.look_at(a.volume(id, &live), IVec3::new(15, 2, 3)), w.palette.look(w.palette.look_of(base)));
+        let p = Arc::make_mut(&mut w.palette);
+        p.define_paint(MaterialRef::Index(base), LookSpec::Index(p.look_of(base)), Some("added")).unwrap();
+        a.update(&w, draw);
+        assert!(a.changed(id));
+        assert_eq!(image(&a, &w), [duplicate, base, base, duplicate]);
+        a.update(&w, |_| {});
+        assert_eq!(w.objects[id].revision, revision);
+        assert!(Arc::ptr_eq(a.volume(id, &live), &live));
+        assert_eq!(image(&a, &w), [duplicate; 4]);
+    }
+
+    #[test]
+    fn appearance_maps_regional_tints_and_rejects_a_missing_row() {
+        let mut p = Palette::new();
+        let region = serde_json::from_value(serde_json::json!({
+            "zone": "steppe", "entries": [{"id": "pale", "matter": "stone", "look": {"color": [0.8, 0.7, 0.5]}}]
+        })).unwrap();
+        let bytes = [("stone~0".to_owned(), 250)].into_iter().collect();
+        tp_scene::models::own::apply_regions(&[region], Some(&bytes), &mut p).unwrap();
+        let base = p.world_entry("stone").unwrap();
+        assert_eq!(p.tint_entry(None, 250), Some(base));
+        let mut a = Appearance::default();
+        let world = VoxelWorld::new_empty(p);
+        let mark = |x, entry| CellAppearance { cell: [x, 0, 0], entry, object: None };
+        let rows = a.update(&world, |out| out.extend([mark(-1, 250), mark(1, base), mark(1, 255), mark(2, 0)])).unwrap();
+        assert_eq!(rows, Entries::from([([-1, 0, 0], base), ([2, 0, 0], 0)]));
+        assert!(a.warned.contains(&255));
+        assert!(a.update(&world, |_| {}).unwrap().is_empty());
     }
 
     #[test]

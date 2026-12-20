@@ -69,6 +69,12 @@ impl OwnPalette {
         Self { id: id.into(), entries, cells: Vec::new() }
     }
 
+    pub const REGION_PREFIX: &'static str = "region:";
+
+    pub fn is_region(&self) -> bool {
+        self.id.starts_with(Self::REGION_PREFIX)
+    }
+
     /// Colour `c` (from 1).
     pub fn colour(&self, c: u8) -> Option<&OwnEntry> {
         self.entries.get(usize::from(c).checked_sub(1)?)
@@ -216,6 +222,37 @@ impl Palette {
     pub fn own_of_volume(&self, v: &SparseVolume) -> Option<(usize, &OwnPalette)> {
         let id = v.paint.as_ref()?.colours.palette();
         self.own().iter().enumerate().find(|(_, o)| o.id == id).map(|(k, o)| (k, o.as_ref()))
+    }
+
+    /// Whether a non-air world entry can be shown exactly on a volume, or on all terrain regions for `None`.
+    /// Check once per target and colour. Zero is a cutout, never a tint.
+    pub fn can_tint(&self, volume: Option<&SparseVolume>, tint: u8) -> bool {
+        self.tint_entry(volume, tint).is_some()
+    }
+
+    /// Resolve a visual override without taking a local colour's place. An occupied row can only be
+    /// substituted by a free world row with identical matter and appearance, including light response.
+    pub fn tint_entry(&self, volume: Option<&SparseVolume>, tint: u8) -> Option<u8> {
+        if tint == 0 {
+            return None;
+        }
+        let source = self.material(tint)?;
+        let model = match volume.and_then(|v| v.paint.as_deref()) {
+            Some(p) => Some(self.own_of(p.colours.palette())?),
+            None => None,
+        };
+        let free = |cell: u8| match volume {
+            Some(_) => !model.is_some_and(|o| o.cells.contains(&cell)),
+            None => !self.own().iter().any(|o| o.is_region() && o.cells.contains(&cell)),
+        };
+        if free(tint) {
+            return Some(tint);
+        }
+        let look = self.look(source.look)?;
+        self.materials().iter().enumerate().skip(1).find_map(|(i, m)| {
+            (m.matter == source.matter && free(i as u8)
+                && (m.look == source.look || self.look(m.look)?.same_appearance(look))).then_some(i as u8)
+        })
     }
 
     /// What cell `c` of volume `v` shows: its paint where it has one, else its entry's look. `None`: no matter there.
@@ -414,6 +451,90 @@ mod tests {
         assert_eq!(p.colour_of(None, cloth), p.look(p.look_of(cloth)).map(|l| l.color));
         v.paint = None;
         assert!(painted(&v, &p).is_none());
+    }
+
+    #[test]
+    fn imported_rows_must_be_complete_distinct_and_stable() {
+        let mut p = Palette::new();
+        let colours = vec![p.entry_as_own(1), p.entry_as_own(2)];
+        for bad in [vec![0, 40], vec![40, 40], vec![40], vec![40, 41, 42], vec![1, 42]] {
+            let mut model = OwnPalette::new("sample", colours.clone());
+            model.cells = bad;
+            assert!(p.put_own(model).is_err());
+            assert!(p.own().is_empty());
+        }
+        let mut repeated = p.clone();
+        let same = vec![colours[0].clone(), colours[1].clone(), colours[0].clone()];
+        repeated.put_own(OwnPalette::new("repeat", same.clone())).unwrap();
+        let names = same.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+        let rows = repeated.model_entries("repeat", &names).unwrap();
+        assert_eq!(&rows[1..4], &[1, 2, 1]);
+        assert_ne!(repeated.own()[0].cell(1), repeated.own()[0].cell(3));
+        let mut conflict = same;
+        conflict[2].matter = 2;
+        assert!(p.put_own(OwnPalette::new("repeat", conflict)).is_err());
+        let mut model = OwnPalette::new("sample", colours);
+        model.cells = vec![100, 101];
+        assert_eq!(p.put_own(model.clone()).unwrap(), 0);
+        model.cells.reverse();
+        assert!(p.put_own(model).is_err());
+        assert_eq!(p.own()[0].cells, [100, 101]);
+        let mut no_map = p.state();
+        no_map.own[0].cells.clear();
+        p.apply_state(&no_map).unwrap();
+        assert_eq!(p.own()[0].cells, [100, 101]);
+    }
+
+    #[test]
+    fn a_bad_palette_tail_never_installs_a_prefix() {
+        let mut p = Palette::new();
+        p.define_paint(MaterialRef::Id("stone"), LookSpec::Inline(red()), Some("red-finish")).unwrap();
+        p.put_own(OwnPalette::new("sample", vec![p.entry_as_own(1)])).unwrap();
+        let valid = p.state();
+        for change in 0..7 {
+            let mut bad = valid.clone();
+            match change {
+                0 => bad.looks[0].1.color[0] = 0.123,
+                1 => bad.entries[0].2 = 1,
+                2 => bad.entries[0].3 = 1,
+                3 => bad.own[0].cells[0] = 0,
+                4 => bad.own.push(bad.own[0].clone()),
+                5 => bad.entries.push(bad.entries[0].clone()),
+                _ => bad.looks.push(bad.looks[0].clone()),
+            }
+            let mut dst = if change < 3 { p.clone() } else { Palette::new() };
+            let (before, rev) = (dst.state(), dst.version());
+            assert!(dst.apply_state(&bad).is_err(), "change {change}");
+            assert_eq!(dst.state(), before);
+            assert_eq!(dst.version(), rev);
+        }
+    }
+
+    #[test]
+    fn growth_never_changes_the_light_of_a_private_row() {
+        let mut p = Palette::new();
+        let mut model = OwnPalette::new("coat", vec![p.entry_as_own(1)]);
+        let row = p.len() as u8;
+        model.cells = vec![row];
+        p.put_own(model).unwrap();
+        let before = p.state();
+        assert!(p.define_paint(MaterialRef::Id("stone"), LookSpec::Inline(red()), Some("clear")).is_err());
+        assert_eq!(p.state(), before);
+        assert_eq!(p.define_paint(MaterialRef::Id("stone"), LookSpec::Index(1), Some("plain")).unwrap(), row);
+        assert_eq!(p.light_of(row), 0);
+    }
+
+    #[test]
+    fn tints_need_an_exact_unoccupied_world_entry() {
+        let (p, _, _) = full();
+        let v = SparseVolume::new(IVec3::ONE).painted_as(Some(Arc::new(Paint { colours: Arc::new(Steps), at: IVec3::ZERO })));
+        assert!(p.world_entry("steps-c0").is_none());
+        assert!(p.world_entry("steps:steps-c0").is_none());
+        assert_eq!(p.world_entry("s-254"), Some(254));
+        assert!(p.can_tint(None, 254));
+        assert!(!p.can_tint(Some(&v), 254));
+        assert!(!p.can_tint(None, 0));
+        assert!(!p.can_tint(None, 255));
     }
 
     #[test]

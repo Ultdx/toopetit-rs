@@ -370,6 +370,11 @@ impl Palette {
         self.materials.len() > BUILT_IN || self.looks.len() > BUILT_IN
     }
 
+    /// Strict name lookup in the world table. Model and region colour names are local.
+    pub fn world_entry(&self, id: &str) -> Option<u8> {
+        self.materials.iter().position(|m| m.id == id).map(|i| i as u8)
+    }
+
     /// Physical matter index for a palette entry (falls back to `entry` if out of range).
     #[inline]
     pub fn matter_of(&self, entry: u8) -> u8 {
@@ -399,14 +404,29 @@ impl Palette {
                 }
             }
             MaterialRef::Id(id) => self
-                .materials
-                .iter()
-                .position(|m| m.id == id)
-                .map(|i| i as u8)
+                .world_entry(id)
                 // (a model's own colour: the entry its cells are in the world, `model:colour` where two models have one of that name)
                 .or_else(|| self.own_colour(id).map(|e| e.matter))
                 .ok_or_else(|| PaletteError::UnknownMaterial(id.to_owned())),
         }
+    }
+
+    /// Strict material rows for a file's colour order. Model colours are looked up only in that
+    /// model. In particular a global name containing a colon cannot shadow a private colour.
+    pub fn model_entries(&self, id: &str, names: &[String]) -> Result<[u8; 256], PaletteError> {
+        let invalid = || PaletteError::InvalidState(format!("model {id}: palette does not match model colours"));
+        let own = self.own_of(id);
+        if names.len() > 255 || own.is_some_and(|o| o.is_region() || !o.entries.iter().map(|e| &e.id).eq(names.iter())) {
+            return Err(invalid());
+        }
+        let mut rows = [0; 256];
+        for (k, name) in names.iter().enumerate() {
+            rows[k + 1] = match own {
+                Some(o) => o.entries[k].matter,
+                None => self.world_entry(name).filter(|m| *m != 0).ok_or_else(invalid)?,
+            };
+        }
+        Ok(rows)
     }
 
     /// The models' own palettes, in the order they came.
@@ -467,12 +487,37 @@ impl Palette {
             return Err(PaletteError::PaintOnAir);
         }
         if let Some(k) = self.own.iter().position(|o| o.id == own.id) {
-            return if self.own[k].entries == own.entries { Ok(k) } else { Err(PaletteError::OwnConflict(own.id)) };
+            return if self.own[k].entries == own.entries && (own.cells.is_empty() || self.own[k].cells == own.cells) {
+                Ok(k)
+            } else {
+                Err(PaletteError::OwnConflict(own.id))
+            };
         }
         // (another world's come with their places: the same in every picture of it)
         let mut own = own;
-        if own.cells.len() != own.entries.len() {
+        if own.entries.iter().any(|e| self.material(e.matter).is_none() || matches!(e.look, OwnLook::World(l) if self.look(l).is_none())) {
+            return Err(PaletteError::InvalidState(format!("unresolved entry in own palette {}", own.id)));
+        }
+        for (k, entry) in own.entries.iter().enumerate() {
+            if entry.id.is_empty() || own.entries[..k].iter().any(|e| e.id == entry.id && e != entry) {
+                return Err(PaletteError::InvalidState(format!("invalid or conflicting colour {} in {}", entry.id, own.id)));
+            }
+        }
+        // Older files omit the entire map. A partial map is never safe to infer.
+        if own.cells.is_empty() && !own.is_region() {
             own.cells = self.cells_for(&own.entries);
+        }
+        if own.cells.len() != own.entries.len() {
+            return Err(PaletteError::InvalidState(format!("incomplete cell map for {}", own.id)));
+        }
+        let mut used = [false; 256];
+        for (&cell, entry) in own.cells.iter().zip(&own.entries) {
+            if usize::from(cell) < BUILT_IN || std::mem::replace(&mut used[cell as usize], true)
+                || self.material(cell).is_some_and(|m| m.matter == cell)
+                || (own.is_region() && cell != entry.matter)
+            {
+                return Err(PaletteError::InvalidState(format!("invalid or repeated cell {cell} in {}", own.id)));
+            }
         }
         self.own.push(Arc::new(own));
         self.version += 1;
@@ -538,6 +583,17 @@ impl Palette {
         }
     }
 
+    /// A growing world may share a model row only when the rays still read the same light bits.
+    fn check_growth(&self, light: Option<u32>) -> Result<(), PaletteError> {
+        let row = u8::try_from(self.len()).map_err(|_| PaletteError::PaletteFull)?;
+        if let Some(owner) = self.own.iter().find(|o| o.cells.contains(&row))
+            && light != Some(self.light_of(row))
+        {
+            return Err(PaletteError::IncompatibleState(format!("entry {row} conflicts with the light or matter of {}", owner.id)));
+        }
+        Ok(())
+    }
+
     /// Define or resolve a painted entry combining physical `matter` with visual `look`,
     /// without creating a new physical material. Matches `materials.ts:definePaint`.
     pub fn define_paint(
@@ -547,7 +603,17 @@ impl Palette {
         id: Option<&str>,
     ) -> Result<u8, PaletteError> {
         let m_idx = self.matter_of(self.material_index_ref(matter)?);
+        let (looks, version) = (self.looks.len(), self.version);
         let l_idx = self.define_look(look)?;
+        let result = self.place_paint(m_idx, l_idx, id);
+        if result.is_err() {
+            self.looks.truncate(looks);
+            self.version = version;
+        }
+        result
+    }
+
+    fn place_paint(&mut self, m_idx: u8, l_idx: u8, id: Option<&str>) -> Result<u8, PaletteError> {
         if m_idx == 0 {
             return Err(PaletteError::PaintOnAir);
         }
@@ -574,6 +640,7 @@ impl Palette {
         }
         let base = self.materials[m_idx as usize].clone();
         let l = self.looks[l_idx as usize].clone();
+        self.check_growth(Some(l.light(&base.id)))?;
         let entry_id = id
             .map(str::to_owned)
             .unwrap_or_else(|| format!("{}+{}", base.id, l.id));
@@ -595,6 +662,7 @@ impl Palette {
 
     /// A painted entry of `matter` showing `look`, a look given whole (a region's, `apply_regions`): one of the same appearance if there is.
     pub fn define_paint_look(&mut self, matter: MaterialRef<'_>, look: Look, id: &str) -> Result<u8, PaletteError> {
+        let (looks, version) = (self.looks.len(), self.version);
         let l = match self.looks.iter().position(|x| x.same_appearance(&look)) {
             Some(i) => i as u8,
             None => {
@@ -608,7 +676,12 @@ impl Palette {
                 (self.looks.len() - 1) as u8
             }
         };
-        self.define_paint(matter, LookSpec::Index(l), Some(id))
+        let result = self.define_paint(matter, LookSpec::Index(l), Some(id));
+        if result.is_err() {
+            self.looks.truncate(looks);
+            self.version = version;
+        }
+        result
     }
 
     /// Define a custom physical material (optionally inheriting fields from `spec.base`),
@@ -781,6 +854,7 @@ impl Palette {
         if self.looks.len() >= MAX_LOOKS {
             return Err(PaletteError::LooksFull);
         }
+        self.check_growth(None)?;
         let mat_idx = self.materials.len() as u8;
         let look_idx = self.looks.len() as u8;
         m.matter = mat_idx;
@@ -816,16 +890,22 @@ impl Palette {
 
     /// Apply a [`PaletteState`] in order, refusing conflicting indices, matching `materials.ts:applyPalette`.
     pub fn apply_state(&mut self, state: &PaletteState) -> Result<(), PaletteError> {
+        // A bad tail must not leave the prefix installed. Validation is off the frame path.
+        let mut next = self.clone();
+        next.append_state(state)?;
+        *self = next;
+        Ok(())
+    }
+
+    fn append_state(&mut self, state: &PaletteState) -> Result<(), PaletteError> {
+        let mut seen = [false; 256];
         for (i, l) in &state.looks {
-            if *i < BUILT_IN || *i >= MAX_LOOKS {
+            if *i < BUILT_IN || *i >= MAX_LOOKS || std::mem::replace(&mut seen[*i], true) {
                 return Err(PaletteError::InvalidState(format!("invalid look index {i}")));
             }
             if *i < self.looks.len() {
-                if self.looks[*i].id != l.id {
-                    return Err(PaletteError::IncompatibleState(format!(
-                        "look {i} is `{}`, not `{}`",
-                        self.looks[*i].id, l.id
-                    )));
+                if self.looks[*i] != *l {
+                    return Err(PaletteError::IncompatibleState(format!("different look at {i} ({})", l.id)));
                 }
                 continue;
             }
@@ -866,16 +946,17 @@ impl Palette {
             }
         }
 
+        seen.fill(false);
         for (i, id, matter, look, own) in &state.entries {
-            if *i < BUILT_IN || *i > MAX_ENTRIES {
+            if *i < BUILT_IN || *i > MAX_ENTRIES || std::mem::replace(&mut seen[*i], true) {
                 return Err(PaletteError::InvalidState(format!("invalid entry index {i}")));
             }
             if *i < self.materials.len() {
-                if self.materials[*i].id != *id {
-                    return Err(PaletteError::IncompatibleState(format!(
-                        "entry {i} is `{}`, not `{id}`",
-                        self.materials[*i].id
-                    )));
+                let current = &self.materials[*i];
+                if current.id != *id || current.matter != *matter || current.look != *look
+                    || (*i == usize::from(*matter)) != own.is_some() || own.as_ref().is_some_and(|m| m != current)
+                {
+                    return Err(PaletteError::IncompatibleState(format!("different entry at {i} ({id})")));
                 }
                 continue;
             }
@@ -885,8 +966,14 @@ impl Palette {
                     self.materials.len()
                 )));
             }
+            if self.world_entry(id).is_some() {
+                return Err(PaletteError::EntryConflict(id.clone()));
+            }
             if let Some(mat) = own {
-                if !mat.density.is_finite() || !mat.color.iter().all(|v| v.is_finite()) {
+                self.check_growth(None)?;
+                if mat.id != *id || mat.matter != *matter || *i != usize::from(*matter) || mat.look != *look
+                    || !mat.density.is_finite() || !mat.color.iter().all(|v| v.is_finite())
+                {
                     return Err(PaletteError::InvalidState(format!("invalid material `{id}`")));
                 }
                 let l_idx = self.look_index_ref(LookRef::Index(*look))?;
@@ -896,18 +983,19 @@ impl Palette {
                 self.materials.push(entry);
                 self.version += 1;
             } else {
-                self.define_paint(MaterialRef::Index(*matter), LookSpec::Index(*look), Some(id))?;
+                let assigned = self.define_paint(MaterialRef::Index(*matter), LookSpec::Index(*look), Some(id))?;
+                if usize::from(assigned) != *i || self.matter_of(assigned) != *matter {
+                    return Err(PaletteError::InvalidState(format!("inconsistent entry {i} ({id})")));
+                }
             }
         }
         for (k, own) in state.own.iter().enumerate() {
-            let (entries, looks) = (self.materials.len(), self.looks.len());
-            if own.entries.iter().any(|e| usize::from(e.matter) >= entries || matches!(e.look, OwnLook::World(l) if usize::from(l) >= looks)) {
-                return Err(PaletteError::InvalidState(format!("own palette `{}`", own.id)));
-            }
             if self.own.get(k).is_some_and(|o| o.id != own.id) {
                 return Err(PaletteError::IncompatibleState(format!("own palette {k} is `{}`, not `{}`", self.own[k].id, own.id)));
             }
-            self.put_own(own.clone())?;
+            if self.put_own(own.clone())? != k {
+                return Err(PaletteError::InvalidState(format!("repeated own palette {}", own.id)));
+            }
         }
         Ok(())
     }

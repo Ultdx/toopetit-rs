@@ -425,7 +425,7 @@ pub fn generator_default_size(
         let id = params.get("model").and_then(Value::as_str).ok_or_else(|| SceneError::validation("model generator requires 'model'"))?;
         let data = ctx.models.and_then(|m| m.get(id)).ok_or_else(|| SceneError::validation(format!("model generator: unknown model '{id}'")))?;
         let part = params.get("part").and_then(Value::as_u64).map(|p| p as usize);
-        return crate::models::ModelGenerator::new(Arc::clone(data), part, |e| ctx.resolve_material(e)).map(|g| Some(g.dims()));
+        return crate::models::ModelGenerator::from_palette(Arc::clone(data), part, ctx.palette).map(|g| Some(g.dims()));
     }
     if kind != "prefab" {
         return Ok(None);
@@ -473,7 +473,7 @@ pub fn create_generator(
                 .and_then(|m| m.get(id))
                 .ok_or_else(|| SceneError::validation(format!("model generator: unknown model '{id}'")))?;
             let part = params.get("part").and_then(Value::as_u64).map(|p| p as usize);
-            let g = crate::models::ModelGenerator::new(Arc::clone(data), part, |e| ctx.resolve_material(e))?;
+            let g = crate::models::ModelGenerator::from_palette(Arc::clone(data), part, ctx.palette)?;
             Ok(BuiltGenerator::Custom(Arc::new(g)))
         }
         "prefab" => {

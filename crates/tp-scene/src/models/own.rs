@@ -31,7 +31,8 @@ pub fn fits_beside(base: &Palette, items: &[ScenePaletteItem]) -> bool {
         let ScenePaletteItem::Inline(e) = i else { return false };
         matches!(
             p.define_paint(MaterialRef::Id(&e.matter), e.look.as_look_spec(), Some(&e.id)),
-            Err(PaletteError::PaletteFull | PaletteError::LooksFull)
+            Err(PaletteError::PaletteFull | PaletteError::LooksFull | PaletteError::EntryConflict(_)
+                | PaletteError::LookConflict(_) | PaletteError::IncompatibleState(_))
         )
     })
 }
@@ -50,16 +51,19 @@ pub fn stamped_models(desc: &SceneDescription) -> FxHashSet<String> {
 /// The own palette of model `id` made beside `world`, its colours in their order: an entry of the scene's where it names one (`Ref`), or one
 /// painted on its matter, its look its alone.
 pub fn own_palette(id: &str, colours: &[ScenePaletteItem], world: &Palette) -> Result<OwnPalette, SceneError> {
+    if id.starts_with(REGION) {
+        return Err(SceneError::validation(format!("reserved model palette prefix in {id}")));
+    }
     let no = |e: PaletteError| SceneError::validation(format!("model {id}: palette: {e}"));
     let entries = colours.iter().map(|c| match c {
-        ScenePaletteItem::Ref(e) => Ok(world.entry_as_own(world.material_index(e.as_str()).map_err(no)?)),
+        ScenePaletteItem::Ref(e) => Ok(world.entry_as_own(world.world_entry(e).ok_or_else(|| no(PaletteError::UnknownMaterial(e.clone())))?)),
         ScenePaletteItem::Inline(e) => world.own_entry(&e.id, MaterialRef::Id(&e.matter), e.look.as_look_spec()).map_err(no),
     });
     Ok(OwnPalette::new(id, entries.collect::<Result<_, _>>()?))
 }
 
 /// The prefix of a region's palette among the own ones (`region:forest`).
-pub const REGION: &str = "region:";
+pub const REGION: &str = OwnPalette::REGION_PREFIX;
 
 /// The regions' palettes of a terrain (`docs/architecture/palette.md`, step 2). Their entries take bytes of their own, shared by all regions
 /// and kept for a matter and what light does at it: the k-th of `stone` in any region is the world's entry `stone~k`, of that matter. So a byte is
@@ -210,16 +214,16 @@ pub fn apply_regions(
     Ok(())
 }
 
-/// A model's colours as its scene writes them over its file's (`palette`): each names one of them, once.
+/// A repeated override must agree with the first definition of that colour.
 pub(super) fn check_colours(id: &str, data: &ModelData, asked: &[ScenePaintEntry]) -> Result<(), SceneError> {
-    let mut seen = FxHashSet::default();
+    let mut seen = FxHashMap::default();
     for e in asked {
         if !data.palette.contains(&e.id) {
             let some = data.palette.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
             return Err(SceneError::validation(format!("model {id}: palette: it has no colour '{}' ({some}…)", e.id)));
         }
-        if !seen.insert(e.id.as_str()) {
-            return Err(SceneError::validation(format!("model {id}: palette: '{}' twice", e.id)));
+        if seen.insert(e.id.as_str(), e).is_some_and(|first| first != e) {
+            return Err(SceneError::validation(format!("model {id}: palette: '{}' defined differently twice", e.id)));
         }
     }
     Ok(())

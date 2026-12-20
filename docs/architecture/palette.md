@@ -60,9 +60,10 @@ place it comes to.
                 "palette": [ { "id": "guard-c3", "matter": "cloth", "look": { "color": [0.5, 0.02, 0.02], "layers": [ … ] } } ] } ] }
 ```
 
-**When.** A model has a palette of its own when it says `palette` (a list, empty or not), or when the scene's entries and all its models' would
-not fit together (200, or 255 with the game's setup): then every model that is not stamped in the terrain. **A scene that fits keeps what it had, to the
-cell**: its models' colours are entries of the world.
+**When.** A model can ask for its own palette with `palette` (a list, empty or not). A scene that fits keeps its shared
+world entries. Count the regional bytes too. If the combined entries exceed the limit, models outside the terrain
+receive their own tables. Two models that disagree on a local name also get separate tables, in either load order.
+If two stamped models disagree, give the colour a common scene entry or choose distinct names.
 
 - `palette` (model): entries written as a scene's, for the colours they name; the others are the file's, on its matter.
 - A colour that the scene's `palette` names stays that entry, in the world as in the picture.
@@ -91,6 +92,31 @@ each, no limit in all (the scene's keep their 400). Four transparent colours a m
 not go through the next; one that is both is transparent alone. Seen through a pane of one model, the cells of another that have the same byte are not drawn, as
 those of the same entry behind a pane of the scene. An entry that the world takes or lays on a model after it, where a colour has its byte: the picture shows
 its matter's look there, and light does at that colour as at the entry. Vehicles read from another scene (`VehicleKit`) still take entries of the world's.
+
+### Importing and restoring rows
+
+Use `ModelGenerator::from_palette` for a loaded model. It uses `Palette::model_entries` in the file's order.
+A world entry named `model:colour` cannot take the place of a private colour. Identical definitions may occur at
+several local positions. Each keeps its position. Conflicting definitions within a model fail at load.
+The `region:` prefix belongs to regional tables.
+
+`Palette::put_own` checks the material, look, row count and cell assignments. Distinct local positions require
+distinct bytes. Older model tables can omit the entire map. A second import must match the installed definition
+and any explicit mapping. A new world entry sharing a private byte must preserve its light response.
+`Palette::apply_state` validates on a copy and installs the result only on success.
+
+### Reading coarse foliage
+
+The ray uniform includes a 1,024-byte `crownRows` table. It maps coarse terrain and stamped crown bytes to
+their source entries and carries their near and far flags. The view and light rays consult it from level 2
+(4 cm) in these trees. Other objects and fine cells keep the original world and model tables. Adding a
+private colour or a transparent world row after streaming starts leaves loaded crowns and their lighting intact.
+Ship the matching shaders with the renderer.
+
+Crown slots come from unused bytes. When they run out, the source leaf stays visible and has no separate
+far flag. Near fronds sharing a source byte can then share the fade. Define the terrain's materials before
+streaming. A new material stamped into a coarse brick at an existing crown slot would be indistinguishable
+from the older crown in that byte. Reload the scene to change those assignments.
 
 ## Step 2: regions of the terrain
 
@@ -135,7 +161,7 @@ Then the scene's 400 layers move out of their uniform, as a model's.
 
 The optional `tp_game::Game::draw_cells(&mut self, world: &tp_world::VoxelWorld, out: &mut Vec<tp_game::CellAppearance>)`
 runs once after `frame_update`. Append the complete current set, in stable order when convenient. An empty set
-restores the current source, including subsequent edits. The last valid entry for a cell wins.
+restores the current source, including subsequent edits. Resolve the last request for each cell.
 
 ```rust,ignore
 out.push(tp_game::CellAppearance { object: Some(id), cell: [2, 4, 1], entry: tint });
@@ -146,8 +172,17 @@ out.push(tp_game::CellAppearance { object: None, cell: [-11, 0, 3], entry: tint 
 Cells are centimetres from the rigid volume's local corner or, with `object: None`, from the terrain origin.
 Use an existing world entry for `tint`. Zero hides a cell. Empty space stays empty. This layer has no simulation,
 picking, save or replication state. A mark moves with its object. A caller that splits or replaces an object
-must reattach its marks. On painted volumes, choose a tint distinct from the original material and outside the
-model's `OwnPalette::cells` bytes. On terrain, avoid bytes reserved by the local region's palette.
+must reattach its marks. The override suppresses model paint only at the target, even if the tint
+is the same entry as the underlying matter.
+
+Use `Palette::world_entry(id)` for a strict world lookup. Check `Palette::can_tint(Some(volume), tint)`
+for a rigid volume or `Palette::can_tint(None, tint)` for terrain. Zero is a separate hide operation.
+Pass the original world entry to `CellAppearance`. The host calls `Palette::tint_entry` once per distinct
+tint and target when rebuilding. If the model or any terrain region uses the byte, the host looks for
+a free world row with the same matter and exact appearance. If none exists, the cell retains its
+original appearance and the host warns once per rejected byte. A palette version change triggers a
+new check even if the volume did not change.
+
 Skinned parts use the existing asynchronous mesh path. Regional objects,
 intact stamped scenery, lattice-deformed objects and cloth drawn only by the renderer are outside this hook.
 
