@@ -3449,6 +3449,7 @@ dependencies = [
 name = "tp-render"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "bytemuck",
  "glam 0.34.3",
  "naga",
@@ -3466,6 +3467,7 @@ dependencies = [
  "tp-voxel",
  "tp-world",
  "wgpu",
+ "windows",
 ]
 
 [[package]]

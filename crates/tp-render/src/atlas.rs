@@ -347,6 +347,8 @@ pub struct BrickAtlas {
     pub most_layers: u32,
     /// The bound `limit` was last given (`RenderOptions::atlas_most`): given again, it changes nothing.
     pub bound: Option<[u32; 2]>,
+    /// Soft residency target. Physical capacity remains valid for pending uploads.
+    pub(crate) automatic: Option<[u32; 2]>,
     max_data_bytes: u64,
     rows: RowAllocator,
     row_unit: Vec<i32>,
@@ -507,8 +509,9 @@ impl BrickAtlas {
             tree_ao_tex,
             light_bake_buf,
             layers,
-            most_layers: MAX_ATLAS_LAYERS,
+            most_layers: crate::video_memory::limits(&device.limits())[0].min(MAX_ATLAS_LAYERS),
             bound: None,
+            automatic: None,
             max_data_bytes,
             rows: RowAllocator::new(total_rows),
             row_unit: vec![-1; total_rows],
@@ -572,9 +575,19 @@ impl BrickAtlas {
     /// device lets a buffer be). Never under what it holds already. Its textures follow its layers: 5.5 MB a layer, 1 GB at 192.
     pub fn limit(&mut self, layers: Option<u32>, data_mb: Option<u32>, device: &wgpu::Device) {
         let device_most = device.limits().max_storage_buffer_binding_size.min(device.limits().max_buffer_size);
-        self.most_layers = layers.map_or(MAX_ATLAS_LAYERS, |l| l.clamp(INITIAL_ATLAS_LAYERS, MAX_ATLAS_LAYERS)).max(self.layers);
+        self.automatic = None;
+        let ceiling = crate::video_memory::limits(&device.limits())[0].min(MAX_ATLAS_LAYERS);
+        self.most_layers = layers.unwrap_or(ceiling).clamp(INITIAL_ATLAS_LAYERS, ceiling).max(self.layers);
         let held = (self.units.capacity() * UNIT_BYTES) as u64;
         self.max_data_bytes = data_mb.map_or(device_most, |mb| (u64::from(mb) << 20).min(device_most)).max(held);
+    }
+
+    /// Reduce admissions before growing again, without invalidating row IDs
+    /// already held by the GPU, an edit, or an in-flight batch.
+    pub(crate) fn limit_automatic(&mut self, goal: [u32; 2]) {
+        self.automatic = Some(goal);
+        self.most_layers = goal[0].max(self.layers);
+        self.max_data_bytes = (u64::from(goal[1]) << 20).max(self.data_bytes() as u64);
     }
 
     /// The rows free and those the atlas can still grow.

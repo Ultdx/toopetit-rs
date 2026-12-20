@@ -56,6 +56,7 @@ pub struct VideoSettings {
     pub most_fps: Option<f32>,
     /// The most the terrain's bricks may hold on the card: layers of 2048 bricks (32 to 192, 5.5 MB of textures each) and MB of their cells
     /// (`RenderOptions::atlas_most`; `None`: 192 and all a buffer may be, 3 GB on a card of 8 GB). Past it, the land is drawn coarser.
+    /// Use [Self::automatic_terrain_memory] for live per-adapter budgeting.
     pub terrain_memory: Option<[u32; 2]>,
 }
 
@@ -92,6 +93,12 @@ impl Default for VideoSettings {
 }
 
 impl VideoSettings {
+    /// Opt in to automatic terrain memory. The fallback is a manual pair of
+    /// layers and cell MiB, capped conservatively if no live budget is available.
+    pub fn automatic_terrain_memory(fallback: [u32; 2]) -> Option<[u32; 2]> {
+        Some(tp_render::automatic_terrain_memory(fallback))
+    }
+
     /// Told to the renderer, each held within what it can do.
     pub fn apply(&self, o: &mut RenderOptions) {
         o.post.aa_mode = self.antialiasing;
@@ -156,6 +163,17 @@ impl Drawn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_memory_and_manual_limits_reach_the_renderer() {
+        let mut options = RenderOptions::default();
+        let auto = VideoSettings::automatic_terrain_memory([96, 512]);
+        assert_eq!(auto.unwrap()[0], 0);
+        for terrain_memory in [auto, Some([64, 256]), None] {
+            VideoSettings { terrain_memory, ..Default::default() }.apply(&mut options);
+            assert_eq!(options.atlas_most, terrain_memory);
+        }
+    }
 
     /// Asked nothing, a game is drawn as it was when all of this was written in the host.
     #[test]

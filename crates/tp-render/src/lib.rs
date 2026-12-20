@@ -2,6 +2,8 @@
 //! engine for `toopetit-rs` (Phase 2 — including Phase 42 visual layers natively).
 
 pub mod atlas;
+mod video_memory;
+pub use video_memory::automatic_terrain_memory;
 
 /// Frees `value` on a thread of its own (what a large scene leaves behind takes seconds to free); inline if no thread can start.
 pub fn drop_later<T: Send + 'static>(value: T) {

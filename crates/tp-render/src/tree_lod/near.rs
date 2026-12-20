@@ -107,9 +107,19 @@ impl RenderTreeLod {
         self.rows_room = atlas.rows_room();
         let mut share = atlas.free_room_share();
         self.cell_room = usize::MAX;
-        if self.near_retention > 0 {
+        if self.near_retention > 0 || atlas.automatic.is_some() {
             self.cell_room = atlas.pages_left();
             share = share.min(atlas.page_share());
+        }
+        self.over_target = false;
+        if let Some(goal) = atlas.automatic {
+            let (rows, cells, free, over) = crate::video_memory::room(goal, atlas.used_rows(), atlas.cell_occupancy().0);
+            self.rows_room = self.rows_room.min(rows);
+            self.cell_room = self.cell_room.min(cells);
+            self.over_target = over;
+            share = share.min(free);
+        } else {
+            self.memory_scale = 1.0;
         }
         self.press(share);
     }
@@ -151,8 +161,14 @@ impl RenderTreeLod {
         let mib = (1 << 20) as f64;
         let free = atlas.rows_room();
         let pages = atlas.pages_left();
-        let limit_pages = if self.near_retention > 0 { pages } else { usize::MAX };
-        let slots = admission(free, limit_pages, self.store.modified.len(), self.in_flight.len());
+        let (limit_rows, limit_pages) = if let Some(goal) = atlas.automatic {
+            // The high-water allocation may exceed the current residency budget.
+            let (rows, cells, _, _) = crate::video_memory::room(goal, atlas.used_rows(), used);
+            (free.min(rows), pages.min(cells))
+        } else {
+            (free, if self.near_retention > 0 { pages } else { usize::MAX })
+        };
+        let slots = admission(limit_rows, limit_pages, self.store.modified.len(), self.in_flight.len());
         tell("near.pages", pages as f64);
         tell("near.page_free", atlas.page_share());
         tell("near.layers", atlas.layers() as f64);

@@ -314,6 +314,7 @@ pub struct RenderOptions {
     pub default_sun_world: bool,
     /// The most the terrain's atlas may grow to: layers of 2048 bricks (32 to 192, 5.5 MB of textures each) and MB of their cells. `None`: 192, and
     /// all a buffer may be (2 GB on a card of 8 GB: with its textures, 3 GB). Past it the tree is drawn coarser.
+    /// Use [crate::automatic_terrain_memory] for live budgeting above or below manual limits.
     pub atlas_most: Option<[u32; 2]>,
 }
 
@@ -522,6 +523,7 @@ pub struct VoxelRenderer {
     pub shaders: ShaderLibrary,
     pub timer: PassTimer,
     pub atlas: BrickAtlas,
+    video_memory: crate::video_memory::VideoMemory,
     pub tree_lod: RenderTreeLod,
     pub objects: SceneObjectsGpu,
     /// The objects as the sun's maps last saw them: their moves, edits and departures traced again there.
@@ -738,6 +740,7 @@ impl VoxelRenderer {
             shaders,
             timer,
             atlas,
+            video_memory: Default::default(),
             tree_lod,
             objects,
             shadow_boxes: Default::default(),
@@ -1067,6 +1070,8 @@ impl VoxelRenderer {
             tp_scene::terrain_carves(&built),
             self.env.view_distance as f64,
         )?;
+        // Apply both manual and automatic ceilings before the first warm-up batch.
+        self.video_memory.apply(ctx, &mut self.atlas, self.options.atlas_most);
         self.close_up.of_scene(queue, &self.lighting.contact_buf, desc, &self.palette, self.tree_lod.terrain.as_ref());
         self.ask_close(device, false)?;
         // (lying snow floor at sea level, and any initial snow depth before warm-up: phase 32.4)
@@ -1730,7 +1735,14 @@ impl VoxelRenderer {
     /// bricks waited for one, the hole drawn coarse. (The oracle's own reach, 1 to 3 m, never filled it.)
     pub fn reach_now(&self) -> f64 {
         let r = self.budget.effective_reach_m(&self.options.budget, self.options.detail_reach_m);
-        r / (1.0 + (self.tree_lod.pressure - 1.0).max(0.0))
+        r / self.tree_lod.effective_detail(1.0)
+    }
+
+    /// Emit the last OS reading and actual atlas state without polling the driver.
+    pub fn report_video_memory(&self, mut tell: impl FnMut(&str, f64)) {
+        self.video_memory.report(&self.atlas, &mut tell);
+        tell("vram.pressure", self.tree_lod.pressure);
+        tell("vram.scale", self.tree_lod.memory_scale);
     }
 
     /// Wait for any pending GPU timestamp ring slots and return the latest timings snapshot.
@@ -1873,11 +1885,7 @@ impl VoxelRenderer {
         self.tree_lod.set_snow(snow_cm, Some(camera.eye));
         // (the atlas within what the game lets it grow to)
         // (when it changes alone: what a test set by hand stays)
-        let most = self.options.atlas_most;
-        if self.atlas.bound != most {
-            self.atlas.limit(most.map(|m| m[0]), most.map(|m| m[1]), device);
-            self.atlas.bound = most;
-        }
+        self.video_memory.apply(ctx, &mut self.atlas, self.options.atlas_most);
         self.tree_lod.note_room(&self.atlas);
         // Match the projected image with extra lateral room for turns.
         self.tree_lod.near_view = Some(WarmFrustum::new(

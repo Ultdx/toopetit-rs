@@ -1165,6 +1165,10 @@ impl Running {
             for (n, v) in [("x", shaken.eye[0]), ("y", shaken.eye[1]), ("z", shaken.eye[2]), ("yaw", shaken.yaw), ("pitch", shaken.pitch)] {
                 self.frames.tell(n, v);
             }
+            if self.frames.on() && stats.frame % 15 == 0 {
+                let frames = &mut self.frames;
+                self.gpu.renderer.report_video_memory(|name, value| frames.tell(name, value));
+            }
             if self.near_report && self.frames.on() && (stats.frame % 15 == 0 || self.asks.frame_path.is_some()) {
                 let started = Instant::now();
                 let tan_x = shaken.tan_half_fov() as f64 * w as f64 / h as f64;

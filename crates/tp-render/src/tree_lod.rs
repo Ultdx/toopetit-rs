@@ -1066,6 +1066,9 @@ pub struct RenderTreeLod {
     /// hysteresis (`merge` `0.6 -> 0.92`) to drop nodes left behind the camera first; `1..=2`
     /// relaxes detail up to `2x` so the atlas never saturates or deadlocks.
     pub pressure: f64,
+    /// Extra coarsening only when the OS target fell below current occupancy.
+    pub(crate) memory_scale: f64,
+    over_target: bool,
     /// The atlas's first strain (0 to 1, not the oracle's), long before the pressure: the nodes out of the view drawn up to
     /// `UNSEEN_COARSER` times coarser, their rows given to what is seen.
     pub unseen: f64,
@@ -1262,6 +1265,8 @@ impl RenderTreeLod {
             most_parents: usize::MAX,
             sight: ([0.0; 3], 1.0, 0.0),
             pressure: 0.0,
+            memory_scale: 1.0,
+            over_target: false,
             unseen: 0.0,
             near_retention: near::profile(),
             near_reserve: 0.0,
@@ -1348,6 +1353,8 @@ impl RenderTreeLod {
         self.places_asked.clear();
         self.asked_queue.clear();
         self.pressure = 0.0;
+        self.memory_scale = 1.0;
+        self.over_target = false;
         self.unseen = 0.0;
         self.near_reserve = 0.0;
         self.pressed_at = None;
@@ -1358,7 +1365,9 @@ impl RenderTreeLod {
         self.want_queue.clear();
         (self.want_next, self.fine_next) = (0, 0);
         // (an atlas a scene before grew starts again at its first size: its rows and memory are the scene's, `ville` left 256 MB)
-        if atlas.layers() > crate::atlas::INITIAL_ATLAS_LAYERS {
+        if atlas.layers() > crate::atlas::INITIAL_ATLAS_LAYERS
+            || atlas.data_bytes() > 64 << 20
+        {
             let version = atlas.version;
             *atlas = BrickAtlas::new(&ctx.device);
             atlas.version = version + 1;
@@ -1598,17 +1607,23 @@ impl RenderTreeLod {
         } else if free_room > 0.40 {
             self.unseen = (self.unseen - 0.02).max(0.0);
         }
-        if free_room < 0.06 {
+        if self.over_target {
+            self.pressure = (self.pressure + 0.2).clamp(1.0, 2.0);
+            if self.pressure >= 1.8 {
+                self.memory_scale = (self.memory_scale + 0.125).min(4.0);
+            }
+        } else if free_room < 0.06 {
             self.pressure = (self.pressure + 0.1).min(2.0);
         } else if free_room > 0.15 {
             self.pressure = (self.pressure - 0.02).max(0.0);
+            self.memory_scale = (self.memory_scale - 0.025).max(1.0);
         }
     }
 
     /// Effective angular detail threshold incorporating atlas strain (`pressure > 1`).
     #[inline]
     pub fn effective_detail(&self, base_detail: f64) -> f64 {
-        base_detail * (1.0 + (self.pressure - 1.0).max(0.0))
+        base_detail * (1.0 + (self.pressure - 1.0).max(0.0)) * self.memory_scale
     }
 
     /// Set the snow floor elevation in terrain voxels (`sea.level` in terrain frame; `-inf` = no floor).
@@ -2783,7 +2798,7 @@ impl RenderTreeLod {
             };
             self.appearance.apply(b, &mut cells);
             // The source's packed data and masks no longer describe the staged bytes.
-            if !atlas.try_stage_brick(device, queue, row, &cells, None) && self.near_retention > 0 {
+            if !atlas.try_stage_brick(device, queue, row, &cells, None) && (self.near_retention > 0 || atlas.automatic.is_some()) {
                 if fresh {
                     self.appearance.uniform.remove(&id);
                     atlas.release_row(row);
@@ -2869,7 +2884,7 @@ impl RenderTreeLod {
                     let known_arg = known_entry
                         .as_ref()
                         .map(|k| (k.words.as_slice(), k.packed.as_deref()));
-                    if !atlas.try_stage_brick(device, queue, row, brick, known_arg) && self.near_retention > 0 {
+                    if !atlas.try_stage_brick(device, queue, row, brick, known_arg) && (self.near_retention > 0 || atlas.automatic.is_some()) {
                         // Other uploads can consume a page after admission.
                         // Keep the last complete parent until the retry succeeds.
                         if fresh {
