@@ -6765,3 +6765,25 @@ remain separate. See [characters](docs/architecture/characters.md).
   adapter reporting 8,006 MiB qualifies for 192/1024 when the margin
   permits. A 1/64 tolerance missed that case. Two opt-in timing benches
   stayed disabled. No full workspace run or engine GPU timing series.
+
+## Projected sea facets
+
+- Filter the sea's optical slopes over the projected water footprint.
+  The old cross-view factor of 0.7 with only 10% of the squared longitudinal
+  extent retained a near-full simplex slope on some grazing views. Keep
+  that footprint close to the eye. At range use both axes for the noise
+  derivatives while the twelve swell components keep their own headings.
+  Vertex heights, buoyancy, wind inputs, shore foam, water junctions and
+  the other four water passes are unchanged.
+- The first filter left oblique views too smooth. Transfer part of the
+  unresolved energy to broad wind-driven facets where the projected
+  pixel can still resolve them. Keep total reference slope variance by
+  subtracting the group power from the solar roughness contribution.
+- Eleven focused CPU water tests passed, including Naga validation of
+  all five passes. At 720 lines and 70 degrees vertical field of view,
+  slope weights for the first band at 300 m / 18 degrees and 700 m /
+  50 degrees changed from 0.933 and 1.000 to 0 and 0.048. At 300 m /
+  50 degrees the finer band changed from 0.901 to 0. At 18 degrees
+  the broad group weights are 0.650, 0.262 and 0 at 300, 700 and
+  1,200 m respectively. These are centre-ray filter checks, independent
+  of temporal reconstruction. No full workspace or engine GPU timing run.

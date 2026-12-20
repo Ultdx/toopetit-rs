@@ -162,6 +162,15 @@ per 1080 lines of image height.
   remaining 1 − f² widens the solar glint. A short optical roller appears within 6 m of shore where
   the swell approaches land. Its crest contributes to the local foam set by `water.sea.foam`.
   This roller adds no displacement to the physical wave or the mesh.
+- The sea keeps its close optical filter within 60 m. Between 60 and 160 m
+  the fragment pass approaches a full projected pixel where the cross-view
+  width goes from 7 to 26 cm. Isotropic slopes use both axes of the projected
+  pixel, with an earlier cutoff than the directional swell. At grazing angles
+  a broader wind-driven group can take up to 0.65 squared of the unresolved
+  variance of the first band. The rest widens the solar glint. Its domain
+  and integrated drift scale equally, so movement stays in world space.
+  The group fades out when it too falls below the pixel or the view steepens
+  past 40 degrees. No new scene setting or renderer binding is needed.
 - Lakes use smaller ripples and omit beach lapping. The sea uses this same still-water ripple field
   at zero distance from shore and reaches full exposure at 6 m, leaving the optical roller local.
 - A standing river turns through the bisector at each bend. Both sides share the average signed
