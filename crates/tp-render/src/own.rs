@@ -93,8 +93,11 @@ pub fn own_tables(palette: &Palette, first_tile: usize, aliases: &[(u8, u8)], re
                 OwnLook::World(l) => i32::from(*l),
             };
         }
+        // A model can join a running world after the terrain picked its aliases.
         for &(orig, alias) in aliases {
-            words[table + usize::from(alias)] = words[table + usize::from(orig)];
+            if !own.cells.contains(&alias) {
+                words[table + usize::from(alias)] = words[table + usize::from(orig)];
+            }
         }
         at.push(table as u32);
     }
@@ -119,14 +122,13 @@ pub fn write_region_map(t: &mut OwnTables, cells: &[u8]) {
     }
 }
 
-/// The bytes for the crowns' aliases (a row of `P.entries` each, the leaf's own flagged), in the order they are taken: from the last one over the
-/// world's entries, those of no model's colour first (the leaf's row would be read for that colour), the last eight, which tell light what is
-/// clear and what glows (`Palette::light_of`), at the end.
+/// Crown aliases need an unused row of `P.entries`. Leave model colours alone and prefer rows below those
+/// that tell light what is clear and what glows. With no spare row the renderer keeps the original leaf entry.
 pub fn alias_slots(palette: &Palette) -> Vec<u8> {
     let mut held = [false; 256];
     palette.own().iter().flat_map(|o| &o.cells).for_each(|&c| held[usize::from(c)] = true);
-    let mut slots: Vec<u8> = (palette.len().min(254) as u8..=254).rev().collect();
-    slots.sort_by_key(|&m| if palette.light_of(m) != 0 || m >= 248 { 2 } else { u8::from(held[usize::from(m)]) });
+    let mut slots: Vec<u8> = (palette.len()..255).rev().filter(|&m| !held[m]).map(|m| m as u8).collect();
+    slots.sort_by_key(|&m| m >= 248 || palette.light_of(m) != 0);
     slots
 }
 
@@ -134,6 +136,35 @@ pub fn alias_slots(palette: &Palette) -> Vec<u8> {
 mod tests {
     use super::*;
     use tp_voxel::{LookDraft, LookSpec, MaterialRef, OwnPalette};
+
+    #[test]
+    fn crowns_keep_their_source_when_a_region_fills_the_palette() {
+        for pinned in [254, 255] {
+            let mut p = Palette::new();
+            let region = serde_json::from_value(serde_json::json!({
+                "zone": "ridge", "entries": [{"id": "rock", "matter": "stone", "look": {"color": [0.7, 0.6, 0.5]}}]
+            })).unwrap();
+            let bytes = [("stone~0".to_owned(), pinned)].into_iter().collect();
+            tp_scene::models::own::apply_regions(&[region], Some(&bytes), &mut p).unwrap();
+            assert_eq!(p.len(), usize::from(pinned) + 1);
+            let colours = [[0.08, 0.04, 0.01], [0.5, 0.2, 0.1]].into_iter().enumerate()
+                .map(|(i, rgb)| p.own_entry(&format!("paint{i}"), MaterialRef::Id("cloth"), LookSpec::Inline(LookDraft::color(rgb))).unwrap())
+                .collect();
+            let model = p.put_own(OwnPalette::new("coat", colours)).unwrap();
+            assert_eq!(p.own()[model].cells, [pinned, pinned - 1]);
+            assert_eq!(p.own()[0].cells, [pinned]);
+
+            let leaf = p.material_index("foliage").unwrap();
+            let slot = alias_slots(&p).into_iter().next().unwrap_or(leaf);
+            let layout = Some(RegionLayout::over([0.; 2], [4.; 2], 2, 2.));
+            let original = own_tables(&p, 0, &[], layout);
+            let actual = own_tables(&p, 0, &[(leaf, slot)], layout);
+            assert_eq!(actual.words[actual.at[model] as usize + 254], original.words[original.at[model] as usize + 254]);
+            assert_eq!(actual.words, original.words, "both the regional look and the model's colours survive");
+            assert_eq!(slot, leaf, "the crown still refers to the source foliage");
+            assert_eq!(actual.words[actual.at[0] as usize + usize::from(slot)], i32::from(p.look_of(leaf)));
+        }
+    }
 
     #[test]
     fn a_crowns_alias_keeps_off_the_models_colours() {
@@ -146,9 +177,17 @@ mod tests {
             .collect();
         p.put_own(OwnPalette::new("who", entries)).unwrap();
         let (slots, cells) = (alias_slots(&p), &p.own()[0].cells);
-        let off = slots.iter().take_while(|m| !cells.contains(m)).count();
-        assert_eq!(off, 248 - usize::from(first) - 40, "every byte of no colour first");
-        assert!(slots[off..off + 40].iter().all(|m| cells.contains(m)));
+        assert_eq!(slots.len(), 255 - usize::from(first) - 40);
+        assert!(slots.iter().all(|m| !cells.contains(m)));
         assert!(slots[slots.len() - 7..].iter().all(|&m| m >= 248));
+
+        // The terrain may already hold byte 247 if the model arrived later.
+        let leaf = p.material_index("foliage").unwrap();
+        let original = own_tables(&p, 0, &[], None);
+        let actual = own_tables(&p, 0, &[(leaf, 247), (leaf, slots[0])], None);
+        let table = actual.at[0] as usize;
+        assert!(cells.contains(&247));
+        assert_eq!(actual.words[table + 247], original.words[table + 247]);
+        assert_eq!(actual.words[table + usize::from(slots[0])], i32::from(p.look_of(leaf)));
     }
 }

@@ -6787,3 +6787,18 @@ remain separate. See [characters](docs/architecture/characters.md).
   the broad group weights are 0.650, 0.262 and 0 at 300, 700 and
   1,200 m respectively. These are centre-ray filter checks, independent
   of temporal reconstruction. No full workspace or engine GPU timing run.
+
+## Crown aliases and model colours
+
+- A palette with a regional byte pinned at 254 or 255 has no space left
+  through byte 254. Clamping the first free row to 254 still handed that
+  row to the first crown. In the regression scene a model read foliage
+  look 16 there instead of its own look 257.
+- Take only spare rows outside all model colours. On exhaustion use the
+  source leaf entry as before, without a separate far-crown flag. Preserve
+  the paint of a model added after the terrain picked its aliases too.
+  World bytes, regional assignments and shaders are unchanged.
+- Seven focused CPU checks passed. They cover both pinned limits, private
+  colours, a late model, spare foliage aliases, mask fallback and Naga
+  validation of both terrain and lighting variants and the canopy mask.
+  No full workspace or GPU run.
