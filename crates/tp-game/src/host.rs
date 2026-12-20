@@ -374,6 +374,7 @@ struct Asks {
     quit: bool,
     events: Vec<GameEvent>,
     capture: Option<bool>,
+    frame_path: Option<PathBuf>,
     sun_hour: Option<Option<f32>>,
     /// The plants shaken this frame (`shake_plants`).
     plant_shakes: Vec<(DVec3, f64, f64)>,
@@ -463,6 +464,12 @@ impl GameContext<'_> {
     /// An event of the game's own (a tool's blast), handed back with the world's at the next frame.
     pub fn event(&mut self, e: GameEvent) {
         self.asks.events.push(e);
+    }
+    /// Save this frame before the interface, without ending the session. Last request wins.
+    /// For visual tests, set `TP_FRAME_CAPTURE=1` before opening the window to read its
+    /// image directly where supported. Readback can delay the next frame.
+    pub fn capture_frame(&mut self, path: impl Into<PathBuf>) {
+        self.asks.frame_path = Some(path.into());
     }
     /// Request capturing (`true`) or releasing (`false`) the mouse cursor (e.g. when opening/closing UI menus).
     pub fn set_cursor_captured(&mut self, captured: bool) {
@@ -583,6 +590,46 @@ struct Running {
     last: Instant,
     frames: crate::frames::Frames,
     shot: Option<(PathBuf, Instant)>,
+    frames_out: FrameWriter,
+    near_report: bool,
+}
+
+/// A single encoder bounds the pending work and drains on session close.
+#[derive(Default)]
+struct FrameWriter(Option<std::thread::JoinHandle<()>>);
+
+impl Drop for FrameWriter {
+    fn drop(&mut self) {
+        if let Some(worker) = self.0.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+impl FrameWriter {
+    fn save(&mut self, target: &tp_render::OffscreenTarget, ctx: &GpuContext, path: PathBuf) {
+        let mut pixels = match target.read_rgba8(ctx) {
+            Ok(pixels) => pixels,
+            Err(e) => {
+                eprintln!("frame readback failed: {e}");
+                return;
+            }
+        };
+        let (w, h, format) = (target.width, target.height, target.format);
+        if let Some(worker) = self.0.take() {
+            let _ = worker.join();
+        }
+        self.0 = Some(std::thread::spawn(move || {
+            if matches!(format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb) {
+                for pixel in pixels.chunks_exact_mut(4) {
+                    pixel.swap(0, 2);
+                }
+            }
+            if let Err(e) = tp_render::context::write_png(&path, w, h, &pixels) {
+                eprintln!("frame not saved: {e}");
+            }
+        }));
+    }
 }
 
 /// A server being joined: on a thread of its own, its welcome waited for.
@@ -641,8 +688,12 @@ impl Gpu {
         let format = caps.formats.iter().copied().find(|f| !f.is_srgb()).unwrap_or(caps.formats[0]);
         let fastest = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) { wgpu::PresentMode::Mailbox } else { wgpu::PresentMode::AutoVsync };
         let present_mode = shown_by(options.settings.video.sync, fastest);
+        let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        if std::env::var("TP_FRAME_CAPTURE").as_deref() == Ok("1") && caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
+            usage |= wgpu::TextureUsages::COPY_SRC;
+        }
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage,
             format,
             width: size.width.max(1),
             height: size.height.max(1),
@@ -877,6 +928,8 @@ impl Running {
             last: Instant::now(),
             frames: crate::frames::Frames::new(),
             shot,
+            frames_out: FrameWriter::default(),
+            near_report: std::env::var("TP_NEAR_REPORT").as_deref() == Ok("1"),
         }))
     }
 
@@ -1112,6 +1165,33 @@ impl Running {
             for (n, v) in [("x", shaken.eye[0]), ("y", shaken.eye[1]), ("z", shaken.eye[2]), ("yaw", shaken.yaw), ("pitch", shaken.pitch)] {
                 self.frames.tell(n, v);
             }
+            if self.near_report && self.frames.on() && (stats.frame % 15 == 0 || self.asks.frame_path.is_some()) {
+                let started = Instant::now();
+                let tan_x = shaken.tan_half_fov() as f64 * w as f64 / h as f64;
+                let frames = &mut self.frames;
+                self.gpu.renderer.tree_lod.report_near(shaken.yaw, tan_x, |name, v| frames.tell(name, v));
+                self.frames.tell("near.ms", started.elapsed().as_secs_f64() * 1e3);
+            }
+        }
+        if let Some(path) = self.asks.frame_path.take() {
+            let direct = self.gpu.config.usage.contains(wgpu::TextureUsages::COPY_SRC);
+            let target = if direct {
+                tp_render::OffscreenTarget {
+                    width: w,
+                    height: h,
+                    format: self.gpu.config.format,
+                    texture: output.texture.clone(),
+                    view: view.clone(),
+                }
+            } else {
+                let target = tp_render::OffscreenTarget::with_format(&self.gpu.ctx.device, w, h, self.gpu.config.format);
+                let _ = self.gpu.renderer.render_frame(&self.gpu.ctx, &shaken, &target.view, w, h, time);
+                target
+            };
+            self.frames_out.save(&target, &self.gpu.ctx, path);
+            self.frames.tell("capture", 1.0);
+            self.frames.tell("capture.direct", f64::from(u8::from(direct)));
+            self.frames.mark("capture.ms");
         }
         // (the shot: the same frame drawn again offscreen, the interface over it with `shot_ui`)
         let shot = self.shot.take_if(|(_, at)| Instant::now() >= *at).map(|(path, _)| {

@@ -51,6 +51,7 @@ const LATE_MOST: usize = 256;
 const LOOK_FOR: std::time::Duration = std::time::Duration::from_micros(700);
 const ASK_AGAIN_MS: u128 = 1000;
 const UNSEEN_FROM: f64 = 400.0;
+mod near;
 /// Default angular threshold factor (`TREE_DETAIL = 2.0` pixels at 890p, 48 deg vertical FOV).
 pub const DEFAULT_DETAIL_RAD: f64 = 0.002003; // 2 * tan(24 deg) / 890 * 2.0
 
@@ -1067,6 +1068,7 @@ pub struct RenderTreeLod {
     /// The atlas's first strain (0 to 1, not the oracle's), long before the pressure: the nodes out of the view drawn up to
     /// `UNSEEN_COARSER` times coarser, their rows given to what is seen.
     pub unseen: f64,
+    near_retention: bool,
     pressed_at: Option<Instant>,
     /// The nodes edits wrote, in the order written: given their rows before the other modified nodes (the oracle's `modified`, a
     /// `Set` in insertion order, the edited ones first; the port drained a hash set, a dig's nodes waiting behind any others).
@@ -1257,6 +1259,7 @@ impl RenderTreeLod {
             sight: ([0.0; 3], 1.0, 0.0),
             pressure: 0.0,
             unseen: 0.0,
+            near_retention: near::enabled(),
             pressed_at: None,
             edited_first: Vec::new(),
             sent: VecDeque::new(),
@@ -1424,25 +1427,10 @@ impl RenderTreeLod {
     pub fn shown_at(&self, p: [f64; 3]) -> Option<(u8, u8)> {
         let rt = self.terrain.as_ref()?;
         let v = [0, 1, 2].map(|a| ((p[a] - rt.origin[a]) * 100.0).floor() as i32);
-        let root = v.map(|c| c.div_euclid(rt.root_size_voxels()));
-        let s = rt.slots;
-        let slot = (root[0].rem_euclid(s[0]) + s[0] * (root[1].rem_euclid(s[1]) + s[1] * root[2].rem_euclid(s[2]))) as usize;
-        if rt.slot_coords.get(slot).copied().flatten() != Some(root) {
-            return None;
-        }
-        let (mut id, mut k) = (*self.store.roots.get(slot)? as usize, rt.root_level);
-        loop {
-            let child = *self.tree_table.get(id * 4 + 1)?;
-            if k == 0 || child <= 0 {
-                let x = self.tree_table[id * 4];
-                let at = v.map(|c| ((c >> k) & 15) as usize);
-                let matter = if x < 0 { -x as u8 } else if x > 0 { self.store.cell(id, at[0] + 16 * at[1] + 256 * at[2])? } else { 0 };
-                return Some((k, matter));
-            }
-            let o = v.map(|c| ((c >> (k + 3)) & 1) as usize);
-            id = child as usize + o[0] + 2 * o[1] + 4 * o[2];
-            k -= 1;
-        }
+        let (id, k, row) = self.displayed_node(rt, v)?;
+        let at = v.map(|c| ((c >> k) & 15) as usize);
+        let matter = if row < 0 { -row as u8 } else if row > 0 { self.store.cell(id, at[0] + 16 * at[1] + 256 * at[2])? } else { 0 };
+        Some((k, matter))
     }
 
     /// The terrain's rows in the atlas (a bench's diagnostic): by level, those within `near_m` of `eye`, those before it in the
@@ -2275,11 +2263,11 @@ impl RenderTreeLod {
             let dot_fwd = (cc[0] * wfwd[0] + cc[1] * wfwd[1] + cc[2] * wfwd[2]) / cc_len;
             let behind = dot_fwd < 0.25 && d2 > size * size;
             // (short of rows: out of the view as if that much farther, for its children to come as for them to go)
-            let g = if behind && d > UNSEEN_FROM { walk.unseen } else { 1.0 };
+            let child = self.store.child[id];
+            let g = near::factor(self.near_retention, d, behind, child != 0, walk.unseen, self.pressure);
             let lod_d = (d - detail_reach_voxels / g).max(1e-3);
             let r2 = (cell * cell) / (lod_d * lod_d) / (f * f * g * g);
 
-            let child = self.store.child[id];
             if child != 0 {
                 if r2 < join2 {
                     // (merged where it stands, its subtree's rows released at `sync_nodes`)
@@ -2308,7 +2296,8 @@ impl RenderTreeLod {
             let soil = self.store.open[id] == 3;
             let seen_only = soil || self.store.kind[id] > 0;
             let near_limit = if buried { near_buried2 } else { near2 };
-            let is_far = d2 > near_limit;
+            let is_far = d2 > near_limit && !(self.near_retention && !buried && self.store.kind[id] < 0
+                && near::anticipate(d, r2, split2, self.unseen, self.pressure));
             let asked_recently = rt
                 .ray_asked
                 .get(&id)
