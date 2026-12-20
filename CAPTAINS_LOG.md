@@ -6611,7 +6611,8 @@ remain separate. See [characters](docs/architecture/characters.md).
 ## Local residency and repeatable view changes
 
 - `TP_NEAR_RETENTION` accepts 0 (baseline), 1 (shorter protection),
-  2 (longer protection) or 3 (protected core). The runtime choice overrides the build-time
+  2 (longer protection), 3 (protected core) or 4 (ray demand outside the
+  core). The runtime choice overrides the build-time
   value. Without either, the policy is off. This is separate from the
   canopy and the frame budget. It does not change ray precision or the
   atlas limits.
@@ -6637,7 +6638,12 @@ remain separate. See [characters](docs/architecture/characters.md).
   Existing splits last longer than speculative requests for new children.
   At maximum retreat this profile too returns to the ordinary off-screen
   penalty. This protects the working set without pinning arbitrary trees.
-- Modes 1 to 3 reserve a full 4 KiB page per potential child, even if a
+- Mode 4 keeps the same retention and pressure rules as mode 3. During
+  live updates, new surface splits beyond the 12 m core follow recent
+  ray requests or the existing gross-error catch-up threshold. This
+  cuts speculative work, at the cost of a possible delay on a first
+  view. Returning to a previously refined area is a separate case.
+- Modes 1 to 4 reserve a full 4 KiB page per potential child, even if a
   compressible brick would only need one or two of the eight 512-byte
   units. Holes on different pages cannot hold a full brick. Count whole
   pages still available through growth, subtract the same allowances for
@@ -6690,7 +6696,7 @@ remain separate. See [characters](docs/architecture/characters.md).
   enabled, `capture=1`, `capture.direct` and `capture.ms` identify such
   frames. Readback can delay presentation, and a single PNG encoder
   bounds outstanding work. Do not mix capture runs with timing runs.
-- Fourteen targeted CPU tests covered margins, allocation, saturation fallback,
+- Fifteen targeted CPU tests covered margins, allocation, saturation fallback,
   retention and frame budgets. Four projection and video settings tests
   covered the host build.
   No full workspace run, GPU timing series or automated visual comparison

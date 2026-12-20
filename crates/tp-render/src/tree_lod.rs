@@ -2308,8 +2308,9 @@ impl RenderTreeLod {
             let soil = self.store.open[id] == 3;
             let seen_only = soil || self.store.kind[id] > 0;
             let near_limit = if buried { near_buried2 } else { near2 };
-            let is_far = d2 > near_limit && !(self.near_retention > 0 && !buried && self.store.kind[id] < 0
-                && near::anticipate(d, r2, split2, self.unseen, self.pressure));
+            let is_far = near::demand_only(self.near_retention, d, buried)
+                || (d2 > near_limit && !(self.near_retention > 0 && !buried && self.store.kind[id] < 0
+                    && near::anticipate(d, r2, split2, self.unseen, self.pressure)));
             let asked_recently = rt
                 .ray_asked
                 .get(&id)

@@ -6,7 +6,7 @@ const KEEP: f64 = 5000.0;
 const INNER: f64 = 1200.0;
 
 pub(super) fn profile() -> u8 {
-    let parse = |s: &str| s.parse::<u8>().ok().filter(|n| *n <= 3);
+    let parse = |s: &str| s.parse::<u8>().ok().filter(|n| *n <= 4);
     std::env::var("TP_NEAR_RETENTION").ok().as_deref().and_then(parse)
         .or_else(|| option_env!("TP_NEAR_RETENTION").and_then(parse)).unwrap_or(0)
 }
@@ -54,7 +54,7 @@ pub(super) fn factor(profile: u8, d: f64, behind: bool, split: bool, unseen: f64
         (true, 2) => outer * 0.33,
         _ => outer * 0.18,
     };
-    let retreat = if profile == 3 {
+    let retreat = if profile >= 3 {
         // Spend the first three quarters of retreat on the outer rings.
         // Prefer reusing an existing split over warming an unseen branch.
         let ring = ((d - INNER) / 1600.0).clamp(0.0, 1.0);
@@ -86,6 +86,14 @@ impl Samples {
         self.cm += 1 << k;
         self.late += usize::from(k > 0 && (1 << k) as f64 > goal);
     }
+}
+
+/// In demand mode use the ordinary ray and gross-error path outside
+/// the core. Only admission changes. Already split nodes still use the
+/// full retention radius, independently of camera orientation.
+#[inline]
+pub(super) fn demand_only(profile: u8, d: f64, buried: bool) -> bool {
+    profile == 4 && !buried && d > INNER
 }
 
 /// A single split can cost eight rows and eight uncompressed cell pages.
@@ -302,7 +310,7 @@ mod tests {
             r = reserve(r, 0.01, 2.0);
         }
         assert_eq!(r, 1.0);
-        for profile in [1, 2, 3] {
+        for profile in [1, 2, 3, 4] {
             for d in [401.0, 650.0, 1000.0, 2500.0, 4500.0] {
                 assert_eq!(factor(profile, d, true, true, 4.0, 2.0, r), 4.0);
                 assert_eq!(factor(profile, d, false, true, 4.0, 2.0, r), 1.0);
@@ -337,6 +345,23 @@ mod tests {
             }
         }
         assert!(factor(3, 900.0, true, true, 4.0, 2.0, 0.9) > 1.0);
+    }
+
+    #[test]
+    fn demand_mode_waits_for_rays_without_releasing_previous_splits() {
+        for d in [400.0, 1000.0, 1200.0, 1201.0, 2000.0, 2500.0, 5000.0] {
+            assert_eq!(demand_only(4, d, false), d > INNER);
+            assert!(!demand_only(4, d, true));
+            for mode in 0..4 {
+                assert!(!demand_only(mode, d, false));
+            }
+            for reserve in [0.0, 0.25, 0.75, 1.0] {
+                assert_eq!(
+                    factor(4, d, true, true, 4.0, 2.0, reserve),
+                    factor(3, d, true, true, 4.0, 2.0, reserve)
+                );
+            }
+        }
     }
 
     #[test]
