@@ -6701,3 +6701,67 @@ remain separate. See [characters](docs/architecture/characters.md).
   covered the host build.
   No full workspace run, GPU timing series or automated visual comparison
   was performed by the engine tests.
+
+## Automatic terrain residency
+
+- Set `VideoSettings::terrain_memory` to
+  `VideoSettings::automatic_terrain_memory([96, 512])` or
+  `RenderOptions::atlas_most` to
+  `Some(tp_render::automatic_terrain_memory([96, 512]))`.
+  The argument is a fallback in layers and cell MiB. Zero layers tag the
+  automatic option. The short form `Some([0, mib])` uses 96 fallback
+  layers. Existing positive pairs stay manual. `None` keeps the standard
+  device-limited defaults. Manual and automatic limits apply before
+  warm-up and follow changes on the next rendered frame.
+- On Windows, query the local segment of the active DXGI adapter at
+  activation and about once a second during rendering. Direct3D 12
+  supplies its adapter directly. Vulkan 1.1 supplies the adapter LUID
+  and node mask when valid. Never pick another adapter by model name.
+  Without a reliable reading, cap fallback at 96 layers and 512 MiB on
+  discrete adapters or 64 and 256 elsewhere. A lost reading cannot
+  increase a previous target. A valid zero budget requests the minimum.
+- Dedicated capacity classes allow up to 1/32 for firmware reservations.
+  The nominal 4, 6, 8, 12, 16 and 24 GiB classes allow up to
+  64/384, 112/640, 192/1024, 320/1792, 544/2048 and 896/3328.
+  These are growth ceilings. Each layer holds 2,048 rows with 5.53125
+  MiB of fixed payload. A full uncompressed layer needs at most 8 MiB
+  of cells. Texture dimensions, array layers, buffer and binding sizes
+  can reduce the target, including the 2 MiB per layer lighting buffer.
+  The largest preset stays below 2^21 rows and fits the 24-bit hit index.
+- Use the process budget minus estimated other usage and reserve 1/8
+  of the budget, bounded to 512-1,536 MiB. Growth allows room for a
+  duplicate allocation. Existing capacity can be reused without copying.
+  Cut after two lower readings or immediately on a failed reading or
+  less than 512 MiB of headroom. Recover only the common capacity of
+  five consecutive higher readings.
+- Reserve rows and whole cell pages for edits, dirty nodes and pending
+  jobs even with the standard retention profile. Tighten pruning when
+  residents exceed a reduced target. Keep rows and uploads valid while
+  the tree sheds detail. The target controls admission. Existing textures
+  and buffers keep their high-water sizes until the next scene load, when
+  a grown atlas is replaced. Driver reclamation can lag the last GPU use.
+  This policy cannot guarantee a lower physical footprint mid-scene.
+- With `TP_FRAMES`, every fifteenth frame reports `vram.*` in MiB
+  except counts, flags, scales and time. `auto`, `source` (1 for DXGI),
+  `integrated` (including unknown devices), `capacity`, `budget`, `used`
+  and `available` describe the last sample. Available is the remaining
+  per-process budget. `target_layers`, `target_mib` and `target_total`
+  describe the decision, `cap_layers` and `cap_mib` the automatic hardware
+  limits, `max_layers` and `max_mib` the physical ceilings. `layers`,
+  `cell_mib` and `allocated` estimate storage held before driver overhead,
+  while `rows` and `used_mib` track actual occupancy. `pressure` and
+  `scale` describe the ordinary and emergency adjustments. The optional
+  `near.admit` and `near.full` also respect the lower residency target.
+- For a reproducible pressure test, set `TP_FRAMES` and
+  `TP_VRAM_TEST=25:40:3072` in automatic mode. This lowers the sampled
+  budget to at most 3,072 MiB for seconds [25, 40) of `vram.t`, measured
+  from automatic activation including warm-up. `applied` and `simulated`
+  identify the effective budget and whether it was reduced. The test
+  leaves the driver untouched and never raises a real limit.
+- 39 focused CPU checks passed: 18 renderer checks for budgeting,
+  residency, full pages, retention and canopy, 5 host checks for the
+  settings API and projection, 13 scene checks for tiled heights and
+  placement, and 3 world checks for relief queries. The synthetic 8 GiB
+  adapter reporting 8,006 MiB qualifies for 192/1024 when the margin
+  permits. A 1/64 tolerance missed that case. Two opt-in timing benches
+  stayed disabled. No full workspace run or engine GPU timing series.
