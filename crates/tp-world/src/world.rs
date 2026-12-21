@@ -307,6 +307,8 @@ pub struct VoxelWorld {
     /// The objects made for this world's own view alone (a tool in a character's hand, `add_held_object`): never sent to the others
     /// (`tp-net`), and on a mirror their commands applied here only.
     pub visual_objects: FxHashSet<ObjectId>,
+    /// View-local pose timing. Independent of replication and physics.
+    frame_poses: FxHashSet<ObjectId>,
     /// The hour of the day the world is drawn at (`Command::SunHour`; `None`: the scene's).
     pub sun_hour: Option<f32>,
     /// The blasts set off by a command, with whose (`command_player`; `""` the local player's, `"server"` a mirror's other players'):
@@ -390,6 +392,7 @@ impl VoxelWorld {
             rules_saved: None,
             mirror: None,
             visual_objects: FxHashSet::default(),
+            frame_poses: FxHashSet::default(),
             sun_hour: None,
             blast_notices: Vec::new(),
             net_more: None,
@@ -1141,9 +1144,28 @@ impl VoxelWorld {
         oid
     }
 
+    /// Mark a moving object's pose as already evaluated for display time.
+    /// Call once after creation when updating it in the frame callback.
+    /// The mark is local to this view and lasts until removal. It changes
+    /// neither simulation nor replication. Missing and static IDs return false.
+    pub fn mark_at_frame(&mut self, oid: ObjectId) -> bool {
+        if self.objects.get(oid).is_none_or(|o| o.mode == Mode::Static) {
+            return false;
+        }
+        self.frame_poses.insert(oid);
+        true
+    }
+
+    /// The local frame callback or a remote pose sampler has already
+    /// advanced this object to the time of the displayed image.
+    pub fn pose_at_frame(&self, oid: ObjectId) -> bool {
+        self.frame_poses.contains(&oid) || self.mirror.as_ref().is_some_and(|m| m.at_frame.contains(&oid))
+    }
+
     /// Remove an object and its physics/static registrations cleanly.
     pub fn remove_object(&mut self, oid: ObjectId) {
         self.visual_objects.remove(&oid);
+        self.frame_poses.remove(&oid);
         if let Some(m) = self.mirror.as_mut() {
             m.at_frame.remove(&oid);
         }

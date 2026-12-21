@@ -11,6 +11,26 @@ use tp_render::{Camera, GpuContext, SeaMapData, VoxelRenderer};
 use tp_world::VoxelWorld;
 use web_time::Instant;
 
+fn display_pose(
+    world: &VoxelWorld,
+    prev: &HashMap<ObjectId, (DVec3, DQuat)>,
+    oid: ObjectId,
+    position: DVec3,
+    rotation: DQuat,
+    alpha: f64,
+) -> (DVec3, DQuat) {
+    if alpha >= 0.999 || world.pose_at_frame(oid) {
+        return (position, rotation);
+    }
+    let Some(&(p, q)) = prev.get(&oid) else { return (position, rotation) };
+    // Snap across teleports (more than three metres in one fixed step).
+    if p.distance_squared(position) > 9.0 {
+        return (position, rotation);
+    }
+    let target = if q.dot(rotation) < 0.0 { -rotation } else { rotation };
+    (p.lerp(position, alpha), q.slerp(target, alpha))
+}
+
 /// What the renderer was last given of a world.
 pub struct WorldSync {
     pub(crate) appearance: crate::appearance::Appearance,
@@ -77,23 +97,7 @@ impl WorldSync {
         }
         self.softs.retain(|oid| world.objects.contains_key(oid));
 
-        let prev_poses = &self.prev_poses;
-        // (a client's bodies posed at the image's time, between two of their server's states: drawn there)
-        let at_frame = world.mirror.as_ref().map(|m| &m.at_frame);
-        let interp = |oid: ObjectId, cur_p: DVec3, cur_q: DQuat| -> (DVec3, DQuat) {
-            if alpha >= 0.999 || at_frame.is_some_and(|a| a.contains(&oid)) {
-                return (cur_p, cur_q);
-            }
-            let Some(&(prev_p, prev_q)) = prev_poses.get(&oid) else {
-                return (cur_p, cur_q);
-            };
-            // Snap rather than smear across teleports (> 3 m in one 1/60 s step).
-            if prev_p.distance_squared(cur_p) > 9.0 {
-                return (cur_p, cur_q);
-            }
-            let target_q = if prev_q.dot(cur_q) < 0.0 { -cur_q } else { cur_q };
-            (prev_p.lerp(cur_p, alpha), prev_q.slerp(target_q, alpha))
-        };
+        let interp = |oid, p, q| display_pose(world, &self.prev_poses, oid, p, q, alpha);
 
         // 2. Sync poses and dirty/new volumes (not an intact scattered object: the terrain's render tree stamps it).
         for (oid, obj) in &world.objects {
@@ -578,5 +582,48 @@ fn sync_water(
     if !world.particle_water.particles.is_empty() || rev != 0 || first {
         let clusters = world.particle_water_volumes();
         renderer.sync_fluid_clusters(rev, clusters);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tp_voxel::{Palette, SparseVolume};
+    use tp_world::Mode;
+
+    #[test]
+    fn frame_pose_survives_alpha_wrap_and_expires_with_the_object() {
+        let mut world = VoxelWorld::new_empty(Palette::new());
+        let make = |world: &mut VoxelWorld, mode| world.add_mirror_object(
+            "part", mode, SparseVolume::new(glam::IVec3::ONE), DVec3::ZERO, DQuat::IDENTITY,
+        );
+        let oid = make(&mut world, Mode::Kinematic);
+        let last = HashMap::from([(oid, (DVec3::ZERO, DQuat::IDENTITY))]);
+        let at = |world: &VoxelWorld, alpha| display_pose(
+            world, &last, oid, DVec3::X * 0.8, DQuat::from_rotation_y(0.42), alpha,
+        );
+        let rewind = at(&world, 0.95).0.x - at(&world, 0.05).0.x;
+        assert!((rewind - 0.72).abs() < 1e-10);
+        assert!(world.mark_at_frame(oid));
+        let current = at(&world, 1.0);
+        for alpha in [0.95, 0.05, 0.5, 0.0] {
+            assert_eq!(at(&world, alpha), current);
+        }
+        eprintln!("alpha wrap: unmarked {rewind:.3} m, frame pose {:.3} m", at(&world, 0.95).0.x - at(&world, 0.05).0.x);
+        world.make_mirror();
+        assert_eq!(at(&world, 0.05), current);
+        world.remove_object(oid);
+        assert!(!world.mark_at_frame(oid));
+        assert!(!world.pose_at_frame(oid));
+        let next = make(&mut world, Mode::Kinematic);
+        assert!(!world.pose_at_frame(next));
+        world.mirror.as_mut().unwrap().at_frame.insert(next);
+        assert!(world.pose_at_frame(next));
+        assert!(world.mark_at_frame(next));
+        world.mirror.as_mut().unwrap().at_frame.clear();
+        assert!(world.pose_at_frame(next));
+        world.remove_object(next);
+        let fixed = make(&mut world, Mode::Static);
+        assert!(!world.mark_at_frame(fixed));
     }
 }

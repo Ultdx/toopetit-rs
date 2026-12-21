@@ -33,6 +33,7 @@ in millimetres from the client's origin. Kinds: server→client `state`, `welcom
 | Craters (`TerrainStream::crater_field`, legacy `craters`) | `craters` | reliable, in order, before bricks | `add_made_crater` + carve its loaded columns (spread blasts as the server's) |
 | Terrain edited bricks (`TerrainColumn::edited_bricks`) | `bricks` | reliable, by column interest | written through `mark_written` (invariant 12), stored for a column not loaded |
 | Objects the server made (fragments, placed, chunks, a host's tool) | `objects` | reliable | added without a body (`add_mirror_object`), or the client's own of that name made again in place |
+| Local display pose marks (`VoxelWorld::mark_at_frame`) | none | view only | set once by the local frame controller on creation, cleared on removal, never saved or sent |
 | Scene objects that move, actors' parts | `names` (bound by name), then their poses | reliable | the client's own, bound to the handle |
 | Scene and scattered objects changed (cut, blasted, felled) | `objects` whole once, then `object-bricks` | reliable | the client's own made again in place (its id kept) |
 | Regional objects (the galleon, the lighthouse, players' constructions) | `regional` (their edited bricks only), `regional-bricks` | reliable | `load_bricks` on the client's own; a construction another made is made first |
@@ -113,6 +114,10 @@ at every state. The terrain's changed bricks go every `bricks_every` states (4: 
   for a second after its last control).
 - What a client draws at the image's time (bodies, vehicles and what rides them: `MirrorLink::at_frame`) is never drawn between two steps
   again by `WorldSync`; what it steps (walking characters) is.
+  A moving object whose pose is written at display time in a frame callback can use
+  `world.mark_at_frame(id)` once after creation. Its volume, attached lights and
+  cloth anchors will use the supplied pose on local and mirrored worlds. Leave
+  fixed-step objects unmarked so they keep their normal interpolation.
 - **Limp**: an actor limp, or one of its limbs (cut, gone limp: `ActorState::limbs`), is posed by its parts' poses; up again, its parts
   fade from where they lay. Limpness, standing up and cuts are the server's word (a mirror only sends them).
 - **What the others do**: their tool in hand and their swings travel as their public state (`GameContext::set_public`); each machine
