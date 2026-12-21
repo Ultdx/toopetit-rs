@@ -7023,6 +7023,27 @@ remain separate. See [characters](docs/architecture/characters.md).
   The baked scene and bake output match the existing reference fixtures.
   No graphics or full workspace run for this loader change.
 
+## Compact sorting of terrain requests
+
+- A completed walk may sort tens of thousands of full records. Sort the
+  score and original position instead and gather the records once into the
+  existing queue. The secondary key preserves stable ties and the unsigned
+  primary key preserves every bit of descending `f64::total_cmp`. A short,
+  already ordered, growing or oversized queue keeps the original sort.
+  No retained scratch buffer, no change to LOD, task limits or materials.
+- Five targeted `tp-render` release checks passed including three turn
+  tests, exact order (including signed zero, non-finite values, duplicates
+  and capacity changes) and the ignored CPU microbenchmark
+  `tree_lod::priority::tests::ordering_cost`. With a reusable queue of
+  24,000 synthetic requests, four blocks of 40 timed sorts after 5 warmups,
+  A/B/A/B median 0.753/0.433/0.744/0.432 ms, p95 0.881/0.490/0.788/0.492 ms.
+  At 8,000 the medians were 0.186/0.104/0.189/0.104 ms. At 64,000 they were
+  2.701/2.250/3.056/2.110 ms. The first run right after compilation was
+  noisy (one 24,000 compact block p95 19.24 ms), hence the repeat.
+  A direct cycle permutation of full records proved slower than gathering.
+  These are CPU scheduling costs, not frame-time gains. No full workspace
+  or GPU run for this change.
+
 ## Image style changes from a game
 
 - GameContext::set_image_style takes the same validated StyleChoice as a
