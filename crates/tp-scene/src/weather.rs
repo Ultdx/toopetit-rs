@@ -136,6 +136,9 @@ pub struct CloudLook {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WeatherDoc {
+    /// Travel direction of the swell in radians, from +X towards +Z. Defaults to windDir.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swell_dir: Option<f64>,
     pub preset: Option<String>,
     pub snow_depth: Option<f64>,
     pub melt: Option<f64>,
@@ -538,6 +541,7 @@ pub struct Weather {
     pub revision: u64,
     /// The doc's own `rainWater` (not its preset's): the share of the rain that falls into the water there is.
     pub doc_rain_water: Option<f64>,
+    swell_dir: Option<f64>,
     drifts: Vec<f64>,
     depths: Vec<f64>,
     gusts: [[f64; 4]; 4],
@@ -588,6 +592,7 @@ impl Weather {
             seed_phase: (seed.wrapping_mul(2654435761u32 as i32) as u32) as f64 / 4294967296.0,
             revision: 0,
             doc_rain_water: doc.fields.rain_water,
+            swell_dir: doc.swell_dir.filter(|v| v.is_finite()),
             drifts: vec![0.0, 0.0],
             depths: Vec::new(),
             gusts: gusts(),
@@ -601,7 +606,7 @@ impl Weather {
             || [b.clouds, b.cirrus, b.wind, b.storm, b.rain, b.snow, b.rainbow, b.sea].iter().any(|v| v.unwrap_or(0.0) > 0.0)
     }
 
-    /// The direction of the sea's waves and of the scene's wind, for good.
+    /// Base wind direction, also used by the swell unless the scene names a separate heading.
     pub fn prevailing(&self) -> f64 {
         self.base.wind_dir.unwrap_or(SEA_WIND)
     }
@@ -834,7 +839,7 @@ impl Weather {
 
     /// What the sea's waves read at time t, fronts apart.
     pub fn sea(&self, t: f64) -> SeaWind {
-        let a = self.prevailing() - SEA_WIND;
+        let a = self.swell_dir.unwrap_or_else(|| self.prevailing()) - SEA_WIND;
         let s = self.state(t);
         SeaWind {
             c: if a == 0.0 { 1.0 } else { js_cos(a) },
@@ -1127,6 +1132,24 @@ pub fn bolt_path(s: &Strike, top: f64, bottom: f64, out: &mut Vec<f64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swell_heading_is_independent_of_air_and_front_motion() {
+        let mut value = serde_json::json!({"sea":0.55,"wind":4,"windDir":0.1,
+            "events":[{"at":0,"fade":2,"windDir":1.8,"sea":0.7,
+                "front":{"dir":0.2,"speed":50,"start":-9000,"ahead":3500,"behind":60000,"rim":4000}}]});
+        let mut original = Weather::from_value(Some(&value), 3);
+        value["swellDir"] = serde_json::json!(std::f64::consts::PI);
+        let mut changed = Weather::from_value(Some(&value), 3);
+        for t in [0.0, 1.0, 30.0] {
+            let at = |w: &Weather| w.sea_at_point(2.0, 5.0, t);
+            let heading = |w: &Weather| at(w).s.atan2(at(w).c) + SEA_WIND;
+            assert!((heading(&original) - 0.1).abs() < 1e-10);
+            assert!((heading(&changed) - std::f64::consts::PI).abs() < 1e-10);
+            assert_eq!(at(&original).gain, at(&changed).gain);
+            assert_eq!(original.drift(t), changed.drift(t));
+        }
+    }
 
     #[test]
     fn a_front_brings_its_storm_behind_its_line() {

@@ -1072,6 +1072,31 @@ mod tests {
     }
 
     #[test]
+    fn the_breaking_crest_travels_inland_on_opposite_banks_even_after_clock_wrap() {
+        let mut view = [0.0; VIEW_FLOATS];
+        let mut prior = None;
+        for i in 0..=24 {
+            let t = i as f64 / 12.0;
+            water_clock(&mut view, t, SurfaceWind::at(None, t));
+            let clock = view[32];
+            let phase = |d: f32| scalar("rollerPhase", &format!(
+                "const distanceToLand = {d:?}; const clock = {clock:?};"
+            ));
+            let p = phase(3.0);
+            let k = phase(4.0) - p;
+            if let Some(prev) = prior {
+                let delta = (p - prev + std::f32::consts::TAU) % std::f32::consts::TAU;
+                for normal in [-1.0, 1.0] {
+                    let travel = -normal * delta / k;
+                    assert!(travel * normal < -0.1 && travel * normal > -0.3);
+                }
+            }
+            prior = Some(p);
+        }
+        assert!(SEA.contains("let phase = rollerPhase(shore.x, V.waves[1].x);"));
+    }
+
+    #[test]
     fn finite_crests_keep_vertex_heights_and_filter_grazing_stripes() {
         let span = |a: f32, b: f32, c: f32| scalar("crestFoot", &format!(
             "const a2 = {:?}; const b2 = {:?}; const c = {c:?};", a * a, b * b - a * a

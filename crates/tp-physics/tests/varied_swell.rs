@@ -32,10 +32,12 @@ fn the_varied_swell_keeps_the_sea_level_and_changes_over_it() {
 /// For a travelling profile h(x - vt), -h_t times its slope points downwave.
 #[test]
 fn the_swell_crosses_a_channel_and_keeps_going_past_the_islands() {
-    for rotation in [0.0_f64, std::f64::consts::FRAC_PI_2] {
+    for rotation in [0.0_f64, std::f64::consts::FRAC_PI_2, -0.3, std::f64::consts::PI - 0.3] {
         let heading = DVec2::from_angle(0.3 + rotation);
         let across = heading.perp();
-        let wind = Some([rotation.cos(), rotation.sin(), 0.45]);
+        let doc = serde_json::json!({"windDir":0.3, "swellDir":0.3 + rotation, "sea":0.45});
+        let sea = tp_scene::weather::Weather::from_value(Some(&doc), 0).sea(0.0);
+        let wind = Some([sea.c, sea.s, sea.gain]);
         let map = SeaMap::build(
             |x, z| {
                 let p = DVec2::new(x, z);
@@ -54,7 +56,10 @@ fn the_swell_crosses_a_channel_and_keeps_going_past_the_islands() {
             let at = heading * along + across * side;
             let mut travel = DVec2::ZERO;
             let mut interval = DVec2::ZERO;
-            for step in 0..96 {
+            // Keep the original 96-sample probes. Measure both opposing
+            // cardinal headings over several slower envelope cycles too.
+            let steps = if rotation == 0.0 || rotation == std::f64::consts::FRAC_PI_2 { 96 } else { 384 };
+            for step in 0..steps {
                 let t = step as f64 * 0.37;
                 for advance in [-3.0, 0.0, 3.0] {
                     let p = at + heading * advance;

@@ -657,17 +657,22 @@ fn rollerIncidence(gradient: vec2f, turn: vec2f) -> f32 {
   let heading = vec2f(0.9553365 * turn.x - 0.2955202 * turn.y, 0.2955202 * turn.x + 0.9553365 * turn.y);
   return -dot(heading, gradient);
 }
-// A short local roller on the exposed side of a shore. Its optical slope
+// The distance field increases offshore. The positive clock therefore
+// moves the crest inland, on either bank, independently of the wind.
+fn rollerPhase(distanceToLand: f32, clock: f32) -> f32 {
+  return 1.68 * distanceToLand + clock;
+}
+// A short local roller, weaker in the lee of a shore. Its optical slope
 // and foam share the same broken crest, with no change to depth.
 fn shoreRoll(p: vec2f, shore: vec3f, foot: f32, wind: f32) -> vec3f {
   let reach = smoothstep(0.12, 0.85, shore.x) * (1.0 - smoothstep(2.5, 6.0, shore.x));
   let exposed = smoothstep(0.0, 0.65, rollerIncidence(shore.yz, P.seaWind.xy));
-  let amount = reach * exposed * (1.0 - smoothstep(0.18, 0.7, foot)) * min(1.0, wind * 1.8);
+  let amount = reach * mix(0.52, 1.0, exposed) * smoothstep(0.1, 0.7, length(shore.yz)) * (1.0 - smoothstep(0.18, 0.7, foot)) * min(1.0, wind * 1.8);
   if (amount <= 0.0) { return vec3f(0.0); }
   let breakup = snoise(p * 0.29 + V.drift[4].zw).x;
-  let phase = 1.68 * shore.x + V.waves[1].x + 1.2 * breakup;
+  let phase = rollerPhase(shore.x, V.waves[1].x);
   let wave = 0.5 + 0.5 * sin(phase);
-  let strength = amount * smoothstep(-0.45, 0.33, breakup + 0.18);
+  let strength = amount * mix(0.22, 1.0, smoothstep(-0.45, 0.33, breakup + 0.18));
   let normal = shore.yz / max(1.0, length(shore.yz));
   return vec3f(0.16 * strength * wave * wave * cos(phase) * normal, strength * smoothstep(0.72, 0.99, wave));
 }

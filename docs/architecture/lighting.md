@@ -132,10 +132,15 @@ The check in `glow_over_water.rs` uses a single row of foreground pixels against
 
 The scene controls water through its existing `environment.weather` fields. `wind` is the speed in m/s,
 `windDir` the angle in radians from +X toward +Z, and `gust` the dimensionless modulation. The defaults
-are 0, 0.3 and 0.4. Setting `sea` fixes the swell multiplier independently of wind speed. The prevailing
+are 0, 0.3 and 0.4. Setting `sea` fixes the swell multiplier independently of wind speed. By default the prevailing
 direction sets the direction of travel of the physical swell. For example, 0.3 radians carries the
 crests approximately along (+0.955, +0.296) in the XZ plane. The individual waves spread about that
-heading. Set the base direction once for the whole sea.
+heading. Set the base direction once for the whole sea. To send a swell across the wind,
+set the optional scene field `environment.weather.swellDir` to the angle `atan2(z, x)` of
+the direction **towards** the destination, in radians. A swell coming from the west moves
+east (`0`). A swell coming from the east moves west (`π`). This changes the phases on the
+sea mesh and in buoyancy together. Wind, fine ripples, fronts and river currents keep their
+own directions. When omitted, the swell still uses `windDir`.
 
 `VoxelWorld::play_water` enables `ShallowWater::varied_swell`. The game host uses this mode and copies the
 flag to the renderer during the initial sync. With this mode the four longest waves keep their offshore
@@ -152,16 +157,19 @@ with concentric coastal waves. Use `sea_wave_varied(..., true)` for the playable
 
 The three scales of small ripples use the weather's integrated drift in world metres. Each noise domain
 and its motion rotate together. The same two gust phases used along the wind by grass vary their strength.
-The global speed relative to 8 m/s and the effective gust now occupy `View.current.yz`. The buffer size,
-bindings and scene schema are unchanged. The passes share absorption, depth checks and reflection tracing.
+The global speed relative to 8 m/s and the effective gust now occupy `View.current.yz`. The buffer size
+and bindings are unchanged. The passes share absorption, depth checks and reflection tracing.
 Above and below the water, the refracted offset follows the camera basis and is bounded at 24 pixels
 per 1080 lines of image height.
 
 - On the sea the twelve waves still displace the same vertices. Their optical normals use a finite crest
   length and two irregular bands. A wave seen at fraction f contributes f² of its slope variance. The
-  remaining 1 − f² widens the solar glint. A short optical roller appears within 6 m of shore where
-  the swell approaches land. Its crest contributes to the local foam set by `water.sea.foam`.
-  This roller adds no displacement to the physical wave or the mesh.
+  remaining 1 − f² widens the solar glint. A short optical roller appears within 6 m of shore on both
+  exposed and sheltered shores. It travels towards land and is weaker on the sheltered side.
+  The crest contributes to the local foam set by `water.sea.foam`.
+  This roller adds no displacement to the physical wave or the mesh. Its phase is
+  1.68 times the coastal distance in metres plus the fifth wave clock. Breakup changes
+  strength only. The roller requires the local shore distance field and a nonzero gradient.
 - The sea keeps its close optical filter within 60 m. Between 60 and 160 m
   the fragment pass approaches a full projected pixel where the cross-view
   width goes from 7 to 26 cm. Isotropic slopes use both axes of the projected
