@@ -130,6 +130,47 @@ fn matchesHistory(depth: f32, expected: f32, near: f32, far: f32, moving: bool, 
   }
   return abs(depth - expected) < 0.04 * expected + 0.03 || (!stirred && depth > near * 0.96 - 0.03 && depth < far * 1.04 + 0.03);
 }
+// A static background can alternate with a moving foreground at a
+// jittered edge. Check the nearest moving neighbour in output pixels
+// before accepting that coverage, at native and reconstructed sizes.
+fn stableHistory(depth: f32, expected: f32, near: f32, far: f32, moving: bool, stirred: bool,
+                 motionPixel: vec2i, closestMotion: f32, deltaPixels: vec2f, rs: vec2f) -> bool {
+  let quietPixel = dot(deltaPixels, deltaPixels) < 0.0625;
+  var seen = matchesHistory(depth, expected, near, far, moving, stirred);
+  if (!seen && quietPixel && stirred && matchesHistory(abs(depth), expected, near, far, false, false)) {
+    if (moving) {
+      seen = true;
+    } else {
+      let pixel = vec2f(motionPixel) + 0.5;
+      let plane = (pixel * 2.0 - P.resolution) * vec2f(1.0, -1.0) / P.resolution.y;
+      let dir = normalize(P.forward.xyz + P.fov * (plane.x * P.right.xyz + plane.y * P.up.xyz));
+      let before = wasAt(motionPixel, closestMotion, dir * -closestMotion);
+      let z0 = dot(before.xyz, V.forward.xyz);
+      if (before.w > 0.0 && z0 > 1e-4) {
+        let proj = vec2f(dot(before.xyz, V.right.xyz) / V.info.y, -dot(before.xyz, V.up.xyz)) / (z0 * V.info.x);
+        let travel = (proj * 0.5 + 0.5) * V.size.xy - pixel / rs;
+        seen = dot(travel, travel) < 0.0625;
+      }
+    }
+  }
+  return seen;
+}
+// A close stationary surface needs the same time to average the light
+// as one in the distance. Preserve the faster response during travel.
+fn nearStill(delta: vec2f) -> f32 {
+  return select(0.0, 1.0 - smoothstep(0.0025, 0.0625, dot(delta, delta)), V.size.z > 0.0 && V.info.w < 0.15);
+}
+// Do not clip shade abruptly when a jittered sample loses a
+// highlight. Large colour changes must still replace history promptly.
+fn preserveShade(historyRgb: vec3f, bounded: vec3f, confidence: f32) -> vec3f {
+  let old = historyRgb / (1.0 + luma(historyRgb));
+  let error = abs(old - bounded);
+  let largest = max(error.r, max(error.g, error.b));
+  return mix(bounded, old, 0.90 * confidence * (1.0 - smoothstep(0.035, 0.09, largest)));
+}
+fn stillWeight(share: f32, confidence: f32) -> f32 {
+  return mix(share, min(share, V.size.z), confidence);
+}
 // A slowly animated point needs as many shadow samples as a static one.
 // Ramp to the faster response between a quarter and two output pixels.
 fn movingShare(huv: vec2f, pixel: vec2f) -> f32 {
@@ -201,24 +242,8 @@ fn revealed(q: vec2i, c: vec4f) -> vec4f {
   // surface to the other: rejected, edges of leaves, branches and hills shimmered).
   let expected = length(d);
   let deltaPixels = huv * V.size.xy - position.xy;
-  let quietPixel = dot(deltaPixels, deltaPixels) < 0.0625;
-  var seen = matchesHistory(h.a, expected, near, far, moving, stirred);
-  if (!seen && quietPixel && stirred && matchesHistory(abs(h.a), expected, near, far, false, false)) {
-    if (moving) {
-      seen = true;
-    } else {
-      let pixel = vec2f(motionPixel) + 0.5;
-      let plane = (pixel * 2.0 - P.resolution) * vec2f(1.0, -1.0) / P.resolution.y;
-      let dir = normalize(P.forward.xyz + P.fov * (plane.x * P.right.xyz + plane.y * P.up.xyz));
-      let before = wasAt(motionPixel, closestMotion, dir * -closestMotion);
-      let z0 = dot(before.xyz, V.forward.xyz);
-      if (before.w > 0.0 && z0 > 1e-4) {
-        let proj = vec2f(dot(before.xyz, V.right.xyz) / V.info.y, -dot(before.xyz, V.up.xyz)) / (z0 * V.info.x);
-        let travel = (proj * 0.5 + 0.5) * V.size.xy - pixel;
-        seen = dot(travel, travel) < 0.0625;
-      }
-    }
-  }
+  let stillness = nearStill(deltaPixels) * select(1.0, 0.65, far >= 60000.0 && abs(c.a) < 60000.0);
+  let seen = stableHistory(h.a, expected, near, far, moving, stirred, motionPixel, closestMotion, deltaPixels, vec2f(1.0));
   if (!seen) {
     if (abs(c.a) >= 60000.0) { return still; }
     return revealed(q, c);
@@ -229,7 +254,9 @@ fn revealed(q: vec2i, c: vec4f) -> vec4f {
   let k = select(0.0, calm(rd, abs(c.a), stirred), V.size.z > 0.0);
   let hc = select(clamp(hrgb / (1.0 + luma(hrgb)), lo, hi), hrgb / (1.0 + luma(hrgb)), thin && !stirred && k > 0.5);
   // (session 71: still, at most V.size.z, options.stillShare, as the reconstruction's; phase 33.9: still by the pixel's own motion, calm)
-  let blended = mix(hc, cc, select(mix(V.info.w, mix(V.info.w, min(V.info.w, stillShare()), smoothstep(4.0, 12.0, abs(c.a))), k), movingShare(huv, position.xy), moving));
+  let share = select(mix(V.info.w, mix(V.info.w, min(V.info.w, stillShare()), smoothstep(4.0, 12.0, abs(c.a))), k), movingShare(huv, position.xy), moving);
+  let retained = preserveShade(hrgb, hc, stillness);
+  let blended = mix(retained, cc, stillWeight(share, stillness));
   return vec4f(blended / max(1.0 - luma(blended), 1e-3), c.a);
 }
 // Temporal reconstruction (phase 29.8, options.reconstruct): the rays traced at a share of the canvas, the history at the canvas's
@@ -242,12 +269,14 @@ fn revealed(q: vec2i, c: vec4f) -> vec4f {
   let size = vec2i(textureDimensions(current)); let rs = vec2f(size) / V.size.xy;
   let at = position.xy * rs - P.jitter.xy; let k0 = vec2i(floor(at));
   var lo = vec3f(1e9); var hi = vec3f(-1e9); var near = 1e9; var far = 0.0;
+  var closestMotion = 0.0; var motionPixel = vec2i(0);
   var sum = vec3f(0.0); var weight = 0.0; var best = -1.0; var c = vec4f(0.0); var cq = vec2i(0); var stirred = false; var thin = false;
   for (var k = 0; k < 9; k++) {
     let o = clamp(k0 + vec2i(k % 3 - 1, k / 3 - 1), vec2i(0), size - 1);
     let s = textureLoad(current, o, 0); let w = s.rgb / (1.0 + luma(s.rgb));
     lo = min(lo, w); hi = max(hi, w); near = min(near, abs(s.a)); far = max(far, abs(s.a)); stirred = stirred || s.a < 0.0;
     if (V.forward.w > 0.5) { thin = thin || textureLoad(moved, o, 0).w < -2.5; }
+    if (s.a < 0.0 && (closestMotion == 0.0 || s.a > closestMotion)) { closestMotion = s.a; motionPixel = o; }
     let e = (vec2f(o) + 0.5 - at) / rs; let g = exp(-2.29 * dot(e, e));
     sum += w * g; weight += g;
     if (g > best) { best = g; c = s; cq = o; }
@@ -272,7 +301,9 @@ fn revealed(q: vec2i, c: vec4f) -> vec4f {
   if (any(huv < vec2f(0.0)) || any(huv > vec2f(1.0))) { return spatial; }
   let h = textureSampleLevel(history, lin, huv, 0.0);
   let expected = length(d);
-  let seen = matchesHistory(h.a, expected, near, far, moving, stirred);
+  let deltaPixels = huv * V.size.xy - position.xy;
+  let stillness = nearStill(deltaPixels) * select(1.0, 0.65, far >= 60000.0 && abs(c.a) < 60000.0);
+  let seen = stableHistory(h.a, expected, near, far, moving, stirred, motionPixel, closestMotion, deltaPixels, rs);
   if (!seen) {
     // At a silhouette let the original subpixel weights reconstruct
     // partial coverage. Sky has no lighting rays to average.
@@ -291,7 +322,11 @@ fn revealed(q: vec2i, c: vec4f) -> vec4f {
   // (phase 34.2: thin matter's pixels, calm: the history not clamped, as the TAA's)
   let unclamped = thin && !stirred && k > 0.5;
   let hc = select(clamp(hrgb / (1.0 + luma(hrgb)), lo, hi), hrgb / (1.0 + luma(hrgb)), unclamped);
-  let share = min(mix(0.5, mix(0.5, stillShare(), smoothstep(4.0, 12.0, abs(c.a))), k), select(mix(V.info.w, 0.1, k), movingShare(huv, position.xy), moving) * weight / (1.372 * rs.x * rs.y));
-  let blended = mix(hc, cc, share);
+  // Preserve the relative subpixel weights of the reconstruction.
+  let baseShare = select(mix(V.info.w, 0.1, k), movingShare(huv, position.xy), moving);
+  let share = stillWeight(baseShare, stillness) * weight / (1.372 * rs.x * rs.y);
+  let limit = mix(0.5, mix(0.5, stillShare(), smoothstep(4.0, 12.0, abs(c.a))), k);
+  let retained = preserveShade(hrgb, hc, stillness);
+  let blended = mix(retained, cc, min(limit, share));
   return vec4f(blended / max(1.0 - luma(blended), 1e-3), c.a);
 }

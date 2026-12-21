@@ -7251,3 +7251,25 @@ remain separate. See [characters](docs/architecture/characters.md).
   point at least 6 m from land and open water with the same heading.
 - 20 distinct targeted CPU and shader tests and two offscreen checks passed.
   No full workspace run or full-resolution performance benchmark in this pass.
+
+## Subpixel coverage on animated surfaces
+
+- Shared the motion check at jittered edges between native TAA and
+  reconstruction. Averaged stable foreground shading longer, keeping the
+  original rejection path for newly revealed surfaces.
+- Headless 320 by 180, 32 frames after 128 warm-up frames. A one-voxel
+  strip against sky alternated by 0.02 pixel. At 75% resolution, centroid
+  RMS was 0.3837/0.0193/0.3837/0.0193 pixels in the first A/B/A/B series.
+  Red-channel RMS between frames fell from 47.61 to 1.49 out of 255. That
+  variant treated both sides of the sky edge alike, losing strip contrast.
+  On two runs, weighting the foreground separately restored integrated
+  contrast from 52.20 to 56.63 and reduced centroid RMS to 0.0181 pixel.
+  The latter variant reduced native centroid RMS from 0.0256 to 0.0117.
+- At rest the shaded wall's RMS fell from 2.33 to 0.93 at native size,
+  from 1.66 to 0.70 at 75%. Static strip contrast went from 65.89 to 65.27
+  and from 59.87 to 57.96 respectively. First-frame wall error after a
+  screen left it was 4.71 and 4.61 respectively. Fast plate trailing
+  contrast remained 1.49 at native size and went from 10.057 to 10.067
+  at 75%. Its stationary control differed in zero of 78,400 bytes.
+- Three targeted CPU and shader checks and three offscreen checks passed.
+  No full workspace run or full-resolution performance test in this pass.

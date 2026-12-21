@@ -140,6 +140,30 @@ the original subpixel weights still determine coverage across depth discontinuit
 This can soften newly revealed textures for a frame. It adds no lighting rays,
 changes no shadow map and has no effect on non-temporal modes.
 
+## Subpixel motion in TAA
+
+At a jittered silhouette, the same output pixel can cover a stationary
+background on one frame and a slowly animated object on the next. Both
+native TAA and reconstruction check coverage at the previous depth, using
+the closest moving neighbour's displacement in output pixels. This second
+chance ends at a quarter pixel. Lost motion data and fast departures retain
+the normal rejection path.
+
+With a steady camera the temporal weight of close surfaces approaches
+`still_share` below 0.05 pixel of travel and returns to the moving weight
+by 0.25 pixel. Small colour changes from shading may survive a jittered
+sample. Larger changes still clip to the current neighbourhood. Foreground
+samples against sky get 65% of this adjustment to preserve fine outlines.
+Reconstruction still weights each current sample by its subpixel distance.
+The extra averaging can slow responses to subtle changes in lighting.
+
+These tests use the first visible surface. Rigid objects share the same
+path regardless of owner or attachment. Deforming surfaces inherit the
+motion of their rigid anchor, without individual vertex velocities. A
+transparent surface has no second motion vector for the view behind it.
+Particles without valid motion still use current samples. Overlays drawn
+after the temporal pass are outside its scope.
+
 ## Water motion and scale
 
 The scene controls water through its existing `environment.weather` fields. `wind` is the speed in m/s,

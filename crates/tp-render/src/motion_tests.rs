@@ -300,3 +300,99 @@ fn a_revealed_wall_does_not_inherit_the_occluder_or_its_noise() {
         assert!(first[0] < 15.0 && first[1] < 12.0, "noise on the first visible frame: {first:?}");
     }
 }
+
+// The wall is partly shaded by a canopy. A one-voxel strip crosses
+// the sky. Each remains still or moves by 0.02 pixel between frames.
+// Measure consecutive differences, thin-edge contrast and its centroid.
+#[test]
+#[ignore = "offscreen motion benchmark, requires a graphics adapter"]
+fn still_shade_and_subpixel_edges_share_temporal_coverage() {
+    let ctx = GpuContext::new_headless().unwrap();
+    let target = OffscreenTarget::new(&ctx.device, 320, 180);
+    let mut renderer = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).unwrap();
+    let mut src = MemoryAssetSource::new();
+    src.insert_text(
+        "shade.json",
+        r#"{
+        "format": "voxel-scene/1", "seed": 42, "environment":{"viewDistance":180},
+        "objects": [
+          { "id":"wall", "mode":"STATIC", "material":"stone",
+            "generator":{"type":"solid","params":{"material":"stone"}},
+            "dims":[90,64,2], "position":[-0.447,-0.35,-0.02] },
+          { "id":"shade", "mode":"STATIC", "material":"stone",
+            "generator":{"type":"solid","params":{"material":"stone"}},
+            "dims":[90,2,43], "position":[-0.447,0.35,0.0] },
+          { "id":"strip", "mode":"STATIC", "material":"wood",
+            "generator":{"type":"solid","params":{"material":"wood"}},
+            "dims":[70,1,1], "position":[-0.35,0.617,-0.01] }
+        ]
+    }"#,
+    );
+    let scene = tp_scene::load_scene("shade", &src).unwrap();
+    renderer.load_scene(&ctx, &scene).unwrap();
+    renderer.options.budget.enabled = false;
+    renderer.options.post.aa_mode = AaMode::Taa;
+    renderer.options.post.bloom = false;
+    renderer.options.post.auto_exposure = false;
+    renderer.options.sun_map = false;
+    renderer.options.sun_bodies = false;
+    renderer.objects.temporal_motion = true;
+    let camera = Camera::look_at([0.0, 0.0, 1.8], [0.0; 3], 53.130104);
+    for scale in [0.0, 0.75] {
+        for micro in [false, true] {
+            renderer.options.post.reconstruct = scale > 0.0;
+            renderer.options.post.reconstruct_scale = if scale > 0.0 { scale } else { 1.0 };
+            renderer.frame = 0;
+            renderer.post.reset_history(&ctx.queue);
+            let mut last = Vec::<u8>::new();
+            let mut samples = Vec::new();
+            let mut variance = [0.0; 3];
+            for frame in 0..160 {
+                let t = if micro && frame % 2 == 1 { 0.0002 } else { 0.0 };
+                for (id, at) in [("wall", [-0.447 + t, -0.35, -0.02]), ("strip", [-0.35, 0.617 + t, -0.01])] {
+                    assert!(renderer.sync_object_pose(id, at, [0.0, 0.0, 0.0, 1.0]));
+                }
+                renderer.render_frame(&ctx, &camera, &target.view, 320, 180, frame as f32 / 60.0).unwrap();
+                if frame < 128 {
+                    continue;
+                }
+                let pixels = target.read_rgba8(&ctx).unwrap();
+                let level = |x: usize, y: usize| f64::from(pixels[4 * (y * 320 + x)]);
+                let mut moment = 0.0;
+                let mut mass = 0.0;
+                for x in 135..185 {
+                    let sky = 0.5 * (level(x, 23) + level(x, 31));
+                    for y in 25..=29 {
+                        let contrast = (sky - level(x, y)).abs();
+                        mass += contrast;
+                        moment += contrast * y as f64;
+                    }
+                }
+                assert!(mass > 50.0);
+                samples.push((moment / mass, mass / 50.0));
+                if !last.is_empty() {
+                    for (n, (x0, x1, y0, y1)) in [(130, 190, 75, 105), (135, 185, 26, 29), (112, 119, 70, 111)].into_iter().enumerate() {
+                        for y in y0..y1 {
+                            for x in x0..x1 {
+                                let change = level(x, y) - f64::from(last[4 * (y * 320 + x)]);
+                                variance[n] += change * change / ((x1 - x0) * (y1 - y0)) as f64;
+                            }
+                        }
+                    }
+                }
+                last = pixels;
+            }
+            let n = samples.len() as f64;
+            let rms = variance.map(|v| (v / (n - 1.0)).sqrt());
+            let center = samples.iter().map(|v| v.0).sum::<f64>() / n;
+            let spread = (samples.iter().map(|v| (v.0 - center).powi(2)).sum::<f64>() / n).sqrt();
+            let contrast = samples.iter().map(|v| v.1).sum::<f64>() / n;
+            println!("scale={scale} micro={micro} shade/strip/edge rms={rms:.3?} strip_center_rms={spread:.4} contrast={contrast:.2}");
+            // Reject both an erased strip and a return to the raw jitter
+            // (0.38 pixels, 48 levels on the strip and 35 at the wall).
+            assert!(contrast > 35.0, "thin strip lost its contrast: {contrast}");
+            assert!(spread < 0.1, "strip centroid moved by {spread} pixels RMS");
+            assert!(rms[0] < 2.0 && rms[1] < 8.0 && rms[2] < 8.0, "unstable lighting or coverage: {rms:?}");
+        }
+    }
+}
