@@ -1,0 +1,122 @@
+//! Opt-in end-to-end motion benchmark. Run with a real adapter and a single test thread.
+use super::*;
+use crate::{AaMode, OffscreenTarget};
+use tp_scene::MemoryAssetSource;
+
+struct Samples {
+    left: f64,
+    front: f64,
+    stationary: Vec<u8>,
+    timings: Vec<f64>,
+}
+
+// A ten-by-four pixel plate advances three pixels per frame across the sky. A
+// stationary thin stem below it tests that neither its edges nor the sky change.
+fn sweep(ctx: &GpuContext, renderer: &mut VoxelRenderer, target: &OffscreenTarget, camera: &Camera, scale: f32, motion: bool) -> Samples {
+    let mut samples = Samples {
+        left: 0.0,
+        front: 0.0,
+        stationary: Vec::new(),
+        timings: Vec::new(),
+    };
+    renderer.objects.temporal_motion = motion;
+    renderer.options.post.reconstruct = scale > 0.0;
+    renderer.options.post.reconstruct_scale = if scale > 0.0 { scale } else { 1.0 };
+    renderer.frame = 0;
+    renderer.post.reset_history(&ctx.queue);
+    const WARM: usize = 16;
+    const N: usize = 40;
+    let mut sky = Vec::new();
+    for frame in 0..WARM + N {
+        let x = 70 + 3 * (frame + 1).saturating_sub(WARM);
+        let at = [(x as f64 - 160.0) / 40.0, -0.05, -0.01];
+        assert!(renderer.sync_object_pose("plate", at, [0.0, 0.0, 0.0, 1.0]));
+        let stats = renderer
+            .render_frame(ctx, camera, &target.view, 320, 180, frame as f32 / 60.0)
+            .unwrap();
+        if frame + 1 < WARM {
+            continue;
+        }
+        let pixels = target.read_rgba8(ctx).unwrap();
+        if frame + 1 == WARM {
+            sky = pixels;
+            continue;
+        }
+        if frame < WARM + 5 {
+            continue;
+        }
+        if let Some(t) = stats.timings.passes.iter().find(|t| t.name == "taa") {
+            samples.timings.push(t.last_ms);
+        }
+        for y in 89..=90 {
+            let contrast = |px: usize| {
+                let i = 4 * (320 * y + px);
+                (0..3).map(|k| pixels[i + k].abs_diff(sky[i + k]) as f64).sum::<f64>() / 3.0
+            };
+            samples.left += contrast(x - 1);
+            samples.front += contrast(x + 9);
+        }
+        for y in 97..132 {
+            let i = 4 * (y * 320 + 152);
+            samples.stationary.extend_from_slice(&pixels[i..i + 16 * 4]);
+        }
+    }
+    samples.left /= 2.0 * (N - 5) as f64;
+    samples.front /= 2.0 * (N - 5) as f64;
+    samples
+}
+
+#[test]
+#[ignore = "offscreen motion benchmark, requires a graphics adapter"]
+fn moving_plate_rejects_stale_edges_without_changing_stationary_detail() {
+    let ctx = GpuContext::new_headless().unwrap();
+    let target = OffscreenTarget::new(&ctx.device, 320, 180);
+    let mut renderer = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).unwrap();
+    let mut src = MemoryAssetSource::new();
+    src.insert_text(
+        "motion.json",
+        r#"{
+        "format": "voxel-scene/1", "seed": 42,
+        "objects": [
+          { "id":"plate", "mode":"STATIC", "material":"stone",
+            "generator":{"type":"solid","params":{"material":"stone"}},
+            "dims":[25,10,1], "position":[-2.25,-0.05,-0.01] },
+          { "id":"stem", "mode":"STATIC", "material":"foliage",
+            "generator":{"type":"solid","params":{"material":"foliage"}},
+            "dims":[3,60,3], "position":[-0.01,-0.9,-0.03] }
+        ]
+    }"#,
+    );
+    let scene = tp_scene::load_scene("motion", &src).unwrap();
+    renderer.load_scene(&ctx, &scene).unwrap();
+    renderer.options.budget.enabled = false;
+    renderer.options.sync_timings = true;
+    renderer.options.post.aa_mode = AaMode::Taa;
+    renderer.options.post.bloom = false;
+    renderer.options.post.auto_exposure = false;
+    let camera = Camera::look_at([0.0, 0.0, 4.5], [0.0; 3], 53.130104);
+    for scale in [0.0, 1.0, 0.75] {
+        let a = sweep(&ctx, &mut renderer, &target, &camera, scale, false);
+        let b = sweep(&ctx, &mut renderer, &target, &camera, scale, true);
+        let changed = a.stationary.iter().zip(&b.stationary).filter(|(p, q)| p != q).count();
+        let stats = |t: &[f64]| {
+            let mut t = t.to_vec();
+            t.sort_by(f64::total_cmp);
+            (!t.is_empty()).then(|| (t[t.len() / 2], t[(t.len() * 95).div_ceil(100) - 1]))
+        };
+        println!(
+            "scale={scale} trail={:.3}/{:.3} edge={:.3}/{:.3} control_changed={changed}/{} taa_ms_median_p95={:?}/{:?}",
+            a.left,
+            b.left,
+            a.front,
+            b.front,
+            a.stationary.len(),
+            stats(&a.timings),
+            stats(&b.timings)
+        );
+        assert!(a.front + a.left > 5.0, "the plate must be visible");
+        assert!(b.front > a.front, "leading edge contrast");
+        assert!(b.left < a.left, "residual trailing edge");
+        assert_eq!(changed, 0, "stationary detail");
+    }
+}

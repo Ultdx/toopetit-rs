@@ -7032,3 +7032,33 @@ remain separate. See [characters](docs/architecture/characters.md).
 - Four release checks in tp-game host::tests passed, including all six
   presets, cel shading without outlines, invalid and repeated requests,
   and a return to neutral. No device, image comparison or workspace run.
+
+## Temporal reprojection of moving voxel objects
+
+- The renderer used to send only static pose metadata, even on a rotating part.
+  Each entry now carries its last drawn pose. The current hit is transformed
+  from the current eye to the previous eye via the object's rigid frame.
+  Texel 3.y marks motion independently of stress and extra lighting samples.
+  Texels 8 and 9 hold the transform, preserving the shadow flags in 9.w.
+  No additional texture or per-pixel target. Use the matching shader set.
+- Both temporal paths retain the sign of moving depths and reject those
+  samples when the sky or a stationary surface becomes visible. Stationary
+  edges keep the wider depth tolerance away from moving silhouettes.
+  Set `TP_TAA_MOTION=0` before renderer creation to compare with static
+  object metadata. Omit the variable or set it to 1 for reprojection.
+  This is rigid motion only. Skin deformation, sliding clothes, coincident
+  movers, surfaces appearing for the first time and subpixel geometry can
+  still lack reliable history.
+- Seven release checks passed in `tp-render` (motion math including a moving
+  eye and large coordinates, replacement and quaternion signs, shader
+  validation and close-up consistency). The ignored offscreen
+  `moving_plate_rejects_stale_edges_without_changing_stationary_detail`
+  ran twice on the reference GPU, A then B each time. At 320 by 180 a
+  10 by 4 pixel plate crosses the sky at 3 pixels per frame. Mean absolute
+  RGB difference from the unobstructed sky over 35 frames, on a 0 to 255
+  scale, at the first vacated pixel fell from 100.61 to 1.51. At the new
+  leading edge contrast rose from 8.26 to 80.79. At 75% reconstruction
+  the corresponding pairs were 75.18 to 10.06 and 2.56 to 64.49.
+  Both runs agreed. All 78,400 bytes in the thin stationary foliage
+  control agreed per mode. This small, synchronized benchmark checks
+  pixel behaviour, not interactive throughput. No full workspace run.

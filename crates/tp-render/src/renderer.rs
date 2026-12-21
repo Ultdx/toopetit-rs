@@ -1918,6 +1918,8 @@ impl VoxelRenderer {
         self.objects.unseen.clone_from(&self.skins.unseen);
         let (shadowed, skins_shading) = self.skins.shade(device, self.shadow_boxes.out());
         self.objects.skin_shadowed = shadowed;
+        self.objects.temporal_eye = (taa_on && self.options.view_mode < 3 && self.post.prev_cam.valid)
+            .then(|| glam::DVec3::from_array(self.post.prev_cam.eye));
         // (a body in cloth wider than its parts, from the next image on)
         self.shadow_boxes.wider = self.skins.clothed().map(|id| (id.to_string(), crate::skins::CLOTH_REACH)).collect();
         self.objects.update(
@@ -3288,6 +3290,10 @@ fn create_frame_targets(
     });
     (view_a, view_b, hit_depth, depth_tex, scene_tex, scene_copy_tex, light_caches, object_tiles_buf)
 }
+
+#[cfg(test)]
+#[path = "motion_tests.rs"]
+mod motion_tests;
 
 #[cfg(test)]
 mod tests {

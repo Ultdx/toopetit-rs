@@ -214,7 +214,7 @@ fn shock(uv0: vec2f, D: f32) -> vec3f {
 @fragment fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
   let size = vec2f(textureDimensions(image));
   // (the scene's distance at this pixel, the image's alpha: what hides a wave; the sky, or none, far)
-  let seen = select(1e6, textureLoad(image, vec2i(min(position.xy / V.info.xy * size, size - 1.0)), 0).a, V.waves.x > 0.5);
+  let seen = select(1e6, abs(textureLoad(image, vec2i(min(position.xy / V.info.xy * size, size - 1.0)), 0).a), V.waves.x > 0.5);
   let wave = shock(position.xy / V.info.xy, select(seen, 1e6, seen <= 0.0)); let uv = position.xy / V.info.xy + wave.xy;
   if (P.view >= 3) { return vec4f(textureLoad(image, vec2i(min(uv * size, size - 1.0)), 0).rgb, 1.0); }
   let e = 1.0 / size;
@@ -227,7 +227,7 @@ fn shock(uv0: vec2f, D: f32) -> vec3f {
   let around = (textureSampleLevel(image, lin, uv + vec2f(e.x, 0.0), 0.0).rgb + textureSampleLevel(image, lin, uv - vec2f(e.x, 0.0), 0.0).rgb
     + textureSampleLevel(image, lin, uv + vec2f(0.0, e.y), 0.0).rgb + textureSampleLevel(image, lin, uv - vec2f(0.0, e.y), 0.0).rgb) * 0.25;
   // Far away (from V.info.w m): blurred (four taps 1.5 texels away), else sharpened (TAA softens; more: x options.sharpen).
-  let distant = smoothstep(V.info.w, V.info.w * 2.0 + 20.0, c.a) * V.info.z;
+  let distant = smoothstep(V.info.w, V.info.w * 2.0 + 20.0, abs(c.a)) * V.info.z;
   var col = max(c.rgb + (c.rgb - around) * V.more.x * (1.0 - distant), vec3f(0.0));
   if (distant > 0.0) {
     let wide = (textureSampleLevel(image, lin, uv + e * vec2f(1.5, 1.5), 0.0).rgb + textureSampleLevel(image, lin, uv + e * vec2f(-1.5, 1.5), 0.0).rgb

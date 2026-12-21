@@ -30,6 +30,37 @@ pub const TREE_ID: i32 = (MAX_OBJECTS - 1) as i32;
 pub const META_TEXELS: u32 = 10;
 const MAX_ENTRY_SLOTS: usize = 4096;
 
+/// Rigid reprojection for the TAA pass. Keep the last *drawn* pose on the entry
+/// itself, independent of slot packing, simulation rate and name reuse.
+#[derive(Clone, Copy, Default)]
+struct DrawnPose(Option<(DVec3, DQuat)>);
+
+impl DrawnPose {
+    /// Texels 8 and 9 convert a hit relative to the current eye into a point
+    /// relative to the last eye. The fraction in 9.w belongs to the shadow passes.
+    fn write(&mut self, row: &mut [f32], at: DVec3, rotation: DQuat, eye: DVec3, last_eye: Option<DVec3>) {
+        row[13] = 0.0;
+        row[32..39].fill(0.0);
+        let previous = self.0.replace((at, rotation));
+        let (Some((before, orientation)), Some(last_eye)) = (previous, last_eye) else { return };
+        // A camera move alone uses the ordinary history path. In particular,
+        // opposite quaternion signs describe the very same pose.
+        if before == at && (orientation == rotation || orientation == -rotation) {
+            return;
+        }
+        let delta = (orientation * rotation.conjugate()).normalize();
+        if (before - at).length_squared() < 1e-12 && delta.xyz().length_squared() < 1e-14 {
+            return;
+        }
+        // Subtract in f64 before converting to the eye-relative shader space.
+        let shift = (before - last_eye) - delta * (at - eye);
+        row[13] = 1.0;
+        row[32..36].copy_from_slice(&delta.as_quat().to_array());
+        row[36..39].copy_from_slice(&shift.as_vec3().to_array());
+        row[39] += 1.0;
+    }
+}
+
 const OCT: [[u32; 3]; 8] = [
     [0, 0, 0],
     [1, 0, 0],
@@ -96,6 +127,7 @@ pub struct ObjectTreeEntry {
     pub occupied_lo: [f32; 3],
     pub occupied_hi: [f32; 3],
     last_eye: Option<[f64; 3]>,
+    drawn_pose: DrawnPose,
     /// Its edits so far (`edit_bricks`).
     pub revision: u64,
     /// The entry of its crown, drawn in fronds near the eye: none of it in its bricks of 1 and 2 cm (`RenderOptions::near_crowns`).
@@ -188,6 +220,7 @@ impl ObjectTreeEntry {
             occupied_lo: [0.0; 3],
             occupied_hi: [dims[0] as f32 * 0.01, dims[1] as f32 * 0.01, dims[2] as f32 * 0.01],
             last_eye: None,
+            drawn_pose: DrawnPose::default(),
             revision: 0,
             crown: None,
             crown_alias: None,
@@ -401,6 +434,7 @@ impl ObjectTreeEntry {
             occupied_lo,
             occupied_hi,
             last_eye: None,
+            drawn_pose: DrawnPose::default(),
             revision: 0,
             crown: None,
             crown_alias: None,
@@ -1598,6 +1632,9 @@ pub struct SceneObjectsGpu {
     pub unseen_nodes: i32,
     /// Of `unmapped`, the parts of the characters whose skin casts their shadow: 0.05 in their texel 9.w, no ray to the sun meets them.
     pub skin_shadowed: FxHashMap<String, f32>,
+    /// Supplied only by an actual frame with valid temporal history.
+    pub(crate) temporal_eye: Option<DVec3>,
+    pub(crate) temporal_motion: bool,
 }
 
 impl SceneObjectsGpu {
@@ -1663,6 +1700,8 @@ impl SceneObjectsGpu {
             unseen: FxHashSet::default(),
             unseen_nodes: 0,
             skin_shadowed: FxHashMap::default(),
+            temporal_eye: None,
+            temporal_motion: std::env::var_os("TP_TAA_MOTION").is_none_or(|value| value != "0"),
             leaving: FxHashMap::default(),
             crowns: Vec::new(),
             crown_aliases: Vec::new(),
@@ -2051,6 +2090,7 @@ impl SceneObjectsGpu {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) {
+        let temporal_eye = self.temporal_eye.take().filter(|_| self.temporal_motion);
         self.seen = (eye, detail, detail_reach_voxels);
         self.install_left(store, palette);
         let n = self.entries.len();
@@ -2155,7 +2195,7 @@ impl SceneObjectsGpu {
 
         // 2. Write object metadata texels 0..9 and world bounding boxes.
         self.bvh_bounds.resize(n * 6, 0.0);
-        for (i, e) in self.entries.iter().enumerate() {
+        for (i, e) in self.entries.iter_mut().enumerate() {
             let [x, y, z, w] = e.rotation;
             let r00 = 1.0 - 2.0 * (y * y + z * z);
             let r01 = 2.0 * (x * y - z * w);
@@ -2219,7 +2259,7 @@ impl SceneObjectsGpu {
             // Texel 3: renderOffset.xyz, stress/moving (0 = static/resting)
             // (and whether its crown is air to the view's rays near the eye)
             self.meta[b + 12] = e.crown.is_some() as u8 as f32;
-            self.meta[b + 13] = 0.0;
+            // 3.y marks temporal motion independently of stress and lighting samples (3.w).
             self.meta[b + 14] = 0.0;
             self.meta[b + 15] = 0.0;
             // Texel 4: eye voxel integer part, root node id
@@ -2242,12 +2282,14 @@ impl SceneObjectsGpu {
             self.meta[b + 29] = (local_eye.y - b1) as f32;
             self.meta[b + 30] = (local_eye.z - b2) as f32;
             self.meta[b + 31] = e.smooth_mode as f32;
-            // Texels 8..9: motion delta (static = 0)
-            for k in 32..40 {
-                self.meta[b + k] = 0.0;
-            }
-            if self.unmapped.contains(&e.id) {
-                self.meta[b + 39] = self.skin_shadowed.get(&e.id).copied().unwrap_or(0.25);
+            self.meta[b + 39] = if self.unmapped.contains(&e.id) {
+                self.skin_shadowed.get(&e.id).copied().unwrap_or(0.25)
+            } else {
+                0.0
+            };
+            e.drawn_pose.write(&mut self.meta[b..b + 40], DVec3::from_array(e.position), q, eye_v, temporal_eye);
+            if e.hidden {
+                e.drawn_pose = DrawnPose::default();
             }
         }
 
@@ -2490,6 +2532,69 @@ fn build_bvh_rec(
     bvh[o + 5] = y1 as f32;
     bvh[o + 6] = z1 as f32;
     bvh[o + 7] = if t - s == 1 { idx[s] as f32 } else { -1.0 };
+}
+
+#[cfg(test)]
+mod temporal_motion {
+    use super::*;
+
+    #[test]
+    fn translation_and_rotation_reproject_each_local_point_relative_to_both_eyes() {
+        let eye = DVec3::new(1.0e8, -23.0, -3.0e8);
+        let last_eye = eye + DVec3::new(0.13, -0.07, 0.05);
+        let before = eye + DVec3::new(-0.2, 0.3, -18.0);
+        let at = before + DVec3::new(0.25, 0.18, 0.1);
+        let a = DQuat::from_rotation_y(0.6);
+        let b = DQuat::from_rotation_x(-0.72) * a;
+        let mut pose = DrawnPose::default();
+        for shadow in [0.0, 0.03, 0.05, 0.25] {
+            let mut row = [0.0_f32; 40];
+            pose.write(&mut row, before, a, last_eye, None);
+            row[39] = shadow;
+            pose.write(&mut row, at, b, eye, Some(last_eye));
+            assert_eq!(row[13], 1.0);
+            assert_eq!(row[15], 0.0);
+            assert!((row[39] - 1.0 - shadow).abs() < 1e-6);
+            let d = glam::Quat::from_slice(&row[32..36]);
+            let t = glam::Vec3::from_slice(&row[36..39]);
+            for p in [DVec3::ZERO, DVec3::new(0.02, 0.5, 0.1), DVec3::X] {
+                let current = ((at - eye) + b * p).as_vec3();
+                let previous = (before - last_eye) + a * p;
+                assert!(((d * current + t).as_dvec3() - previous).length() < 5e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn entry_replacement_camera_motion_and_opposite_signs_do_not_invent_motion() {
+        let mut row = [0.0_f32; 40];
+        let mut pose = DrawnPose::default();
+        let q = DQuat::from_rotation_z(1.0);
+        for (x, rotation, expected) in [(0.0, q, false), (0.25, q, true), (0.25, -q, false), (0.25, -q, false)] {
+            row[39] = 0.25;
+            pose.write(&mut row, DVec3::X * x, rotation, DVec3::Y, Some(DVec3::Z));
+            assert_eq!(row[13] != 0.0, expected);
+            if !expected {
+                assert_eq!(&row[32..39], &[0.0; 7]);
+                assert_eq!(row[39], 0.25);
+            }
+        }
+        let mut replacement = DrawnPose::default();
+        replacement.write(&mut row, DVec3::Y, q, DVec3::ZERO, Some(DVec3::ZERO));
+        assert_eq!(row[13], 0.0);
+    }
+
+    #[test]
+    fn motion_shaders_validate() {
+        for (name, source) in [
+            ("taa", include_str!("../../../shaders/taa.wgsl")),
+            ("post_default", include_str!("../../../shaders/post_default.wgsl")),
+            ("ray_phase42", include_str!("../../../shaders/ray_phase42.wgsl")),
+            ("ray_phase42_toon", include_str!("../../../shaders/ray_phase42_toon.wgsl")),
+        ] {
+            crate::ShaderLibrary::validate_wgsl(name, source).unwrap();
+        }
+    }
 }
 
 #[cfg(test)]

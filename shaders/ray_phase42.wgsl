@@ -2100,7 +2100,8 @@ fn lit(position: vec4f) -> FrameOut {
   // screen. Diagnostic views (3 and more): the screen colour, shown as is.
   // (a moving object: a negative distance: its history reprojected as if it stood still trailed behind it with dark pixels from
   // its stale lighting; the TAA takes its history through its motion, below, a grain as it is)
-  let movingHit = hit.id >= 0 && hit.id != TREE_ID && obj(3, hit.id).w < 0.0;
+  // 3.y is motion since the last draw. Keep it independent of the four lighting samples requested by a negative 3.w.
+  let movingHit = hit.id >= 0 && hit.id != TREE_ID && (obj(3, hit.id).y > 0.0 || obj(3, hit.id).w < 0.0);
   frame.color = vec4f(max(result, vec3f(0.0)), select(select(hit.t, -hit.t, movingHit), 65000.0, hit.id < 0));
   frame.light = vec4f(kept, select(-1.0, hit.t, hit.id >= 0 && (kind == 0 || kind == 3) && (P.view < 3 || P.view == 7) && !movingHit && keep));
   // (for the TAA, in the cache's target, unused for such a pixel: which object, its distance (a grain drawn over it has another), -2. Its

@@ -113,12 +113,20 @@ fn stillShare() -> f32 { return select(V.size.z, V.eye.w, V.info.w >= 0.15 && V.
 // of its object: rotated, then moved), w 1; w 0: a grain, or an object whose last pose is not known: no history.
 fn wasAt(q: vec2i, a: f32, rel: vec3f) -> vec4f {
   let m = textureLoad(moved, q, 0);
-  if (m.w > -1.5 || abs(m.z + a) > 0.01 * abs(a) + 0.02) { return vec4f(0.0); }
+  if (m.w != -2.0 || abs(m.z + a) > 0.01 * abs(a) + 0.02) { return vec4f(0.0); }
   let id = i32(m.x + 0.5) + 256 * i32(m.y + 0.5);
   let T = textureLoad(objects, vec2i(9, id), 0);
   if (T.w < 0.5) { return vec4f(0.0); }
   let D = textureLoad(objects, vec2i(8, id), 0);
   return vec4f(rel + 2.0 * cross(D.xyz, cross(D.xyz, rel) + D.w * rel) + T.xyz, 1.0);
+}
+// Preserve the sign of a moving hit in history. A newly uncovered pixel
+// must not borrow a passing object's colour, even at matching depths.
+// The loose neighbourhood test remains for static foliage and thin edges.
+fn matchesHistory(depth: f32, expected: f32, near: f32, far: f32, moving: bool, stirred: bool) -> bool {
+  if (moving) { return depth < 0.0 && abs(-depth - expected) < 0.01 * expected + 0.02; }
+  if (depth < 0.0) { return false; }
+  return abs(depth - expected) < 0.04 * expected + 0.03 || (!stirred && depth > near * 0.96 - 0.03 && depth < far * 1.04 + 0.03);
 }
 // The history's colour at uv through a Catmull-Rom filter (5 bilinear taps): read bilinearly, the history was
 // resampled again at every frame of a motion and the image grew blurrier while the camera moved.
@@ -154,7 +162,7 @@ fn sharpHistory(uv: vec2f) -> vec3f {
     if (V.forward.w > 0.5) { thin = thin || textureLoad(moved, o, 0).w < -2.5; }
   }
   let cc = c.rgb / (1.0 + luma(c.rgb));
-  let still = vec4f(c.rgb, abs(c.a));
+  let still = c;
   let z = dot(d, V.forward.xyz);
   if (z <= 1e-4) { return still; }
   let hp = vec2f(dot(d, V.right.xyz) / (z * V.info.x * V.info.y), dot(d, V.up.xyz) / (z * V.info.x));
@@ -165,7 +173,7 @@ fn sharpHistory(uv: vec2f) -> vec3f {
   // pixel's nor within those around it (the jitter moves an edge's or a grazing pixel's point from one
   // surface to the other: rejected, edges of leaves, branches and hills shimmered).
   let expected = length(d);
-  let seen = abs(h.a - expected) < 0.04 * expected + 0.03 || (h.a > near * 0.96 - 0.03 && h.a < far * 1.04 + 0.03);
+  let seen = matchesHistory(h.a, expected, near, far, moving, stirred);
   if (!seen) { return still; }
   let hrgb = select(h.rgb, sharpHistory(huv), P.image.x > 0.0);
   // (phase 34.2: thin matter's pixels and those beside them, calm: their history not clamped to this frame's neighbourhood, where the jitter
@@ -175,7 +183,7 @@ fn sharpHistory(uv: vec2f) -> vec3f {
   // (what moves changes more from frame to frame: this frame's share as under a moving camera)
   // (session 71: still, at most V.size.z, options.stillShare, as the reconstruction's; phase 33.9: still by the pixel's own motion, calm)
   let blended = mix(hc, cc, select(mix(V.info.w, mix(V.info.w, min(V.info.w, stillShare()), smoothstep(4.0, 12.0, abs(c.a))), k), max(V.info.w, 0.2), moving));
-  return vec4f(blended / max(1.0 - luma(blended), 1e-3), abs(c.a));
+  return vec4f(blended / max(1.0 - luma(blended), 1e-3), c.a);
 }
 // Temporal reconstruction (phase 29.8, options.reconstruct): the rays traced at a share of the canvas, the history at the canvas's
 // size (V.size). An output pixel takes this frame's samples near its centre (the 3 x 3 traced pixels around it, each sampled at its
@@ -200,7 +208,7 @@ fn sharpHistory(uv: vec2f) -> vec3f {
   // (diagnostic views: the nearest sample as it is, its values are counts)
   if (P.view >= 3) { return c; }
   let cc = sum / max(weight, 1e-6);
-  let spatial = vec4f(cc / max(1.0 - luma(cc), 1e-3), abs(c.a));
+  let spatial = vec4f(cc / max(1.0 - luma(cc), 1e-3), c.a);
   if (V.info.z == 0.0) { return spatial; }
   let uv = vec2f(position.x / V.size.x, 1.0 - position.y / V.size.y);
   let p = (uv * 2.0 - 1.0) * vec2f(P.resolution.x / P.resolution.y, 1.0);
@@ -209,7 +217,7 @@ fn sharpHistory(uv: vec2f) -> vec3f {
   // (the eyes' difference first: added to a point beside it, a kilometre from the origin, it lost 0.1 mm, 0.2 pixel on a tool held at 0.3 m)
   var d = (P.eye.xyz - V.eye.xyz) + rel;
   let moving = c.a < 0.0;
-  if (moving) { let w = wasAt(cq, c.a, rel); if (w.w == 0.0) { return spatial; } d = w.xyz; }
+  if (moving) { let w = wasAt(cq, c.a, rel); if (w.w == 0.0) { return vec4f(spatial.rgb, -c.a); } d = w.xyz; }
   let z = dot(d, V.forward.xyz);
   if (z <= 1e-4) { return spatial; }
   let hp = vec2f(dot(d, V.right.xyz) / (z * V.info.x * V.info.y), dot(d, V.up.xyz) / (z * V.info.x));
@@ -217,7 +225,7 @@ fn sharpHistory(uv: vec2f) -> vec3f {
   if (any(huv < vec2f(0.0)) || any(huv > vec2f(1.0))) { return spatial; }
   let h = textureSampleLevel(history, lin, huv, 0.0);
   let expected = length(d);
-  let seen = abs(h.a - expected) < 0.04 * expected + 0.03 || (h.a > near * 0.96 - 0.03 && h.a < far * 1.04 + 0.03);
+  let seen = matchesHistory(h.a, expected, near, far, moving, stirred);
   if (!seen) { return spatial; }
   let hrgb = select(h.rgb, sharpHistory(huv), P.image.x > 0.0);
   // (this frame's share: the TAA's times the weight landed here over its mean, 1.37 for samples one output pixel apart, 1.37 rs.x rs.y
@@ -233,5 +241,5 @@ fn sharpHistory(uv: vec2f) -> vec3f {
   let hc = select(clamp(hrgb / (1.0 + luma(hrgb)), lo, hi), hrgb / (1.0 + luma(hrgb)), unclamped);
   let share = min(mix(0.5, mix(0.5, stillShare(), smoothstep(4.0, 12.0, abs(c.a))), k), select(mix(V.info.w, 0.1, k), max(V.info.w, 0.2), moving) * weight / (1.372 * rs.x * rs.y));
   let blended = mix(hc, cc, share);
-  return vec4f(blended / max(1.0 - luma(blended), 1e-3), abs(c.a));
+  return vec4f(blended / max(1.0 - luma(blended), 1e-3), c.a);
 }
