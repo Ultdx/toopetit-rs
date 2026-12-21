@@ -7096,3 +7096,35 @@ remain separate. See [characters](docs/architecture/characters.md).
   36 pixel patch was 0.172 with static metadata, 1.256 with unconditional
   rejection on sign changes, and 0.172 after the correction. Eleven
   targeted CPU and shader checks passed on the combined changes.
+
+## Bounded stereo and spatial playback
+
+- `tp-audio` supplies offline rendering and an optional CPAL driver. See
+  [the audio guide](docs/architecture/audio.md) for asset migration, voice
+  controls, bus ducking, virtual playback, room send and voxel queries.
+  The originally proposed Kira stack was unavailable offline. Keeping the
+  same mixer for driver and offline use also allows sample comparisons and
+  direct callback allocation checks.
+- Release tests passed with the native adapter compiled (23 including one
+  doctest), and without it (21 of the same checks). The tests simulate
+  missing hardware and exercise the conversion path without opening an
+  output. No heap operation counted in the callback through starting 48
+  voices, selecting eight, replacing one by a stream, ending it and stopping
+  the rest. Clippy passed on all package targets with warnings denied.
+- `mix_cost`, release without LTO, moving listener, 256 output frames at
+  48 kHz (5,333 µs), 44.1 kHz mono loops with varied pitch. Each row ran
+  2D, spatial, 2D, spatial twice. Each leg warmed 80 blocks and timed 512.
+  Ranges below cover all four medians and the highest p95 per mode in µs.
+  The 32 and 64 voice cases showed scheduling variation. These numbers
+  exclude world rays, file decoding, command production and the driver.
+
+| Tracked / mixed | 2D median | Spatial median | Worst 2D p95 | Worst spatial p95 |
+| --- | --- | --- | --- | --- |
+| 8 / 8 | 19.4–19.6 | 19.5–19.6 | 31.8 | 27.0 |
+| 32 / 32 | 63.7–66.8 | 64.5–102.8 | 102.9 | 104.2 |
+| 64 / 64 | 122.8–196.1 | 124.3–155.6 | 214.0 | 240.4 |
+| 128 / 32 | 65.9–66.1 | 69.1–69.2 | 76.0 | 111.7 |
+| 128 / 128 | 240.9–302.1 | 243.8–298.8 | 482.0 | 400.3 |
+
+- No live speaker, graphics or full workspace run for this standalone
+  package. No automatic changes to host playback or simulation.

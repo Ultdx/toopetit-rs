@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+  "crates/tp-audio",
   "crates/tp-math",
   "crates/tp-voxel",
   "crates/tp-scene",
