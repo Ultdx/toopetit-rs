@@ -2,7 +2,7 @@
 // corner of its surface carried by the grid (`drape`), as skin_pose.wgsl leaves a skin's. Nothing of it is read back.
 struct Capsule { a0: vec4f, b0: vec4f, a1: vec4f, b1: vec4f };
 struct Cloth {
-  // its nodes around (or across) and down, whether it goes all the way round, its substeps in this image
+  // its nodes around (or across) and down, topology (0 sheet, 1 loop, 2 strands), its substeps in this image
   grid: vec4i,
   // a substep (s), what is left of its speed after one, how much of a stretch is taken back at a pass, the share of the way back to its shape in one
   step: vec4f,
@@ -39,7 +39,7 @@ var<workgroup> next: array<vec3f, MOST>;
 fn index(i: i32, j: i32) -> i32 {
   let n = C.grid.x;
   if (j < 0 || j >= C.grid.y) { return -1; }
-  if (C.grid.z == 0 && (i < 0 || i >= n)) { return -1; }
+  if (C.grid.z != 1 && (i < 0 || i >= n)) { return -1; }
   return (i + n) % n + n * j;
 }
 // What the thread between nodes k and o asks of k: its own half of the correction (all of it when o is carried).
@@ -96,6 +96,11 @@ fn carry(k: i32, fromAt: vec3f, fromTurn: vec4f, toAt: vec3f, toTurn: vec4f) {
       let gust = 1.0 + 0.6 * sin(dot(p, vec3f(3.1, 2.3, 2.7)) + C.wind.w * 5.0) * sin(dot(p, vec3f(-1.9, 3.7, 1.3)) + C.wind.w * 3.1);
       let air = C.wind.xyz * gust - v;
       var a = face * clamp(dot(air, face), -8.0, 8.0) * C.eye.w;
+      if (C.grid.z == 2) {
+        // A strand catches air across its tangent regardless of the adjacent strands.
+        let crossFlow = air - fall * (dot(air, fall) / max(dot(fall, fall), 1e-10));
+        a = crossFlow * min(1.0, 8.0 / max(length(crossFlow), 1e-5)) * C.eye.w;
+      }
       a.y -= 9.81;
       v += a * dt;
       // (and back toward its shape, less the farther down it hangs)
@@ -113,10 +118,16 @@ fn carry(k: i32, fromAt: vec3f, fromTurn: vec4f, toAt: vec3f, toTurn: vec4f) {
         if (k < C.grid.x) { continue; }
         let i = k % C.grid.x; let j = k / C.grid.x;
         var sum = vec4f(0.0);
-        // (along its threads, across them, and over two: its folds)
-        pull(k, index(i - 1, j), 1.0, &sum); pull(k, index(i + 1, j), 1.0, &sum); pull(k, index(i, j - 1), 1.0, &sum); pull(k, index(i, j + 1), 1.0, &sum);
-        pull(k, index(i - 1, j - 1), 0.5, &sum); pull(k, index(i + 1, j - 1), 0.5, &sum); pull(k, index(i - 1, j + 1), 0.5, &sum); pull(k, index(i + 1, j + 1), 0.5, &sum);
-        pull(k, index(i - 2, j), 0.3, &sum); pull(k, index(i + 2, j), 0.3, &sum); pull(k, index(i, j - 2), 0.3, &sum); pull(k, index(i, j + 2), 0.3, &sum);
+        if (C.grid.z == 2) {
+          // No edge or diagonal to another column: each tip can swing separately.
+          pull(k, index(i, j - 1), 1.0, &sum); pull(k, index(i, j + 1), 1.0, &sum);
+          pull(k, index(i, j - 2), 0.3, &sum); pull(k, index(i, j + 2), 0.3, &sum);
+        } else {
+          // (along its threads, across them, and over two: its folds)
+          pull(k, index(i - 1, j), 1.0, &sum); pull(k, index(i + 1, j), 1.0, &sum); pull(k, index(i, j - 1), 1.0, &sum); pull(k, index(i, j + 1), 1.0, &sum);
+          pull(k, index(i - 1, j - 1), 0.5, &sum); pull(k, index(i + 1, j - 1), 0.5, &sum); pull(k, index(i - 1, j + 1), 0.5, &sum); pull(k, index(i + 1, j + 1), 0.5, &sum);
+          pull(k, index(i - 2, j), 0.3, &sum); pull(k, index(i + 2, j), 0.3, &sum); pull(k, index(i, j - 2), 0.3, &sum); pull(k, index(i, j + 2), 0.3, &sum);
+        }
         var p = now[k] + sum.xyz / max(sum.w, 1.0) * (1.6 * C.step.z);
         // (never farther from where its column is carried than the column is long)
         let top = now[i]; let reach = p - top; let away = length(reach); let long = rest[k].at.w * 1.03;
@@ -200,7 +211,7 @@ fn frameOf(at: vec3f, su: vec3f, sv: vec3f) -> Sheet {
     for (var a = 0; a < 4; a++) {
       // (an end's node mirrored past it: a straight edge)
       var i = i32(u) + a - 1; var j = i32(v) + b - 1; var i2 = i; var j2 = j;
-      if (C.grid.z != 0) { i = (i + nu) % nu; i2 = i; } else if (i < 0) { i = 0; i2 = 1; } else if (i >= nu) { i = nu - 1; i2 = nu - 2; }
+      if (C.grid.z == 1) { i = (i + nu) % nu; i2 = i; } else if (i < 0) { i = 0; i2 = 1; } else if (i >= nu) { i = nu - 1; i2 = nu - 2; }
       if (j < 0) { j = 0; j2 = 1; } else if (j >= nv) { j = nv - 1; j2 = nv - 2; } else { j2 = j; }
       let n = i + nu * j; var at = rest[n].at.xyz; var now_ = draped[n].at.xyz;
       if (i2 != i || j2 != j) { let m = i2 + nu * j2; at = 2.0 * at - rest[m].at.xyz; now_ = 2.0 * now_ - draped[m].at.xyz; }
@@ -212,7 +223,7 @@ fn frameOf(at: vec3f, su: vec3f, sv: vec3f) -> Sheet {
   let turn = after.axes * transpose(before.axes);
   var at = after.at;
   // (the sheet between its nodes kept off the limbs as its nodes are, where it was not worn closer at rest)
-  let i0 = i32(u); let i1 = select(min(i0 + 1, nu - 1), (i0 + 1) % nu, C.grid.z != 0); let j0 = i32(v) * nu; let j1 = j0 + nu;
+  let i0 = i32(u); let i1 = select(min(i0 + 1, nu - 1), (i0 + 1) % nu, C.grid.z == 1); let j0 = i32(v) * nu; let j1 = j0 + nu;
   let fu = c.u - u; let fv = v0 - v; let all = i32(C.more.z);
   let out = after.axes[2] * sign(dot(before.axes[2], rest[i0 + j0].out.xyz) + 1e-6);
   for (var q = 0; q < i32(C.more.z); q++) {

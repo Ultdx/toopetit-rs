@@ -31,6 +31,7 @@ pub struct ClothModel {
     pub part: String,
     wind: f64,
     stiffness: f64,
+    strands: bool,
     damping: f64,
     /// (1/s²)
     shape: f64,
@@ -160,6 +161,7 @@ impl ClothModel {
             part: garment.cells.name.clone(),
             wind: c.wind,
             stiffness: c.stiffness,
+            strands: garment.strands,
             damping: c.damping,
             // (the pull back to its shape against its weight, the same for a short cloth and a long one: at 0.15, it gives way by a third of its length)
             shape: c.shape.unwrap_or(if rest.closed { 0.15 } else { 0.02 }) * 20.0 * 9.81 / (rest.nodes.iter().map(|n| n.down * CELL).fold(0.05, f64::max)),
@@ -243,7 +245,8 @@ impl ClothWorn {
         let origin = pin.0;
         let corner = |p: Pose| carried(p, pin_lo, [0.0; 3]) - origin;
         let mut u = [0f32; UNIFORM];
-        let ints = [nu as i32, nv as i32, i32::from(m.rest.closed), steps].map(|v| f32::from_bits(v as u32));
+        let topology = if m.strands { 2 } else { i32::from(m.rest.closed) };
+        let ints = [nu as i32, nv as i32, topology, steps].map(|v| f32::from_bits(v as u32));
         let held = (m.rest.half + 0.3) * CELL;
         let count = m.rest.capsules.len().min(MAX_CAPSULES);
         let head = [

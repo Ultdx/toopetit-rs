@@ -243,3 +243,110 @@ fn a_skirt_stays_down_behind_who_crouches() {
     let last = crouched[crouched.len() - 1];
     assert!(last > 0.5 * standing && last > crouched[2] - 0.02, "it climbs: {standing:.3} m standing, then {crouched:.3?}");
 }
+
+/// Shorten one strand without changing any rest position. The constraint
+/// moves its free end and must not pull any of the neighbouring columns.
+#[test]
+fn independently_constrained_strands_follow_their_roots() {
+    let Some(ctx) = GpuContext::for_tests() else { return };
+    let pipes = ClothPipes::new(&ctx.device, &mut ShaderLibrary::new(ShaderLibrary::default_dir())).expect("cloth.wgsl");
+    let mut d = dressed();
+    let index = d.garments.iter().position(|g| g.cells.name == "cape").unwrap();
+    d.garments[index].strands = true;
+    d.garments[index].cloth.closed = Some(false);
+    let g = &d.garments[index];
+    let entries: [u8; 256] = std::array::from_fn(|k| k as u8);
+    let [nu, nv] = g.cloth.grid;
+    let column = nu / 2;
+    let end = (nv - 1) * nu + column;
+    let hang = |short: bool| {
+        let mut r = rest(&d, g, &entries, &|_| true).unwrap();
+        r.capsules.clear();
+        r.clear.clear();
+        if short {
+            r.nodes[end].down *= 0.4;
+        }
+        let model = Arc::new(ClothModel::new(&ctx.device, g, r));
+        Hung { ctx: &ctx, pipes: &pipes, worn: ClothWorn::new(&ctx.device, &pipes, model), time: 12.0 }
+    };
+    let mut w = Wearer { d: &d, at: DVec3::new(4000.0, 3.0, -3200.0), turn: DQuat::IDENTITY, bent: Vec::new() };
+    let (mut full, mut short) = (hang(false), hang(true));
+    for _ in 0..12 {
+        w.at.x += 0.03;
+        w.turn *= DQuat::from_rotation_y(0.02);
+        assert!(full.image(&w) && short.image(&w));
+    }
+    let (a, b) = (full.nodes(&w), short.nodes(&w));
+    let mut other = 0.0_f64;
+    for (k, ((p, _), (q, _))) in a.iter().zip(&b).enumerate() {
+        assert!(p.is_finite() && q.is_finite());
+        if k < nu {
+            let at = full.worn.model.rest.nodes[k].at;
+            let root = w.at + w.turn * (DVec3::from_array(at) * CELL);
+            assert!(p.distance(root) < 1e-3 && q.distance(root) < 1e-3);
+        } else if k % nu != column {
+            other = other.max(p.distance(*q));
+        }
+    }
+    let movement = a[end].0.distance(b[end].0);
+    println!("shortened tip moved {movement:.6} m, other columns moved at most {other:.8} m");
+    assert!(movement > 0.05 && other < 1e-6);
+}
+
+/// A short fringe and a thinner, stiffer bundle. Compare the tips to
+/// their own roots, with no wind or contact, following a lateral start and stop.
+#[test]
+fn short_strands_swing_and_return_after_translation() {
+    let Some(ctx) = GpuContext::for_tests() else { return };
+    let pipes = ClothPipes::new(&ctx.device, &mut ShaderLibrary::new(ShaderLibrary::default_dir())).expect("cloth.wgsl");
+    let entries: [u8; 256] = std::array::from_fn(|k| k as u8);
+    for (columns, length, stiffness, inertia, damping, shape) in [(8, 46.0, 0.81, 0.27, 0.19, 0.43), (3, 35.0, 0.94, 0.20, 0.23, 0.72)] {
+        let mut d = dressed();
+        let g = d.garments.iter_mut().find(|g| g.cells.name == "cape").unwrap();
+        g.strands = true;
+        g.cloth.closed = Some(false);
+        g.cloth.grid = [columns, 7];
+        g.cloth.stiffness = stiffness;
+        g.cloth.inertia = inertia;
+        g.cloth.damping = damping;
+        g.cloth.shape = Some(shape);
+        let g = d.garments.iter().find(|g| g.cells.name == "cape").unwrap();
+        let mut r = rest(&d, g, &entries, &|_| true).unwrap();
+        r.capsules.clear();
+        r.clear.clear();
+        for (k, n) in r.nodes.iter_mut().enumerate() {
+            n.down = length * (k / columns) as f64 / 6.0;
+            n.at = [25.0 + (k % columns) as f64, 150.0 - n.down, 10.0];
+        }
+        let model = Arc::new(ClothModel::new(&ctx.device, g, r));
+        let mut h = Hung { ctx: &ctx, pipes: &pipes, worn: ClothWorn::new(&ctx.device, &pipes, model), time: 12.0 };
+        let mut w = Wearer { d: &d, at: DVec3::ZERO, turn: DQuat::IDENTITY, bent: Vec::new() };
+        assert!(h.image(&w));
+        let mut peak = 0.0_f64;
+        let mut pin_error = 0.0_f64;
+        let mut offsets = Vec::new();
+        for frame in 1..=84 {
+            if frame <= 24 {
+                w.at.x += 2.0 / 60.0;
+            }
+            assert!(h.image(&w));
+            let nodes = h.nodes(&w);
+            let mut delta = 0.0;
+            for k in 0..columns {
+                let root = w.at + DVec3::from_array(h.worn.model.rest.nodes[k].at) * CELL;
+                pin_error = pin_error.max(nodes[k].0.distance(root));
+                let tip = nodes[columns * 6 + k].0;
+                assert!(tip.is_finite());
+                delta += (tip.x - nodes[k].0.x) / columns as f64;
+            }
+            peak = peak.max(delta.abs());
+            if [24, 30, 39, 54, 84].contains(&frame) {
+                offsets.push(delta);
+            }
+        }
+        println!("{columns} columns, {length} cm: peak {peak:.6} m, pin error {pin_error:.8} m, stop and 0.1/0.25/0.5/1 s {offsets:.6?} m");
+        assert!(pin_error < 1e-3);
+        assert!(peak > 0.002 && peak < length * CELL);
+        assert!(offsets.last().unwrap().abs() < peak);
+    }
+}

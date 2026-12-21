@@ -80,6 +80,9 @@ pub struct Garment {
     /// The index of the part that carries it.
     pub pin: usize,
     pub cells: ModelPartData,
+    /// Independent hanging columns, attached at the first row and free at the tips.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strands: bool,
 }
 
 /// The part of `d` that `c` names and the one that carries it, when it can be cloth.
@@ -91,8 +94,15 @@ pub fn check(d: &ModelData, c: &ClothSpec) -> Result<(usize, usize), SceneError>
         Some(n) => d.parts.iter().position(|p| &p.name == n).ok_or_else(|| bad(format!("pin: no part {n} ({})", names())))?,
         None => usize::try_from(d.parts[of].parent).map_err(|_| bad("pin: the part that carries it expected".into()))?,
     };
+    check_parameters(d, c, pin == of)?;
+    Ok((of, pin))
+}
+
+fn check_parameters(d: &ModelData, c: &ClothSpec, self_pin: bool) -> Result<(), SceneError> {
+    let bad = |why: String| SceneError::validation(format!("cloth {}: {why}", c.part));
+    let names = || d.parts.iter().map(|p| p.name.clone()).collect::<Vec<_>>().join(", ");
     let [nu, nv] = c.grid;
-    if pin == of || !(3..=MAX_WIDE).contains(&nu) || !(3..=MAX_WIDE).contains(&nv) || nu * nv > MAX_NODES {
+    if self_pin || !(3..=MAX_WIDE).contains(&nu) || !(3..=MAX_WIDE).contains(&nv) || nu * nv > MAX_NODES {
         return Err(bad(format!("grid: [3 to {MAX_WIDE}, 3 to {MAX_WIDE}], {MAX_NODES} nodes at most, carried by another part")));
     }
     for (name, v) in [("stiffness", c.stiffness), ("damping", c.damping), ("shape", c.shape.unwrap_or(0.0)), ("inertia", c.inertia), ("wind", c.wind)] {
@@ -103,7 +113,45 @@ pub fn check(d: &ModelData, c: &ClothSpec) -> Result<(usize, usize), SceneError>
     if let Some(n) = c.collide.iter().flatten().find(|n| !d.parts.iter().any(|p| &&p.name == n)) {
         return Err(bad(format!("collide: no part {n} ({})", names())));
     }
-    Ok((of, pin))
+    Ok(())
+}
+
+/// Check an additional garment's parameters and carrying part before attaching
+/// it to a prepared model. Its cells use the model's existing colour indices.
+pub fn check_garment(d: &ModelData, g: &Garment) -> Result<(), SceneError> {
+    let c = &g.cloth;
+    let bad = |why: &str| SceneError::validation(format!("cloth {}: {why}", c.part));
+    let pin = d.parts.get(g.pin).ok_or_else(|| bad("missing carrying part"))?;
+    if c.pin.as_ref().is_some_and(|n| n != &pin.name) {
+        return Err(bad("pin does not match carrying part"));
+    }
+    if c.part.is_empty() || c.part.contains('/') || c.part != g.cells.name
+        || d.parts.iter().any(|p| p.name == c.part) || d.garments.iter().any(|p| p.cells.name == c.part)
+    {
+        return Err(bad("expected a unique matching part name"));
+    }
+    if g.strands && c.closed == Some(true) {
+        return Err(bad("strands require an open grid"));
+    }
+    if (0..3).any(|axis| g.cells.dims[axis] <= 0 || g.cells.lo[axis].checked_add(g.cells.dims[axis]).is_none()) {
+        return Err(bad("invalid cell bounds"));
+    }
+    check_parameters(d, c, false)
+}
+
+/// Attach a visual layer without renumbering the skeleton or touching its physics.
+pub fn attach_garment(d: &mut ModelData, g: Garment) -> Result<(), SceneError> {
+    check_garment(d, &g)?;
+    d.garments.push(g);
+    d.forget_bricks();
+    Ok(())
+}
+
+/// Remove a visual layer, invalidating the cached whole-model volume.
+pub fn detach_garment(d: &mut ModelData, part: &str) -> Option<Garment> {
+    let i = d.garments.iter().position(|g| g.cells.name == part)?;
+    d.forget_bricks();
+    Some(d.garments.remove(i))
 }
 
 /// `cloth`: each part named taken out of the model's parts into its garments (the parts after it numbered again, those it carried given to its parent).
@@ -123,7 +171,7 @@ pub fn take_out(d: &mut ModelData, cloth: Vec<ClothSpec>) -> Result<(), SceneErr
             g.pin = moved(g.pin as i32).max(0) as usize;
         }
         let pin = moved(pin as i32) as usize;
-        d.garments.push(Garment { cloth: c, pin, cells });
+        d.garments.push(Garment { cloth: c, pin, cells, strands: false });
         d.forget_bricks();
     }
     Ok(())
@@ -432,7 +480,7 @@ pub fn rest(d: &ModelData, g: &Garment, entries: &[u8; 256], smooth: &dyn Fn(u8)
             (gap, open_at) = (l, s + l);
         }
     }
-    let closed = g.cloth.closed.unwrap_or(gap <= 2);
+    let closed = !g.strands && g.cloth.closed.unwrap_or(gap <= 2);
     // Where a point is across it, in itself: its angle round its wearer, or along its own width where it hangs on one side (a cape is a sheet: seen
     // from its wearer's middle, its top, near, would be wider than its foot).
     let first = (open_at % SECTORS) as f64 / SECTORS as f64 * 2.0 * PI;

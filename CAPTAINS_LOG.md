@@ -7158,3 +7158,40 @@ remain separate. See [characters](docs/architecture/characters.md).
   did the extended offscreen test with bounds for tracking and departure.
   No full workspace run. Overlapping independently moving silhouettes
   still use one nearest neighbour as a local approximation.
+
+## Local object refinement and bounded view preparation
+
+- Under the existing brick and time limits, refine visible non-regional
+  volumes up to root level five within 12 m first, then those within
+  24 m. Reuse the slot offset scratch and pack slots in their original
+  order. Also invalidate a stationary selection when the projected
+  nearest-cell band changes. A test grants one octet per pass to three
+  volumes listed farthest first. At 0.5 mrad they refine in three passes,
+  nearest first. A 1 mrad test setup was discarded because it requested
+  no subdivision at 30 m.
+- During `Game::init`, `GameContext::prewarm_views(&[(View, u32)])` can
+  request additional views of the newly loaded scene. List the most
+  important first. The last call wins, with 16 passes shared across all
+  valid views. The host distributes up to 1.5 s of extra warm-up time by
+  pass count. Each pass is atomic. The first can overrun and later views
+  can receive no passes. No simulation step or camera motion is injected.
+  This remains synchronous. `TP_LOAD_TRACE` reports actual rounds.
+- Outside temporal accumulation, estimate the sky fraction hidden by
+  a small object from its angular size. Leave baked occlusion, terrain
+  and large roofs intact. Use a narrow fixed solar disc outside shadow
+  maps. Changes to secondary-ray resolution alone did not address the
+  block edges. Four sky samples were expensive and one scattered sample
+  showed conspicuous noise. The single axial sample remains an estimate,
+  especially for overlapping occluders.
+- Independent strands use the existing cloth dispatch and an open grid.
+  A readback of one shortened column moved its tip by 0.637409 m with
+  zero measurable displacement on adjacent columns. Flat 8 by 7 and
+  3 by 7 grids, carried 0.8 m laterally in 0.4 s at 60 Hz with no
+  contacts or wind, swung at most 66.29 and 32.04 mm. Offsets after a
+  second at rest were 13.24 and 1.31 mm in magnitude.
+- Targeted checks passed for host warm-up, both object selection cases,
+  shader validation, cloth transport and the seven scene cloth tests.
+  Three offscreen tests passed. The existing crouched-skirt check failed
+  with both the baseline and new cloth shaders, with the same eight
+  samples. Final hem offset was -0.001 m against 0.387 m standing.
+  No full workspace or controlled frame-time benchmark in this pass.

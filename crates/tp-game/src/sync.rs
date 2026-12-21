@@ -25,7 +25,7 @@ pub struct WorldSync {
     /// Last uploaded `sea_map` revision (re-uploaded when coastal edits expand the sea mask).
     sea_revision: u64,
     /// The actors whose model has a skin, as the renderer was last told them: their parts and the revision of each, those cut from their parent.
-    skins: HashMap<String, (Vec<(ObjectId, u64)>, Vec<bool>)>,
+    skins: HashMap<String, (Vec<(ObjectId, u64)>, Vec<bool>, std::sync::Weak<tp_scene::models::ModelData>)>,
     /// Their cloth's objects, the renderer's alone (the world has none): the actor's, the part that carries it, its corner from that part's (m).
     cloths: HashMap<String, (String, ObjectId, DVec3)>,
     /// Per-actor `(last_feet, last_time_s, last_splash_s)` for wading, running, and splashdown ripples/drops.
@@ -188,11 +188,12 @@ impl WorldSync {
             return;
         }
         let before = self.skins.len();
-        self.skins.retain(|id, _| actors.index_of(id).is_some());
+        let visible = |id: &str| actors.index_of(id).is_some_and(|k| drawn(&actors.list[k]));
+        self.skins.retain(|id, _| visible(id));
         if self.skins.len() != before {
-            renderer.skins.retain(|id| actors.index_of(id).is_some());
+            renderer.skins.retain(visible);
             self.cloths.retain(|name, (id, ..)| {
-                let there = actors.index_of(id).is_some();
+                let there = visible(id);
                 if !there {
                     renderer.remove_object(name);
                 }
@@ -203,7 +204,10 @@ impl WorldSync {
             let objects: Option<Vec<_>> = a.parts.iter().map(|&o| world.objects.get(o)).collect();
             let Some(objects) = objects else { continue };
             let now: Vec<(ObjectId, u64)> = a.parts.iter().zip(&objects).map(|(id, o)| (*id, o.revision)).collect();
-            if self.skins.get(&a.id).is_some_and(|(r, cut)| *r == now && *cut == a.cut)
+            // Replacing a model can keep every bone, object and revision, yet change a visual layer.
+            let previous = self.skins.get(&a.id);
+            let replaced = previous.is_none_or(|(_, _, data)| data.as_ptr() != std::sync::Arc::as_ptr(&a.data));
+            if !replaced && previous.is_some_and(|(r, cut, _)| *r == now && *cut == a.cut)
                 && !a.parts.iter().any(|&id| self.appearance.changed(id))
             {
                 continue;
@@ -214,7 +218,7 @@ impl WorldSync {
                 let name = format!("{}/{}", a.id, g.cells.name);
                 let Some(pin) = objects.get(g.pin) else { continue };
                 // (made anew for an actor made again under its name)
-                if self.cloths.get(&name).is_none_or(|c| c.1 != a.parts[g.pin]) {
+                if replaced || self.cloths.get(&name).is_none_or(|c| c.1 != a.parts[g.pin]) {
                     let d = g.cells.dims;
                     let mut v = tp_voxel::SparseVolume::new(glam::IVec3::from_array(d));
                     let cells = a.data.world_cells(&world.palette);
@@ -246,7 +250,7 @@ impl WorldSync {
                 hurt: hurt.then(|| volumes.cloned().collect()),
                 cut: a.cut.clone(),
             });
-            self.skins.insert(a.id.clone(), (now, a.cut.clone()));
+            self.skins.insert(a.id.clone(), (now, a.cut.clone(), std::sync::Arc::downgrade(&a.data)));
         }
     }
 

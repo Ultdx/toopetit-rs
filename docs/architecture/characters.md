@@ -233,6 +233,31 @@ A frame with no elapsed time carries the cloth once without integrating. A newly
 A setting turns it off (`SkinOptions::cloth`, `HostSettings::cloth`, "Cloth" in the editor), and another the skins: the clothes are then drawn rigid,
 carried by their part, as a far character's are.
 
+### Independent strands
+
+A prepared model can carry an extra visual layer without changing its bones.
+Use `tp_scene::models::cloth::attach_garment(&mut model, garment)` and
+`detach_garment(&mut model, part_name)`. Both invalidate the decoded whole
+volume. Publish a new model handle when changing a live actor. The host checks
+that handle as well as part revisions, including the rigid fallback.
+
+Supply `Garment { cloth, pin, cells, strands: true }` for a fringe, tassel or
+bundle of locks. Use a unique part name without a slash, matching the name of
+the supplied cells. Use the existing model palette, box coordinates and
+carrying part index. If specified, the pin name must match that index.
+`check_garment` checks the parameters and attachment before insertion. It
+expects valid encoded model cells. The caller supplies the cells of this
+layer separately from the rigid volume. The function leaves all bones and
+their cells in place.
+
+Each column hangs from the first row and bends along its length, without
+crosswise or diagonal springs. Air drag is perpendicular to the local
+tangent. Set `closed` to false or leave it unspecified. A layer needs at
+least eight occupied cells for its simulated surface. The surface still
+interpolates between columns. Use separate layers for disconnected locks.
+The cloth distance, capsule and node limits apply. Ordinary garments use
+`strands: false`, the default when reading older files.
+
 ## What it costs
 
 RTX 2070, 1920 × 1080, eight dressed characters drawn by their skins (one of them out of the view in the dunes), `tp-bench actors --cost`,

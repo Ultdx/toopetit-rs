@@ -200,3 +200,40 @@ fn a_cloth_goes_through_the_bake() {
     assert!(made(r#"[{"part":"velvet"}]"#).is_err(), "a material has no part that carries it: one is asked for");
     assert!(made(r#"[{"part":"silk","pin":"hips"}]"#).is_err(), "neither a part nor a material");
 }
+
+#[test]
+fn strands_preserve_bones_use_open_grids_and_refresh_cached_cells() {
+    use tp_scene::models::cloth::{Garment, attach_garment, check_garment, detach_garment};
+    let mut d = prepared(json!({ "id": "dressed" })).unwrap();
+    let parts = d.parts.clone();
+    let all = cells(&d);
+    let mut g = detach_garment(&mut d, "cape").unwrap();
+    let bare = cells(&d);
+    assert!(bare < all);
+    let plain = serde_json::to_value(&g).unwrap();
+    assert!(plain.get("strands").is_none());
+    assert!(!serde_json::from_value::<Garment>(plain).unwrap().strands);
+    g.strands = true;
+    g.cloth.closed = Some(false);
+    let layer = serde_json::from_value::<Garment>(serde_json::to_value(&g).unwrap()).unwrap();
+    assert_eq!(layer, g);
+    for fix in 0..5 {
+        let mut bad = g.clone();
+        match fix {
+            0 => bad.pin = usize::MAX,
+            1 => bad.cloth.closed = Some(true),
+            2 => bad.cloth.pin = Some("missing".into()),
+            3 => bad.cloth.grid = [64, 64],
+            _ => bad.cloth.stiffness = f64::NAN,
+        }
+        assert!(attach_garment(&mut d, bad).is_err());
+    }
+    attach_garment(&mut d, layer).unwrap();
+    assert!(check_garment(&d, &g).is_err());
+    assert_eq!(cells(&d), all);
+    assert_eq!(d.parts, parts);
+    let r = hung(&d, "cape");
+    assert!(!r.closed);
+    assert_eq!(r.sewn.len(), g.cloth.grid[0]);
+    assert_eq!(r.nodes.len(), g.cloth.grid[0] * g.cloth.grid[1]);
+}
