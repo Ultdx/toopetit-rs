@@ -127,6 +127,7 @@ pub struct ObjectTreeEntry {
     pub occupied_lo: [f32; 3],
     pub occupied_hi: [f32; 3],
     last_eye: Option<[f64; 3]>,
+    last_band: u8,
     drawn_pose: DrawnPose,
     /// Its edits so far (`edit_bricks`).
     pub revision: u64,
@@ -220,6 +221,7 @@ impl ObjectTreeEntry {
             occupied_lo: [0.0; 3],
             occupied_hi: [dims[0] as f32 * 0.01, dims[1] as f32 * 0.01, dims[2] as f32 * 0.01],
             last_eye: None,
+            last_band: 0,
             drawn_pose: DrawnPose::default(),
             revision: 0,
             crown: None,
@@ -434,6 +436,7 @@ impl ObjectTreeEntry {
             occupied_lo,
             occupied_hi,
             last_eye: None,
+            last_band: 0,
             drawn_pose: DrawnPose::default(),
             revision: 0,
             crown: None,
@@ -705,7 +708,11 @@ impl ObjectTreeEntry {
         let d_box = box_distance(eye_local, [0.0; 3], [self.dims[0] as f64, self.dims[1] as f64, self.dims[2] as f64]);
         // (a regional object whose children were waited for, or came: a pass again whatever the eye did)
         let short = self.regional.as_deref_mut().is_some_and(|r| std::mem::take(&mut r.short));
-        if let Some(prev) = self.last_eye.filter(|_| !short) {
+        // The camera can zoom or change its quality profile without moving.
+        // Invalidate only when crossing a real cell-size boundary.
+        let span = (d_box - reach_voxels).max(0.0) * detail;
+        let band = (span.max(1.0).log2() as u8).min(self.r_level);
+        if let Some(prev) = self.last_eye.filter(|_| !short && self.last_band == band) {
             let moved = ((eye_local[0] - prev[0]).powi(2)
                 + (eye_local[1] - prev[1]).powi(2)
                 + (eye_local[2] - prev[2]).powi(2))
@@ -715,6 +722,7 @@ impl ObjectTreeEntry {
             }
         }
         self.last_eye = Some(eye_local);
+        self.last_band = band;
         self.regional_evict(eye_local, detail, reach_voxels);
         self.deferred = Some(Vec::new());
 
@@ -1637,6 +1645,44 @@ pub struct SceneObjectsGpu {
     pub(crate) temporal_motion: bool,
 }
 
+// A newly attached local volume may be last in the array, behind a large
+// regional tree that consumes the entire frame. Use the existing slot-offset
+// scratch for a stable partition. Neither GPU slots nor object IDs move.
+fn selection_order(entries: &[ObjectTreeEntry], eye: DVec3, limited: bool, out: &mut [usize]) {
+    if !limited {
+        for (i, dst) in out.iter_mut().enumerate() {
+            *dst = i;
+        }
+        return;
+    }
+    let distance = |entry: &ObjectTreeEntry| {
+        if entry.regional.is_none() && !entry.hidden && entry.r_level <= 5 {
+            DVec3::from_array(entry.position).distance_squared(eye)
+        } else {
+            f64::INFINITY
+        }
+    };
+    // Finish the nearest parts first, then the rest of the local assembly.
+    // These are scheduling bands only. The projected cell size is unchanged.
+    let mut near = 0;
+    let mut local = entries.iter().filter(|e| distance(e) <= 12.0 * 12.0).count();
+    let mut back = entries.len();
+    for (i, entry) in entries.iter().enumerate() {
+        let d = distance(entry);
+        if d <= 12.0 * 12.0 {
+            out[near] = i;
+            near += 1;
+        } else if d <= 24.0 * 24.0 {
+            out[local] = i;
+            local += 1;
+        } else {
+            back -= 1;
+            out[back] = i;
+        }
+    }
+    out[local..].reverse();
+}
+
 impl SceneObjectsGpu {
     pub fn new(device: &wgpu::Device) -> Self {
         let objects_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -2117,7 +2163,9 @@ impl SceneObjectsGpu {
             }
         }
         let pool = self.pool.as_ref();
-        for (i, e) in self.entries.iter_mut().enumerate() {
+        selection_order(&self.entries, eye_v, until.is_some() || bricks != usize::MAX, &mut slot_offsets);
+        for &i in &slot_offsets {
+            let e = &mut self.entries[i];
             // (the edits whose designs came back drawn, their sun shadows made again)
             if e.regional.as_deref().is_some_and(|r| !r.redo.is_empty() && r.short) {
                 e.redo_regional(store, palette, pool);
@@ -2148,6 +2196,9 @@ impl SceneObjectsGpu {
                 e.compute_slots(store);
                 any_slots_dirty = true;
             }
+        }
+        // Keep the packed layout stable when only the eye changed.
+        for (i, e) in self.entries.iter().enumerate() {
             slot_offsets[i] = total_slots;
             total_slots += e.slots.len();
         }
@@ -2600,6 +2651,56 @@ mod temporal_motion {
 #[cfg(test)]
 mod brick_edit_tests {
     use super::*;
+
+    #[test]
+    fn late_close_volume_refines_before_distant_work_without_repacking_slots() {
+        let palette = Palette::new();
+        let mut store = BrickTree::new(0, IVec3::ONE, IVec3::ZERO);
+        let mut make = |name: &str, x: f64| {
+            let mut v = SparseVolume::new(IVec3::splat(32));
+            v.set(2, 3, 5, 1);
+            v.set(3, 3, 5, 2);
+            ObjectTreeEntry::from_volume(name.into(), v, [x, 0.0, 0.0], DQuat::IDENTITY, None, &mut store, &palette).unwrap()
+        };
+        let mut objects = [make("far", 30.0), make("part", 18.0), make("near", 1.0)];
+        let mut order = [0; 3];
+        selection_order(&objects, DVec3::ZERO, false, &mut order);
+        assert_eq!(order, [0, 1, 2]);
+        selection_order(&objects, DVec3::ZERO, true, &mut order);
+        assert_eq!(order, [2, 1, 0]);
+        // A 0.5 mrad target requests 1 cm cells even at 30 m. Seven empty
+        // children take no atlas row, but each new octet needs eight free.
+        for pass in 0..3 {
+            let mut bricks = 8;
+            for i in order {
+                let e = &mut objects[i];
+                let local = [-e.position[0] * 100.0, 0.0, 0.0];
+                e.select_until(&mut store, local, 0.0005, 0.0, &palette, None, None, &mut bricks);
+            }
+            assert_eq!(bricks, 7);
+            for (rank, i) in order.into_iter().enumerate() {
+                let e = &objects[i];
+                assert_eq!(store.child[e.root] != 0, rank <= pass);
+                assert_eq!(e.last_eye.is_some(), rank <= pass);
+            }
+        }
+        assert_eq!(objects[2].id, "near");
+    }
+
+    #[test]
+    fn fixed_eye_can_gain_detail_after_a_profile_change() {
+        let palette = Palette::new();
+        let mut store = BrickTree::new(0, IVec3::ONE, IVec3::ZERO);
+        let mut v = SparseVolume::new(IVec3::splat(32));
+        v.set(2, 3, 5, 1);
+        v.set(3, 3, 5, 2);
+        let mut e = ObjectTreeEntry::from_volume("part".into(), v, [0.0; 3], DQuat::IDENTITY, None, &mut store, &palette).unwrap();
+        let eye = [-400.0, 0.0, 0.0];
+        e.select(&mut store, eye, 0.008, 0.0, &palette, None);
+        assert_eq!(store.child[e.root], 0);
+        e.select(&mut store, eye, 0.002, 0.0, &palette, None);
+        assert_ne!(store.child[e.root], 0);
+    }
 
     /// A level's contents, sorted: its detailed bricks, its uniform ones, its mixed ones.
     #[allow(clippy::type_complexity)]

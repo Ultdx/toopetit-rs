@@ -376,6 +376,7 @@ struct Asks {
     events: Vec<GameEvent>,
     capture: Option<bool>,
     frame_path: Option<PathBuf>,
+    warm_views: Vec<(View, usize)>,
     sun_hour: Option<Option<f32>>,
     /// The plants shaken this frame (`shake_plants`).
     plant_shakes: Vec<(DVec3, f64, f64)>,
@@ -384,6 +385,23 @@ struct Asks {
     kept: Option<serde_json::Value>,
     play: Option<Session>,
     stop_joining: bool,
+}
+
+fn warm_views(views: &[(View, u32)]) -> Vec<(View, usize)> {
+    let mut remaining = 16;
+    let mut out = Vec::new();
+    for &(view, rounds) in views {
+        if rounds == 0 || !view.eye.is_finite() || !view.yaw.is_finite() || !view.pitch.is_finite() {
+            continue;
+        }
+        let count = remaining.min(rounds as usize);
+        out.push((view, count));
+        remaining -= count;
+        if remaining == 0 {
+            break;
+        }
+    }
+    out
 }
 
 impl Asks {
@@ -487,6 +505,12 @@ impl GameContext<'_> {
     /// An event of the game's own (a tool's blast), handed back with the world's at the next frame.
     pub fn event(&mut self, e: GameEvent) {
         self.asks.events.push(e);
+    }
+    /// During Game::init, request additional views of the newly loaded scene.
+    /// The last request wins. Weights are passes, with a combined cap of 16.
+    /// Finish near the first visible frame. No simulation or camera is advanced.
+    pub fn prewarm_views(&mut self, views: &[(View, u32)]) {
+        self.asks.warm_views = warm_views(views);
     }
     /// Save this frame before the interface, without ending the session. Last request wins.
     /// For visual tests, set `TP_FRAME_CAPTURE=1` before opening the window to read its
@@ -916,6 +940,26 @@ impl Running {
         }
         let palette_version = world.palette.version();
         sync.objects(&mut world, renderer);
+        // Keep the extra work bounded across all views. Each round is atomic.
+        // Leave the renderer and world on the real camera for the first frame.
+        if !asks.warm_views.is_empty() {
+            let saved = renderer.options.warm_ms;
+            let limit = saved.min(1500.0);
+            let start = Instant::now();
+            let mut passes = asks.warm_views.iter().map(|(_, n)| *n).sum::<usize>();
+            for (v, n) in std::mem::take(&mut asks.warm_views) {
+                let left = limit - start.elapsed().as_secs_f64() * 1000.0;
+                if left <= 0.0 {
+                    break;
+                }
+                renderer.options.warm_ms = left * n as f64 / passes as f64;
+                let view = Camera { eye: v.eye.to_array(), yaw: v.yaw, pitch: v.pitch, ..camera };
+                let result = renderer.warm_up(ctx, &view, config.width, config.height, n);
+                renderer.options.warm_ms = saved;
+                result.map_err(|e| format!("warm-up: {e}"))?;
+                passes -= n;
+            }
+        }
         let shot = shot.as_ref().map(|(p, s)| (p.clone(), Instant::now() + std::time::Duration::from_secs_f64(*s)));
         Ok(Box::new(Self {
             gpu: kept_gpu.take().expect("the window's GPU"),
@@ -1755,6 +1799,16 @@ impl ApplicationHandler for Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prewarm_views_reject_invalid_eyes_and_cap_the_whole_path() {
+        let v = View { eye: DVec3::ZERO, yaw: 0.0, pitch: 0.0 };
+        let invalid = View { eye: DVec3::NAN, ..v };
+        let next = View { eye: DVec3::X, ..v };
+        let views = warm_views(&[(invalid, 12), (v, 0), (v, 3), (next, u32::MAX), (v, 1)]);
+        assert_eq!(views, [(v, 3), (next, 13)]);
+        assert!(warm_views(&[]).is_empty());
+    }
 
     #[test]
     fn image_style_changes_only_on_a_valid_request() {
