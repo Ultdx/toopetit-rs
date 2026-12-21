@@ -7022,3 +7022,13 @@ remain separate. See [characters](docs/architecture/characters.md).
   Two in `own_palettes` cover repeated overrides and both import orders.
   The baked scene and bake output match the existing reference fixtures.
   No graphics or full workspace run for this loader change.
+
+## Image style changes from a game
+
+- GameContext::set_image_style takes the same validated StyleChoice as a
+  scene. The next draw consumes the last valid choice once. A change drops
+  temporal image history while preserving exposure. Without a request the
+  renderer keeps its scene or editor style. No new menu, preset or shader.
+- Four release checks in tp-game host::tests passed, including all six
+  presets, cel shading without outlines, invalid and repeated requests,
+  and a return to neutral. No device, image comparison or workspace run.

@@ -370,6 +370,7 @@ pub struct Start {
 struct Asks {
     toast: Option<(String, Instant)>,
     palette_grew: bool,
+    image_style: Option<Box<tp_scene::style::ImageStyle>>,
     shakes: Vec<(Instant, f64)>,
     quit: bool,
     events: Vec<GameEvent>,
@@ -386,6 +387,21 @@ struct Asks {
 }
 
 impl Asks {
+    fn set_image_style(&mut self, choice: tp_scene::style::StyleChoice) -> Result<(), String> {
+        tp_scene::style::validate_style(&choice)?;
+        self.image_style = Some(Box::new(tp_scene::style::resolve_style(Some(&choice))));
+        Ok(())
+    }
+
+    fn apply_image_style(&mut self, current: &mut tp_scene::style::ImageStyle) -> bool {
+        let Some(next) = self.image_style.take() else { return false };
+        if *current == *next {
+            return false;
+        }
+        *current = *next;
+        true
+    }
+
     fn toast(&mut self, message: String, seconds: f64) {
         self.toast = Some((message, Instant::now() + std::time::Duration::from_secs_f64(seconds.clamp(0.0, 3600.0))));
     }
@@ -407,6 +423,13 @@ fn on_image(c: &Camera, w: f64, h: f64, p: DVec3) -> Option<(f64, f64, f64)> {
 }
 
 impl GameContext<'_> {
+    /// Choose a scene image style for this view, starting at the next draw. A menu
+    /// should call this only on a change. Like the editor, a new scene style takes
+    /// precedence when the scene's choice changes. An invalid choice has no effect.
+    pub fn set_image_style(&mut self, choice: tp_scene::style::StyleChoice) -> Result<(), String> {
+        self.asks.set_image_style(choice)
+    }
+
     /// Another session asked for: the present one ends (its world saved, its link closed) and [`Game::init`] is called on the new one's
     /// world. A server is joined while the present session goes on ([`Self::joining`]), which ends only once it answered; what could not
     /// start is told by [`Game::on_refused`] or [`Game::start_failed`].
@@ -1104,6 +1127,10 @@ impl Running {
         self.gpu.renderer.options.time_of_day = self.hour.at(self.world.sun_hour, dt);
         (self.gpu.renderer.options.skins.on, self.gpu.renderer.options.skins.cloth) = (self.gpu.settings.skins, self.gpu.settings.cloth);
         self.gpu.choose_video();
+        if self.asks.apply_image_style(&mut self.gpu.renderer.options.style) {
+            // Do not blend the previous style into this one. Keep the eye's exposure.
+            self.gpu.renderer.post.prev_cam.valid = false;
+        }
         self.gpu.renderer.options.clear_plants = self.gpu.settings.clear_plants;
         self.gpu.renderer.options.part_plants = self.gpu.settings.part_plants;
         for (at, reach, strength) in std::mem::take(&mut self.asks.plant_shakes) {
@@ -1728,6 +1755,32 @@ impl ApplicationHandler for Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_style_changes_only_on_a_valid_request() {
+        use tp_scene::style::{STYLE_PRESET_NAMES, StyleChoice, StyleOverride, neutral_style, resolve_style};
+
+        let mut asks = Asks::default();
+        let mut style = resolve_style(Some(&StyleChoice::Preset("painting".into())));
+        assert!(!asks.apply_image_style(&mut style));
+        assert_eq!(style.paint, 1.0);
+        for name in STYLE_PRESET_NAMES {
+            let choice = StyleChoice::Preset(name.into());
+            asks.set_image_style(choice.clone()).unwrap();
+            assert!(asks.set_image_style(StyleChoice::Preset("unknown".into())).is_err());
+            assert!(asks.apply_image_style(&mut style));
+            assert_eq!(style, resolve_style(Some(&choice)));
+            asks.set_image_style(choice).unwrap();
+            assert!(!asks.apply_image_style(&mut style));
+        }
+        let toon = StyleOverride { cel: Some(1.0), ..Default::default() };
+        asks.set_image_style(StyleChoice::Fields(Box::new(toon))).unwrap();
+        assert!(asks.apply_image_style(&mut style));
+        assert_eq!((style.cel, style.outline, style.pixel_size, style.paint), (1.0, 0.0, 0, 0.0));
+        asks.set_image_style(StyleChoice::Preset("none".into())).unwrap();
+        assert!(asks.apply_image_style(&mut style));
+        assert_eq!(style, neutral_style());
+    }
 
     #[test]
     fn keys_are_the_games_to_choose() {
