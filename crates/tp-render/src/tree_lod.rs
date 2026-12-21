@@ -52,6 +52,7 @@ const LOOK_FOR: std::time::Duration = std::time::Duration::from_micros(700);
 const ASK_AGAIN_MS: u128 = 1000;
 const UNSEEN_FROM: f64 = 400.0;
 mod near;
+mod priority;
 mod turn;
 /// Default angular threshold factor (`TREE_DETAIL = 2.0` pixels at 890p, 48 deg vertical FOV).
 pub const DEFAULT_DETAIL_RAD: f64 = 0.002003; // 2 * tan(24 deg) / 890 * 2.0
@@ -111,7 +112,7 @@ struct TreeWalk {
     unseen: f64,
     view: Option<WarmFrustum>,
     stack: Vec<(usize, u32, u8, i32, i32, i32)>,
-    wants: Vec<(f64, usize, u32, u8, i32, i32, i32, bool)>,
+    wants: Vec<priority::Request>,
 }
 
 /// Priority score matching `tree-lod.ts:wantKey` and `shaders/select.wgsl`.
@@ -1112,7 +1113,7 @@ pub struct RenderTreeLod {
     walk: Option<TreeWalk>,
     /// The leaves that wanted children at the last walk's end, the best first (key, id, stamp, level, brick, urgent), `want_next`
     /// the next to send; one freed, split or closed meanwhile is passed over.
-    want_queue: Vec<(f64, usize, u32, u8, i32, i32, i32, bool)>,
+    want_queue: Vec<priority::Request>,
     want_next: usize,
     /// The next of them whose cells are hardly seen already (under [`SEEN_COARSE`]), taken beside the others.
     fine_next: usize,
@@ -2439,10 +2440,8 @@ impl RenderTreeLod {
         let t_part = Instant::now();
         if walk.stack.is_empty() {
             // (its end: the wants the best first, sent from here as the generator frees up)
-            let mut wants = std::mem::take(&mut walk.wants);
-            wants.sort_by(|a, b| b.0.total_cmp(&a.0));
-            self.fine_next = wants.partition_point(|w| w.0 >= SEEN_COARSE);
-            self.want_queue = wants;
+            priority::schedule(std::mem::take(&mut walk.wants), &mut self.want_queue);
+            self.fine_next = self.want_queue.partition_point(|w| w.0 >= SEEN_COARSE);
             self.want_next = 0;
         } else {
             self.walk = Some(walk);
