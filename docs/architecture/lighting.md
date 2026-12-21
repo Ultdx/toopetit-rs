@@ -128,6 +128,18 @@ same depth bounds as the first hit (`reflectionHit` in the five water shaders). 
 falls outside the current step, the ray keeps its last valid hit on the bank. Where the image offers no hit, the sky takes its place.
 The check in `glow_over_water.rs` uses a single row of foreground pixels against a bank and a column of open sky.
 
+## Temporal lighting on revealed surfaces
+
+When a reprojected depth fails the TAA history test, the next sample may show an
+unaveraged set of sky and sun rays through the outline of the old foreground.
+Both TAA modes seed that surface's history with current samples on its own signed
+depth layer. The radius is one traced pixel with separable weights 1:2:1, and
+the centre's depth is retained. The test allows 12 mm plus 0.8% of the depth
+for a sloping surface. The sky keeps its original sample. During reconstruction,
+the original subpixel weights still determine coverage across depth discontinuities.
+This can soften newly revealed textures for a frame. It adds no lighting rays,
+changes no shadow map and has no effect on non-temporal modes.
+
 ## Water motion and scale
 
 The scene controls water through its existing `environment.weather` fields. `wind` is the speed in m/s,

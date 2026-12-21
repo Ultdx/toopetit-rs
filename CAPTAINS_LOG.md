@@ -7223,3 +7223,31 @@ remain separate. See [characters](docs/architecture/characters.md).
   tests passed. The first shader parity check compared checkout line
   endings. It now compares the same code line by line. No full workspace
   run or controlled frame-time benchmark in this pass.
+
+## Display poses, disocclusion and swell direction
+
+- A display callback can mark an object once with `VoxelWorld::mark_at_frame`.
+  Across a fixed-step alpha wrap from 0.95 to 0.05, a 0.8 m change rewound
+  0.72 m when interpolated twice, zero when marked. Removal clears the mark.
+- TAA filters the current signed layer on history rejection. The first
+  reconstruction experiment also filtered the sky edge at 75% and increased
+  trailing contrast from 10.057 to 12.376 out of 255. Keeping the original
+  coverage at depth breaks restored 10.057. Fixed lighting rays were rejected
+  because they change the shadow itself. The paired-ray experiment was dropped.
+- Headless A/B/A/B at 320 by 180. First-frame red-channel RMS error against
+  a settled daylit wall after a screen leaves it was 33.20/5.96/33.20/5.96
+  out of 255 at native resolution and 19.87/6.00/19.87/6.00 at 75%.
+  The native high-pass residual fell from 43.14 to 4.73. The initial indoor
+  fixture showed almost no lighting variance, so the test specifies daylight.
+  Across the moving-plate checks the stationary control changed in zero of
+  78,400 bytes per mode. Tracking jitter was 0.0477 pixels RMS. The median
+  native TAA pass on that small fixture took 0.0183/0.0197/0.0192/0.0196 ms.
+- The optional scene `swellDir` overrides the wind heading for buoyancy and
+  rendered swell. The breaker follows decreasing shore distance on both banks.
+  Seven probes per heading, no reversed 24-sample interval. One new westerly
+  offshore probe deviated 12.33 degrees over 96 samples. Across 384 samples
+  the two new opposing headings deviated at most 7.01 degrees. The original
+  directions keep their 96-sample checks. No change in height between a mapped
+  point at least 6 m from land and open water with the same heading.
+- 20 distinct targeted CPU and shader tests and two offscreen checks passed.
+  No full workspace run or full-resolution performance benchmark in this pass.

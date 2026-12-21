@@ -220,3 +220,83 @@ fn moving_plate_rejects_stale_edges_without_changing_stationary_detail() {
     println!("repeated_pose_noise_rms={a:.3}/{b:.3}");
     assert!(b < a * 1.5 + 0.35, "subpixel animation should not reset shadow history");
 }
+
+// Move a screen away from a shaded wall in one frame. A single pair of
+// lighting rays exposed directly to the eye draws a stippled silhouette
+// despite correct depth rejection. Compare with the settled wall in place.
+#[test]
+#[ignore = "offscreen motion benchmark, requires a graphics adapter"]
+fn a_revealed_wall_does_not_inherit_the_occluder_or_its_noise() {
+    let ctx = GpuContext::new_headless().unwrap();
+    let target = OffscreenTarget::new(&ctx.device, 320, 180);
+    let mut renderer = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).unwrap();
+    let mut src = MemoryAssetSource::new();
+    src.insert_text(
+        "reveal.json",
+        r#"{
+        "format": "voxel-scene/1", "seed": 42, "environment":{"viewDistance":180},
+        "objects": [
+          { "id":"wall", "mode":"STATIC", "material":"stone",
+            "generator":{"type":"solid","params":{"material":"stone"}},
+            "dims":[50,30,1], "position":[-0.25,-0.15,-0.01] },
+          { "id":"shade", "mode":"STATIC", "material":"stone",
+            "generator":{"type":"solid","params":{"material":"stone"}},
+            "dims":[50,2,11], "position":[-0.25,0.07,0.0] },
+          { "id":"screen", "mode":"STATIC", "material":"wood",
+            "generator":{"type":"solid","params":{"material":"wood"}},
+            "dims":[12,8,1], "position":[-0.06,-0.04,0.12] }
+        ]
+    }"#,
+    );
+    let scene = tp_scene::load_scene("reveal", &src).unwrap();
+    renderer.load_scene(&ctx, &scene).unwrap();
+    renderer.options.budget.enabled = false;
+    renderer.options.sync_timings = true;
+    renderer.options.post.aa_mode = AaMode::Taa;
+    renderer.options.post.bloom = false;
+    renderer.options.post.auto_exposure = false;
+    assert!(!renderer.env.indoor);
+    renderer.options.light_grid = true;
+    renderer.options.sun_map = false;
+    renderer.options.sun_bodies = false;
+    renderer.objects.temporal_motion = true;
+    let camera = Camera::look_at([0.0, 0.0, 0.36], [0.0; 3], 53.130104);
+    for scale in [0.0, 0.75] {
+        renderer.options.post.reconstruct = scale > 0.0;
+        renderer.options.post.reconstruct_scale = if scale > 0.0 { scale } else { 1.0 };
+        renderer.frame = 0;
+        renderer.post.reset_history(&ctx.queue);
+        let mut frames = Vec::new();
+        for frame in 0..64 {
+            let at = [if frame < 24 { -0.06 } else { 0.35 }, -0.04, 0.12];
+            assert!(renderer.sync_object_pose("screen", at, [0.0, 0.0, 0.0, 1.0]));
+            renderer.render_frame(&ctx, &camera, &target.view, 320, 180, frame as f32 / 60.0).unwrap();
+            if [23, 24, 25, 30, 63].contains(&frame) {
+                frames.push(target.read_rgba8(&ctx).unwrap());
+            }
+        }
+        let noise = |frame: usize| {
+            let mut sq = [0.0; 2];
+            let mut count = 0;
+            for y in 72..108 {
+                for x in 126..194 {
+                    let i = (320 * y + x) * 4;
+                    let delta = |j| f64::from(frames[frame][j]) - f64::from(frames[4][j]);
+                    let v = delta(i);
+                    let around = (delta(i - 4) + delta(i + 4) + delta(i - 1280) + delta(i + 1280)) / 4.0;
+                    sq[0] += v * v;
+                    sq[1] += (v - around).powi(2);
+                    count += 1;
+                }
+            }
+            sq.map(|v| (v / count as f64).sqrt())
+        };
+        let [covered, first, second, later] = [0, 1, 2, 3].map(noise);
+        println!("scale={scale} rms and high pass: covered={covered:.2?} reveal={first:.2?} next={second:.2?} six_frames={later:.2?}");
+        assert!(covered[0] > 4.0, "the screen should be visible");
+        assert!(first[0] < covered[0], "the wall should appear at once");
+        // The reference under daylight reached 33 RMS and 43 high pass
+        // at native resolution, and about 20 at three quarter resolution.
+        assert!(first[0] < 15.0 && first[1] < 12.0, "noise on the first visible frame: {first:?}");
+    }
+}

@@ -147,6 +147,23 @@ fn sharpHistory(uv: vec2f) -> vec3f {
     + textureSampleLevel(history, lin, vec2f(t12.x, t3.y), 0.0).rgb * (w12.x * w3.y);
   return max(r / (w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y), vec3f(0.0));
 }
+// A newly revealed surface has no temporal average of the lighting rays.
+// Filter only fresh samples on its own depth layer. Keep the centre's signed
+// distance for the next projection, never the vanished occluder's colour.
+fn revealed(q: vec2i, c: vec4f) -> vec4f {
+  let size = vec2i(textureDimensions(current));
+  var sum = vec4f(0.0);
+  for (var y = -1; y <= 1; y++) {
+    for (var x = -1; x <= 1; x++) {
+      let v = textureLoad(current, clamp(q + vec2i(x, y), vec2i(0), size - 1), 0);
+      if (abs(v.a - c.a) <= 0.008 * abs(c.a) + 0.012) {
+        let w = select(1.0, 2.0, x == 0) * select(1.0, 2.0, y == 0);
+        sum += w * vec4f(v.rgb / (1.0 + luma(v.rgb)), 1.0);
+      }
+    }
+  }
+  return vec4f(sum.xyz / max(1e-3, sum.w - luma(sum.xyz)), c.a);
+}
 @fragment fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
   let q = vec2i(position.xy); let size = vec2i(textureDimensions(current));
   let c = textureLoad(current, q, 0);
@@ -202,7 +219,10 @@ fn sharpHistory(uv: vec2f) -> vec3f {
       }
     }
   }
-  if (!seen) { return still; }
+  if (!seen) {
+    if (abs(c.a) >= 60000.0) { return still; }
+    return revealed(q, c);
+  }
   let hrgb = select(h.rgb, sharpHistory(huv), P.image.x > 0.0);
   // (phase 34.2: thin matter's pixels and those beside them, calm: their history not clamped to this frame's neighbourhood, where the jitter
   // left only one side of the thin cell, which made them flap)
@@ -253,7 +273,12 @@ fn sharpHistory(uv: vec2f) -> vec3f {
   let h = textureSampleLevel(history, lin, huv, 0.0);
   let expected = length(d);
   let seen = matchesHistory(h.a, expected, near, far, moving, stirred);
-  if (!seen) { return spatial; }
+  if (!seen) {
+    // At a silhouette let the original subpixel weights reconstruct
+    // partial coverage. Sky has no lighting rays to average.
+    if (far >= 60000.0 || far - near > 0.04 * near + 0.03) { return spatial; }
+    return revealed(cq, c);
+  }
   let hrgb = select(h.rgb, sharpHistory(huv), P.image.x > 0.0);
   // (this frame's share: the TAA's times the weight landed here over its mean, 1.37 for samples one output pixel apart, 1.37 rs.x rs.y
   // for samples 1 / rs output pixels apart)
