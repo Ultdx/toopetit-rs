@@ -7195,3 +7195,31 @@ remain separate. See [characters](docs/architecture/characters.md).
   with both the baseline and new cloth shaders, with the same eight
   samples. Final hem offset was -0.001 m against 0.387 m standing.
   No full workspace or controlled frame-time benchmark in this pass.
+
+## Atlas headroom and sky occlusion
+
+- Leave 1,024 rows and full cell pages available to newly attached local
+  volumes and edits before refining regional or large object trees.
+  Count pending nodes against the budget. A deferred branch retains its
+  parent, still prunes when the eye moves and resumes at rest as space
+  returns. This does not enlarge the atlas or guarantee space for an
+  unbounded set of local volumes. Reject an excess object ID before
+  allocating its root.
+- Headless atlas check with nine rows left and one background octet:
+  without admission control, zero of four successive replacements had
+  a published row. With the reserve, four of four did, with seven rows
+  still free. Releasing capacity resumed the background split. This
+  checks the upload table and removal, not a readback of shaded pixels.
+- Without temporal sampling or a light grid, estimate lateral sky fill
+  from the axial hit distance and face slope. An additional lateral ray
+  was rejected. In the numerical probe a roof edge 3 m away changes the
+  wall's sky estimate by 0.03846 instead of 1, with contact preserved.
+- Blend the coarse daylight grid over a rounded volume. Keep the
+  original weights for zero sky and torch light. For a fixed 0.3 sky
+  sample, peak weight changes per 10 cm step fell from 0.01302 to
+  0.00238 horizontally and 0.00985 vertically. The test isolates window
+  weights, not changes in geometry, sun maps or propagated grid values.
+- Four object tests, two offscreen checks and eight lighting and shader
+  tests passed. The first shader parity check compared checkout line
+  endings. It now compares the same code line by line. No full workspace
+  run or controlled frame-time benchmark in this pass.

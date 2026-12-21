@@ -2850,6 +2850,65 @@ mod grid_edges {
     }
 
     #[test]
+    fn axial_sky_keeps_contact_and_softens_the_roof_edge_only_without_history() {
+        let expr = blend_code(RAY, "lateralSky").replace("let ", "const ").replace("return ", "const result: f32 = ");
+        let at = |travel: f32, vertical: f32| scalar(&format!("const travel = {travel:?}; const vertical = {vertical:?}; {expr}"));
+        for src in [RAY, include_str!("../../../shaders/ray_phase42_toon.wgsl")] {
+            assert_eq!(blend_code(src, "lateralSky"), blend_code(RAY, "lateralSky"));
+            let branch = src.split_once("if (P.jitter.w > 1.5 && h.id >= 0 && h.id != TREE_ID) {").unwrap().1;
+            let block = branch.split_once('}').unwrap().0;
+            assert!(block.contains("hit.id != TREE_ID && P.skyGridLo.w <= 0.0 && nearAo < 0.0"));
+            assert!(block.contains("skyVis = max(skyVis, lateralSky(h.t, abs(hit.n.y)))"));
+        }
+        for y in [0.0, 0.5, 1.0] {
+            assert_eq!(at(0.0, y), 0.0);
+            assert!(at(0.02, y) < 0.02);
+            assert!((0.0..=1.0).contains(&at(5.0, y)));
+        }
+        assert!(at(3.0, 1.0) < 0.33);
+        assert!(1.0 - at(3.0, 0.0) < 0.04);
+        eprintln!("sky step at a 3 m overhang, side: 1 -> {:.5}, overhead: 1 -> {:.5}", 1.0 - at(3.0, 0.0), 1.0 - at(3.0, 1.0));
+    }
+
+    #[test]
+    fn distant_sky_blends_gradually_and_preserves_a_closed_cavity() {
+        let expr = blend_code(RAY, "distantSkyWeight").replace("let ", "const ").replace("return ", "const result: f32 = ");
+        let sample = |radial: f32, sky: f32, edge: f32| {
+            scalar(&format!("const radial = {radial:?}; const sky = {sky:?}; const edge = {edge:?}; {expr}"))
+        };
+        for src in [RAY, include_str!("../../../shaders/ray_phase42_toon.wgsl")] {
+            assert_eq!(blend_code(src, "distantSkyWeight"), blend_code(RAY, "distantSkyWeight"));
+            assert!(src.contains("let weight = distantSkyWeight(radial, c.x, c.z);"));
+            assert!(src.contains("torch = c.y * c.z;"));
+        }
+        let mut peaks = [0.0_f32; 2];
+        for axis in 0..2 {
+            let half = COARSE_GRID_DIMS[axis] as f32 * 0.5 - 6.0;
+            let mut last = [1.0; 2];
+            for i in 0..=(half * 1.28 * 10.0).ceil() as usize {
+                let cells = i as f32 * 0.1 / 1.28;
+                let edge = ((half - cells) / 6.0).clamp(0.0, 1.0);
+                let r = cells / half;
+                assert_eq!(sample(r, 0.0, edge), edge);
+                let now = [edge, sample(r, 0.3, edge)];
+                assert!((0.0..=last[1] + 1e-6).contains(&now[1]));
+                for j in 0..2 {
+                    peaks[j] = peaks[j].max(last[j] - now[j]);
+                }
+                last = now;
+            }
+            assert_eq!(last[1], 0.0);
+            eprintln!("peak window change over a 10 cm step on axis {axis}: {peaks:?}");
+            assert!(peaks[1] < peaks[0] * if axis == 0 { 0.20 } else { 0.80 });
+            peaks = [0.0; 2];
+        }
+        for sky in [0.0, 0.1, 0.5, 1.0] {
+            assert_eq!(sample(0.0, sky, 1.0), 1.0);
+            assert_eq!(sample(1.1, sky, 0.0), 0.0);
+        }
+    }
+
+    #[test]
     fn one_clock_step_on_a_curved_surface_keeps_the_sky_continuous() {
         // With a fifth of the sky visible and an unobstructed sun, one clock step used to expose
         // the entire sky on the ground at dawn, then on successive normals of a curved surface.
@@ -2955,7 +3014,8 @@ mod grid_edges {
             ("ray_phase42_toon", include_str!("../../../shaders/ray_phase42_toon.wgsl")),
             ("particle_light", include_str!("../../../shaders/particle_light.wgsl")),
         ] {
-            assert_eq!(blend_code(code, "gridWeight"), blend_code(RAY, "gridWeight"));
+            // Worktrees may mix checkout line endings when testing a shader update.
+            assert!(blend_code(code, "gridWeight").lines().eq(blend_code(RAY, "gridWeight").lines()), "{name}");
             assert_eq!(code.matches("let edge = gridWeight(").count(), 3);
             crate::shaders::ShaderLibrary::validate_wgsl(name, code).unwrap();
         }

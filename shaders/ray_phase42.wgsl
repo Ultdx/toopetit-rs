@@ -1373,11 +1373,35 @@ fn torchTint() -> vec3f {
   if (P.rainbow.w <= 0.0) { return vec3f(1.6, 1.1, 0.55); }
   let c = u32(P.rainbow.w); return vec3f(f32(c & 255u), f32((c >> 8u) & 255u), f32(c >> 16u)) * (2.0 / 255.0);
 }
+// Preserve the original window in dark enclosures. Let a wall that
+// receives daylight blend across a wider distance as the eye moves.
+fn distantSkyWeight(radial: f32, sky: f32, edge: f32) -> f32 {
+  let r = clamp((radial - 0.15) / 0.85, 0.0, 1.0);
+  let rounded = 1.0 - r * r * (3.0 - 2.0 * r);
+  let light = clamp(4.0 * sky, 0.0, 1.0);
+  return edge + (rounded - edge) * light * light * (3.0 - 2.0 * light);
+}
+// With a single axial sky ray, the lip of an overhang would shadow a
+// vertical face all at once. Estimate lateral fill over a contact scale.
+// A horizontal surface facing a roof keeps most of its shade.
+fn lateralSky(travel: f32, vertical: f32) -> f32 {
+  let side = travel * travel / (travel * travel + 0.36);
+  let overhead = 0.36 * travel / (travel + 0.50);
+  return side + (overhead - side) * vertical;
+}
 fn gridLight(p: vec3f, n: vec3f) -> vec2f {
   var sky = 1.0; var torch = 0.0;
   let f = gridAt(skyGrid, p, n, vec4f(P.skyGridInfo.xyz, 16.0), P.skyGridWrap, 0.12, false, P.grids.x);
   // (the coarse grid only where the fine one does not cover the point)
-  if (P.coarseLo.w > 0.0 && f.z < 1.0) { let c = gridAt(coarseGrid, p, n, P.coarseInfo, P.coarseWrap, 0.7, P.coarseLo.w > 1.5, 6.0); sky = mix(sky, c.x, c.z); torch = c.y * c.z; }
+  if (P.coarseLo.w > 0.0 && f.z < 1.0) {
+    let c = gridAt(coarseGrid, p, n, P.coarseInfo, P.coarseWrap, 0.7, P.coarseLo.w > 1.5, 6.0);
+    // Fade distant sky across a rounded volume instead of a thin slab.
+    let radius = max(vec3f(1.0), 0.01 * P.coarseInfo.w * (0.5 * P.coarseInfo.xyz - vec3f(6.0)));
+    let radial = length((p + n * 0.7 - P.eye.xyz) / radius);
+    let weight = distantSkyWeight(radial, c.x, c.z);
+    sky = mix(1.0, c.x, weight);
+    torch = c.y * c.z;
+  }
   sky = mix(sky, f.x, f.z); torch = mix(torch, f.y, f.z);
   return vec2f(sky, torch * P.skyGridLo.w / 4.0);
 }
@@ -1833,6 +1857,9 @@ fn lit(position: vec4f) -> FrameOut {
         let rho = h.t / radius;
         let open = rho * rho / (rho * rho + 0.5);
         skyVis = max(skyVis, open * (1.0 - smoothstep(0.75, 1.75, span)));
+        if (hit.id != TREE_ID && P.skyGridLo.w <= 0.0 && nearAo < 0.0) {
+          skyVis = max(skyVis, lateralSky(h.t, abs(hit.n.y)));
+        }
       }
       // (with the near occlusion baked: the ray started past its range, and one starting in matter is hidden too: counted
       // as open there, the occlusion's few rays missed the pixel's own, caves 40 % of pixels too light)
