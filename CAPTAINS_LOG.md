@@ -7062,8 +7062,8 @@ remain separate. See [characters](docs/architecture/characters.md).
   Texel 3.y marks motion independently of stress and extra lighting samples.
   Texels 8 and 9 hold the transform, preserving the shadow flags in 9.w.
   No additional texture or per-pixel target. Use the matching shader set.
-- Both temporal paths retain the sign of moving depths and reject those
-  samples when the sky or a stationary surface becomes visible. Stationary
+- Both temporal paths retain the sign of moving depths and reject stale
+  samples as a different depth becomes visible. Stationary
   edges keep the wider depth tolerance away from moving silhouettes.
   Set `TP_TAA_MOTION=0` before renderer creation to compare with static
   object metadata. Omit the variable or set it to 1 for reprojection.
@@ -7083,3 +7083,16 @@ remain separate. See [characters](docs/architecture/characters.md).
   Both runs agreed. All 78,400 bytes in the thin stationary foliage
   control agreed per mode. This small, synchronized benchmark checks
   pixel behaviour, not interactive throughput. No full workspace run.
+- Rigid poses may repeat when drawing faster than the animation advances.
+  Rejecting history at every change of sign exposed raw shadow noise.
+  Keep a matching surface across both transitions using strict reprojected
+  depth, reject an uncovered edge beside a moving neighbour, and ramp
+  the new sample share from 8% to 20% for projected travel between
+  0.25 and 2 output pixels. The fast sweep still leaves 1.51 and 10.06
+  at its trailing edge, with leading contrast 81.0 and 64.45 at native
+  and 75% respectively. The stationary control stays identical.
+- The second scene holds each pose for two frames, with 0.02 pixel of
+  travel. Interior RGB frame-to-frame RMS over 35 intervals and a 68 by
+  36 pixel patch was 0.172 with static metadata, 1.256 with unconditional
+  rejection on sign changes, and 0.172 after the correction. Eleven
+  targeted CPU and shader checks passed on the combined changes.

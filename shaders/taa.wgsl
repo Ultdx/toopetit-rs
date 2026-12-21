@@ -120,13 +120,21 @@ fn wasAt(q: vec2i, a: f32, rel: vec3f) -> vec4f {
   let D = textureLoad(objects, vec2i(8, id), 0);
   return vec4f(rel + 2.0 * cross(D.xyz, cross(D.xyz, rel) + D.w * rel) + T.xyz, 1.0);
 }
-// Preserve the sign of a moving hit in history. A newly uncovered pixel
-// must not borrow a passing object's colour, even at matching depths.
-// The loose neighbourhood test remains for static foliage and thin edges.
+// An animation step can span several displayed frames. A rigid surface
+// alternately tagged moving and still must retain its lighting history.
+// Test the actual reprojected depth, never a neighbour, on those transitions.
+// At the trailing edge a moving neighbour still rules out the old hit.
 fn matchesHistory(depth: f32, expected: f32, near: f32, far: f32, moving: bool, stirred: bool) -> bool {
-  if (moving) { return depth < 0.0 && abs(-depth - expected) < 0.01 * expected + 0.02; }
-  if (depth < 0.0) { return false; }
+  if (moving || depth < 0.0) {
+    return (moving || !stirred) && abs(abs(depth) - expected) < 0.01 * expected + 0.02;
+  }
   return abs(depth - expected) < 0.04 * expected + 0.03 || (!stirred && depth > near * 0.96 - 0.03 && depth < far * 1.04 + 0.03);
+}
+// A slowly animated point needs as many shadow samples as a static one.
+// Ramp to the faster response between a quarter and two output pixels.
+fn movingShare(huv: vec2f, pixel: vec2f) -> f32 {
+  let travel = huv * V.size.xy - pixel;
+  return mix(0.08, 0.20, smoothstep(0.0625, 4.0, dot(travel, travel)));
 }
 // The history's colour at uv through a Catmull-Rom filter (5 bilinear taps): read bilinearly, the history was
 // resampled again at every frame of a motion and the image grew blurrier while the camera moved.
@@ -180,9 +188,8 @@ fn sharpHistory(uv: vec2f) -> vec3f {
   // left only one side of the thin cell, which made them flap)
   let k = select(0.0, calm(rd, abs(c.a), stirred), V.size.z > 0.0);
   let hc = select(clamp(hrgb / (1.0 + luma(hrgb)), lo, hi), hrgb / (1.0 + luma(hrgb)), thin && !stirred && k > 0.5);
-  // (what moves changes more from frame to frame: this frame's share as under a moving camera)
   // (session 71: still, at most V.size.z, options.stillShare, as the reconstruction's; phase 33.9: still by the pixel's own motion, calm)
-  let blended = mix(hc, cc, select(mix(V.info.w, mix(V.info.w, min(V.info.w, stillShare()), smoothstep(4.0, 12.0, abs(c.a))), k), max(V.info.w, 0.2), moving));
+  let blended = mix(hc, cc, select(mix(V.info.w, mix(V.info.w, min(V.info.w, stillShare()), smoothstep(4.0, 12.0, abs(c.a))), k), movingShare(huv, position.xy), moving));
   return vec4f(blended / max(1.0 - luma(blended), 1e-3), c.a);
 }
 // Temporal reconstruction (phase 29.8, options.reconstruct): the rays traced at a share of the canvas, the history at the canvas's
@@ -239,7 +246,7 @@ fn sharpHistory(uv: vec2f) -> vec3f {
   // (phase 34.2: thin matter's pixels, calm: the history not clamped, as the TAA's)
   let unclamped = thin && !stirred && k > 0.5;
   let hc = select(clamp(hrgb / (1.0 + luma(hrgb)), lo, hi), hrgb / (1.0 + luma(hrgb)), unclamped);
-  let share = min(mix(0.5, mix(0.5, stillShare(), smoothstep(4.0, 12.0, abs(c.a))), k), select(mix(V.info.w, 0.1, k), max(V.info.w, 0.2), moving) * weight / (1.372 * rs.x * rs.y));
+  let share = min(mix(0.5, mix(0.5, stillShare(), smoothstep(4.0, 12.0, abs(c.a))), k), select(mix(V.info.w, 0.1, k), movingShare(huv, position.xy), moving) * weight / (1.372 * rs.x * rs.y));
   let blended = mix(hc, cc, share);
   return vec4f(blended / max(1.0 - luma(blended), 1e-3), c.a);
 }

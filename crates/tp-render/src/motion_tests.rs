@@ -66,6 +66,48 @@ fn sweep(ctx: &GpuContext, renderer: &mut VoxelRenderer, target: &OffscreenTarge
     samples
 }
 
+// A close-up of the same plate. A post next to it partially obscures the sky.
+// The pose advances by 0.02 pixel on alternating frames. Rigid reprojection
+// should retain history across both halves of each pair of frames.
+fn shadow_noise(ctx: &GpuContext, renderer: &mut VoxelRenderer, target: &OffscreenTarget, motion: bool) -> f64 {
+    renderer.objects.temporal_motion = motion;
+    renderer.options.post.reconstruct = false;
+    renderer.options.light_grid = false;
+    renderer.options.sun_map = false;
+    renderer.options.sun_bodies = false;
+    renderer.frame = 0;
+    renderer.post.reset_history(&ctx.queue);
+    let camera = Camera::look_at([0.0, 0.0, 0.36], [0.0; 3], 53.130104);
+    assert!(renderer.sync_object_pose("stem", [0.072, -0.3, 0.0], [0.0, 0.0, 0.0, 1.0]));
+    let mut previous: Vec<u8> = Vec::new();
+    let mut sum = 0.0;
+    let mut count = 0;
+    for frame in 0..56 {
+        let x = -0.125 + 0.00004 * ((frame / 2) % 2) as f64;
+        assert!(renderer.sync_object_pose("plate", [x, -0.05, -0.01], [0.0, 0.0, 0.0, 1.0]));
+        renderer
+            .render_frame(ctx, &camera, &target.view, 320, 180, frame as f32 / 60.0)
+            .unwrap();
+        if frame < 20 {
+            continue;
+        }
+        let pixels = target.read_rgba8(ctx).unwrap();
+        if !previous.is_empty() {
+            for y in 72..108 {
+                for x in 126..194 {
+                    let i = (320 * y + x) * 4;
+                    for k in 0..3 {
+                        sum += (pixels[i + k] as f64 - previous[i + k] as f64).powi(2);
+                        count += 1;
+                    }
+                }
+            }
+        }
+        previous = pixels;
+    }
+    (sum / count as f64).sqrt()
+}
+
 #[test]
 #[ignore = "offscreen motion benchmark, requires a graphics adapter"]
 fn moving_plate_rejects_stale_edges_without_changing_stationary_detail() {
@@ -119,4 +161,8 @@ fn moving_plate_rejects_stale_edges_without_changing_stationary_detail() {
         assert!(b.left < a.left, "residual trailing edge");
         assert_eq!(changed, 0, "stationary detail");
     }
+    let a = shadow_noise(&ctx, &mut renderer, &target, false);
+    let b = shadow_noise(&ctx, &mut renderer, &target, true);
+    println!("repeated_pose_noise_rms={a:.3}/{b:.3}");
+    assert!(b < a * 1.5 + 0.35, "subpixel animation should not reset shadow history");
 }
