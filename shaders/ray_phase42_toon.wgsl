@@ -1828,6 +1828,16 @@ fn lit(position: vec4f) -> FrameOut {
       sunVis = select(1.0, 0.0, h.id >= 0); next = 3; anyHit = false; if (bodyRay) { skip = -1; bodyRays = 0; }
     } else if (stage == 3) {
       skyVis = select(1.0, smoothstep(0.3 * maxT, maxT, h.t), h.id >= 0);
+      // A single axial ray through a small object only covers part of the sky cone.
+      // Estimate the uncovered fraction from its angular diameter. Keep contact,
+      // large roofs and terrain occlusion, including any baked near occlusion below.
+      if (P.jitter.w > 1.5 && h.id >= 0 && h.id != TREE_ID) {
+        let span = 0.01 * length(obj(1, h.id).xyz);
+        let radius = max(0.01, 0.5 * span);
+        let rho = h.t / radius;
+        let open = rho * rho / (rho * rho + 0.5);
+        skyVis = max(skyVis, open * (1.0 - smoothstep(0.75, 1.75, span)));
+      }
       // (with the near occlusion baked: the ray started past its range, and one starting in matter is hidden too: counted
       // as open there, the occlusion's few rays missed the pixel's own, caves 40 % of pixels too light)
       if (nearAo >= 0.0) { skyVis = nearAo * select(skyVis, 0.0, h.id == TREE_ID && h.t < t0 + 0.02); }
@@ -1972,10 +1982,12 @@ fn lit(position: vec4f) -> FrameOut {
       if (next == 2 && mapSun >= 0.0 && bakedSun < 0.0 && (!bodyRay || apart)) { sunVis = select(mapSun, raysApart.x, bodyRay); next = 3; }
       if (next == 2) {
         if (!baked && bakedSun < 0.0 && P.sunDir.w > 0.0 && hit.t < P.lighting.w && dot(n, P.sunDir.xyz) > 0.0 && dot(P.sunColor.xyz, vec3f(1.0)) > 0.01) {
-          // (a sun of ~1.5°: soft edges once averaged; without a TAA to average them: a sharp edge, no dots. (B3) Every traced sun ray,
-          // not only the near ones of sunRays (the oracle's setting, not here): a scene without the maps (no terrain: the fortress) drew each
-          // penumbra as a stipple of lit and dark pixels without the TAA, a checkerboard in the 16-bit style)
-          ro = lro; dir = around(P.sunDir.xyz, 1.0 - select(0.00035 * noise.x, 0.0, P.jitter.w > 1.5), 6.2831853 * noise.y); maxT = P.sunDir.w; skipMat = select(-1, -2, P.looksOn.w > 0.0); rayDetail = P.lighting.z; rayBias = hitLod * mix(1.0, rayDetail, coarse) / rayDetail; rayGrow = sunGrow; t0 = lift * 0.5; if (bodyRay) { skip = TREE_ID; bodyRays = 1; } stage = 2; anyHit = true; issued = true; break;
+          // Beyond the map a point sun projects distant voxel steps onto the receiver.
+          // Sample a narrow fixed disc without temporal accumulation. Keep the original
+          // disc with temporal accumulation and the crisp contact ray inside the map.
+          let disc = 0.00035;
+          let spread = select(disc * noise.x, select(0.000008 * noise.x, 0.0, mapSun >= 0.0), P.jitter.w > 1.5);
+          ro = lro; dir = around(P.sunDir.xyz, 1.0 - spread, 6.2831853 * noise.y); maxT = P.sunDir.w; skipMat = select(-1, -2, P.looksOn.w > 0.0); rayDetail = P.lighting.z; rayBias = hitLod * mix(1.0, rayDetail, coarse) / rayDetail; rayGrow = sunGrow; t0 = lift * 0.5; if (bodyRay) { skip = TREE_ID; bodyRays = 1; } stage = 2; anyHit = true; issued = true; break;
         }
         next = 3;
       }
