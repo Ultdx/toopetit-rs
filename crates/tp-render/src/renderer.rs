@@ -1232,6 +1232,7 @@ impl VoxelRenderer {
         // (the normals of the bricks it selects made on all threads first: one by one in the selection, `test-castle`'s took 2.9 s)
         self.objects.make_wanted_normals(camera.eye, DEFAULT_DETAIL_RAD * detail_scale, reach_cm, &self.palette);
         mark("objects' normals");
+        self.objects.note_room(&self.atlas);
         self.objects.update(
             &mut self.tree_lod.store,
             camera.eye,
@@ -1325,6 +1326,7 @@ impl VoxelRenderer {
             )?;
             let t1 = std::time::Instant::now();
             let eff_detail = self.tree_lod.effective_detail(detail);
+            self.objects.note_room(&self.atlas);
             self.objects.update(
                 &mut self.tree_lod.store,
                 camera.eye,
@@ -1922,6 +1924,7 @@ impl VoxelRenderer {
             .then(|| glam::DVec3::from_array(self.post.prev_cam.eye));
         // (a body in cloth wider than its parts, from the next image on)
         self.shadow_boxes.wider = self.skins.clothed().map(|id| (id.to_string(), crate::skins::CLOTH_REACH)).collect();
+        self.objects.note_room(&self.atlas);
         self.objects.update(
             &mut self.tree_lod.store,
             camera.eye,

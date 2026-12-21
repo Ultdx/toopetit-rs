@@ -30,6 +30,15 @@ pub const TREE_ID: i32 = (MAX_OBJECTS - 1) as i32;
 pub const META_TEXELS: u32 = 10;
 const MAX_ENTRY_SLOTS: usize = 4096;
 
+// Background scenery shares the atlas with volumes attached at runtime.
+// Leave room for their roots, fine bricks and edits, even in scenes without
+// a terrain tree. A page is the worst case for a single brick.
+const LOCAL_RESERVE: usize = 1024;
+
+fn scenery_room(rows: usize, pages: usize, pending: usize) -> usize {
+    rows.min(pages).saturating_sub(pending).saturating_sub(LOCAL_RESERVE)
+}
+
 /// Rigid reprojection for the TAA pass. Keep the last *drawn* pose on the entry
 /// itself, independent of slot packing, simulation rate and name reuse.
 #[derive(Clone, Copy, Default)]
@@ -128,6 +137,7 @@ pub struct ObjectTreeEntry {
     pub occupied_hi: [f32; 3],
     last_eye: Option<[f64; 3]>,
     last_band: u8,
+    awaiting_room: bool,
     drawn_pose: DrawnPose,
     /// Its edits so far (`edit_bricks`).
     pub revision: u64,
@@ -222,6 +232,7 @@ impl ObjectTreeEntry {
             occupied_hi: [dims[0] as f32 * 0.01, dims[1] as f32 * 0.01, dims[2] as f32 * 0.01],
             last_eye: None,
             last_band: 0,
+            awaiting_room: false,
             drawn_pose: DrawnPose::default(),
             revision: 0,
             crown: None,
@@ -437,6 +448,7 @@ impl ObjectTreeEntry {
             occupied_hi,
             last_eye: None,
             last_band: 0,
+            awaiting_room: false,
             drawn_pose: DrawnPose::default(),
             revision: 0,
             crown: None,
@@ -688,7 +700,7 @@ impl ObjectTreeEntry {
         palette: &Palette,
         pool: Option<&SamplerPool>,
     ) {
-        self.select_until(store, eye_local, detail, reach_voxels, palette, pool, None, &mut usize::MAX.clone());
+        self.select_until(store, eye_local, detail, reach_voxels, palette, pool, None, &mut usize::MAX.clone(), &mut usize::MAX.clone());
     }
 
     /// Select LOD nodes around `eye_local` (in object voxels) and populate/prune children in `store`; children are added
@@ -704,6 +716,7 @@ impl ObjectTreeEntry {
         pool: Option<&SamplerPool>,
         until: Option<Instant>,
         bricks: &mut usize,
+        room: &mut usize,
     ) -> bool {
         let d_box = box_distance(eye_local, [0.0; 3], [self.dims[0] as f64, self.dims[1] as f64, self.dims[2] as f64]);
         // (a regional object whose children were waited for, or came: a pass again whatever the eye did)
@@ -712,15 +725,21 @@ impl ObjectTreeEntry {
         // Invalidate only when crossing a real cell-size boundary.
         let span = (d_box - reach_voxels).max(0.0) * detail;
         let band = (span.max(1.0).log2() as u8).min(self.r_level);
+        // Don't walk a full tree on every frame at the limit. Prune as
+        // usual when the eye moves, and retry even at rest once room returns.
+        if self.awaiting_room && *room >= 8 {
+            self.last_eye = None;
+        }
         if let Some(prev) = self.last_eye.filter(|_| !short && self.last_band == band) {
             let moved = ((eye_local[0] - prev[0]).powi(2)
                 + (eye_local[1] - prev[1]).powi(2)
                 + (eye_local[2] - prev[2]).powi(2))
             .sqrt();
             if moved <= (0.1 * d_box).max(16.0) {
-                return true;
+                return !self.awaiting_room;
             }
         }
+        self.awaiting_room = false;
         self.last_eye = Some(eye_local);
         self.last_band = band;
         self.regional_evict(eye_local, detail, reach_voxels);
@@ -756,6 +775,11 @@ impl ObjectTreeEntry {
                 if !want {
                     continue;
                 }
+                if *room < 8 && (self.regional.is_some() || self.r_level > 5) {
+                    self.awaiting_room = true;
+                    whole = false;
+                    continue;
+                }
                 if !whole || *bricks < 8 || until.is_some_and(|t| Instant::now() >= t) {
                     whole = false;
                     self.last_eye = None;
@@ -782,7 +806,9 @@ impl ObjectTreeEntry {
                     store.open[c] = 0;
                     let ck = BrickKey::new(2 * bx + ox, 2 * by + oy, 2 * bz + oz);
                     self.assign_node(store, c, k - 1, ck, palette);
-                    *bricks -= (store.kind[c] < 0) as usize;
+                    let cost = (store.kind[c] < 0) as usize;
+                    *bricks -= cost;
+                    *room = room.saturating_sub(cost);
                     store.landed.insert(c);
                 }
             }
@@ -1627,6 +1653,7 @@ pub struct SceneObjectsGpu {
     pub build_ms: f64,
     /// The bricks they may add (each takes the atlas 20 µs).
     pub build_bricks: usize,
+    scenery_limit: Option<usize>,
     /// The detail and the fine reach (voxels) of the last update, and its eye.
     seen: ([f64; 3], f64, f64),
     /// World boxes (m) of the regional objects whose trees grew since they were taken: their sun shadows made again there
@@ -1754,6 +1781,7 @@ impl SceneObjectsGpu {
             left: Vec::new(),
             build_ms: f64::INFINITY,
             build_bricks: usize::MAX,
+            scenery_limit: None,
             seen: ([0.0; 3], 0.0, 0.0),
         }
     }
@@ -1934,9 +1962,14 @@ impl SceneObjectsGpu {
         store: &mut BrickTree,
         palette: &Palette,
     ) -> bool {
+        let previous = self.entries.iter().position(|e| e.id == id);
+        // Reject new IDs before allocating a root. Replacements still work at capacity.
+        if previous.is_none() && self.entries.len() >= MAX_OBJECTS - 1 {
+            return false;
+        }
         let q = DQuat::from_xyzw(rotation[0], rotation[1], rotation[2], rotation[3]).normalize();
         let entry_opt = ObjectTreeEntry::from_volume(id.clone(), vol, position, q, smooth, store, palette);
-        if let Some(idx) = self.entries.iter().position(|e| e.id == id) {
+        if let Some(idx) = previous {
             store.drop_root(self.entries[idx].root);
             self.slots_layout_dirty = true;
             match entry_opt {
@@ -1950,13 +1983,9 @@ impl SceneObjectsGpu {
                 }
             }
         } else if let Some(entry) = entry_opt {
-            if self.entries.len() < MAX_OBJECTS - 1 {
-                self.entries.push(entry);
-                self.slots_layout_dirty = true;
-                true
-            } else {
-                false
-            }
+            self.entries.push(entry);
+            self.slots_layout_dirty = true;
+            true
         } else {
             false
         }
@@ -2126,6 +2155,17 @@ impl SceneObjectsGpu {
         });
     }
 
+    pub(crate) fn note_room(&mut self, atlas: &crate::atlas::BrickAtlas) {
+        let mut rows = atlas.rows_room();
+        let mut pages = atlas.pages_left();
+        if let Some(goal) = atlas.automatic {
+            let (r, p, _, _) = crate::video_memory::room(goal, atlas.used_rows(), atlas.cell_occupancy().0);
+            rows = rows.min(r);
+            pages = pages.min(p);
+        }
+        self.scenery_limit = Some(rows.min(pages));
+    }
+
     pub fn update(
         &mut self,
         store: &mut BrickTree,
@@ -2139,6 +2179,8 @@ impl SceneObjectsGpu {
         let temporal_eye = self.temporal_eye.take().filter(|_| self.temporal_motion);
         self.seen = (eye, detail, detail_reach_voxels);
         self.install_left(store, palette);
+        let capacity = self.scenery_limit.take().unwrap_or(usize::MAX);
+        let mut room = scenery_room(capacity, capacity, store.modified.len());
         let n = self.entries.len();
         self.unseen_nodes = 0;
         if n == 0 {
@@ -2175,7 +2217,7 @@ impl SceneObjectsGpu {
             let local_eye = (q.inverse() * (eye_v - DVec3::from_array(e.position))) * 100.0;
             // (its nodes of the last frame in the atlas, and none missing: drawn from now on)
             let staged = e.hidden && e.staged(store);
-            let whole = e.select_until(store, local_eye.to_array(), detail, detail_reach_voxels, palette, pool, until, &mut bricks);
+            let whole = e.select_until(store, local_eye.to_array(), detail, detail_reach_voxels, palette, pool, until, &mut bricks, &mut room);
             e.hidden &= !(whole && staged);
             if e.regional.as_deref_mut().is_some_and(|r| std::mem::take(&mut r.grew)) {
                 let q = DQuat::from_xyzw(e.rotation[0], e.rotation[1], e.rotation[2], e.rotation[3]);
@@ -2652,6 +2694,114 @@ mod temporal_motion {
 mod brick_edit_tests {
     use super::*;
 
+    struct Pattern;
+
+    impl VoxelGenerator for Pattern {
+        fn at(&self, x: i32, y: i32, z: i32) -> u8 {
+            1 + ((x + y + z) % 3) as u8
+        }
+    }
+
+    /// A background split can consume the last eight rows before a new
+    /// rigid volume arrives. Exercise the real atlas and upload table.
+    #[test]
+    fn nine_rows_left_before_a_volume_change() {
+        use crate::{atlas::BrickAtlas, tree_lod::RenderTreeLod};
+        let Some(ctx) = crate::GpuContext::for_tests() else { return };
+        let (device, queue) = (&ctx.device, &ctx.queue);
+        let mut atlas = BrickAtlas::new(device);
+        atlas.limit_automatic([32, 64]);
+        let palette = Palette::new();
+        let mut held = Vec::new();
+        while atlas.rows_room() > 9 {
+            held.push(atlas.alloc_row(device, queue).unwrap());
+        }
+        let mut lod = RenderTreeLod::new(device);
+        let mut objs = SceneObjectsGpu::new(device);
+        let pose = [0.0, 0.0, 0.0, 1.0];
+        let sync = |objs: &mut SceneObjectsGpu, lod: &mut RenderTreeLod, atlas: &mut BrickAtlas, guard: bool| {
+            if guard {
+                objs.note_room(atlas);
+            }
+            objs.update(&mut lod.store, [-0.1, 0.0, 0.0], 0.001, 0.0, &palette, device, queue);
+            lod.sync_nodes(device, queue, atlas, 0, true);
+            atlas.flush(device, queue);
+        };
+        for guard in [false, true] {
+            let mut scene = ObjectTreeEntry::prepare_regional(
+                "scenery".into(), Arc::new(Pattern), [32; 3], [0.0; 3], DQuat::IDENTITY, Some(false), 0,
+            ).unwrap();
+            scene.install(&mut lod.store, &palette);
+            let root = scene.root;
+            objs.entries.push(scene);
+            sync(&mut objs, &mut lod, &mut atlas, guard);
+            assert_eq!(atlas.rows_room(), if guard { 8 } else { 0 });
+            assert_ne!(lod.tree_table[root * 4], 0);
+            for size in [9, 15, 10, 16] {
+                let mut local = SparseVolume::new(IVec3::splat(size));
+                local.set(size - 1, 2, 1, 1);
+                assert!(objs.upsert_volume("part".into(), local, [0.0; 3], pose, None, &mut lod.store, &palette));
+                sync(&mut objs, &mut lod, &mut atlas, guard);
+                let node = objs.entries[1].root;
+                let visible = lod.tree_table[node * 4] > 0;
+                eprintln!("reserve={guard} size={size} published={visible} remaining={}", atlas.rows_room());
+                assert_eq!(visible, guard);
+                assert_eq!(lod.store.modified.contains(&node), !guard);
+                assert_eq!(objs.entries[1].slots[0] as usize, node);
+            }
+            assert!(objs.remove_by_id("part", &mut lod.store));
+            sync(&mut objs, &mut lod, &mut atlas, guard);
+            if guard {
+                assert_eq!(atlas.rows_room(), 8);
+                for _ in 0..LOCAL_RESERVE {
+                    atlas.release_row(held.pop().unwrap());
+                }
+                sync(&mut objs, &mut lod, &mut atlas, true);
+                assert!(lod.tree_table[root * 4 + 1] > 0);
+                assert_eq!(atlas.rows_room(), LOCAL_RESERVE);
+            }
+            assert!(objs.remove_by_id("scenery", &mut lod.store));
+            sync(&mut objs, &mut lod, &mut atlas, guard);
+            assert_eq!(atlas.used_rows(), held.len());
+            assert!(lod.store.modified.is_empty());
+        }
+    }
+
+    #[test]
+    fn scenery_yields_to_local_replacements_and_resumes_at_a_fixed_eye() {
+        let palette = Palette::new();
+        let mut store = BrickTree::new(0, IVec3::ONE, IVec3::ZERO);
+        let mut scene = ObjectTreeEntry::prepare_regional(
+            "scenery".into(), Arc::new(Pattern), [32; 3], [0.0; 3], DQuat::IDENTITY, Some(false), 0,
+        ).unwrap();
+        scene.install(&mut store, &palette);
+        let mut local = SparseVolume::new(IVec3::splat(32));
+        local.set(1, 2, 3, 1);
+        local.set(2, 2, 3, 2);
+        let mut part = ObjectTreeEntry::from_volume("part".into(), local, [0.0; 3], DQuat::IDENTITY, None, &mut store, &palette).unwrap();
+        let eye = [-10.0, 0.0, 0.0];
+        let pending = store.modified.len();
+        let limit = LOCAL_RESERVE + pending + 7;
+        let mut room = scenery_room(limit, usize::MAX, pending);
+        assert_eq!(room, 7);
+        assert_eq!(scenery_room(usize::MAX, limit, pending), 7);
+        assert_eq!(scenery_room(0, 0, pending), 0);
+        let mut frame = 64;
+        for _ in 0..2 {
+            assert!(!scene.select_until(&mut store, eye, 0.001, 0.0, &palette, None, None, &mut frame, &mut room));
+            assert_eq!(store.child[scene.root], 0);
+            assert!(scene.awaiting_room);
+        }
+        assert!(part.select_until(&mut store, eye, 0.001, 0.0, &palette, None, None, &mut frame, &mut room));
+        assert_ne!(store.child[part.root], 0);
+        assert_eq!((room, frame), (6, 63));
+        room = 8;
+        assert!(scene.select_until(&mut store, eye, 0.001, 0.0, &palette, None, None, &mut frame, &mut room));
+        assert_ne!(store.child[scene.root], 0);
+        assert!(!scene.awaiting_room);
+        assert_eq!(room, 0);
+    }
+
     #[test]
     fn late_close_volume_refines_before_distant_work_without_repacking_slots() {
         let palette = Palette::new();
@@ -2675,7 +2825,7 @@ mod brick_edit_tests {
             for i in order {
                 let e = &mut objects[i];
                 let local = [-e.position[0] * 100.0, 0.0, 0.0];
-                e.select_until(&mut store, local, 0.0005, 0.0, &palette, None, None, &mut bricks);
+                e.select_until(&mut store, local, 0.0005, 0.0, &palette, None, None, &mut bricks, &mut usize::MAX.clone());
             }
             assert_eq!(bricks, 7);
             for (rank, i) in order.into_iter().enumerate() {
@@ -3056,7 +3206,7 @@ mod regional_tests {
                 if e.regional.as_deref().is_some_and(|r| !r.redo.is_empty() && r.short) {
                     e.redo_regional(store, &palette, Some(&pool));
                 }
-                e.select_until(store, eye, detail, reach, &palette, Some(&pool), None, &mut usize::MAX.clone());
+                e.select_until(store, eye, detail, reach, &palette, Some(&pool), None, &mut usize::MAX.clone(), &mut usize::MAX.clone());
                 let r = e.regional.as_deref().unwrap();
                 if r.inflight == 0 && !r.short && r.redo.is_empty() {
                     return;
@@ -3340,7 +3490,7 @@ mod regional_tests {
                 if e.regional.as_deref().is_some_and(|r| !r.redo.is_empty() && r.short) {
                     e.redo_regional(store, &palette, Some(&pool));
                 }
-                e.select_until(store, eye, detail, reach, &palette, Some(&pool), None, &mut usize::MAX.clone());
+                e.select_until(store, eye, detail, reach, &palette, Some(&pool), None, &mut usize::MAX.clone(), &mut usize::MAX.clone());
             };
             let settle = |e: &mut ObjectTreeEntry, store: &mut BrickTree| {
                 let t = std::time::Instant::now();
