@@ -7128,3 +7128,33 @@ remain separate. See [characters](docs/architecture/characters.md).
 
 - No live speaker, graphics or full workspace run for this standalone
   package. No automatic changes to host playback or simulation.
+
+## Temporal coverage of tracked silhouettes
+
+- At native resolution a rigid part can be moving in world space but
+  stationary in the camera. Rejecting its history at every depth change
+  exposed the eight sample positions on its silhouette. When the strict
+  test fails, try the existing stationary depth envelope only for motion
+  below 0.25 output pixel. On a background pixel also reproject the
+  nearest moving sample in the 3 by 3 neighbourhood and require the same
+  speed bound. An invalid motion sample cannot qualify. This uses the
+  existing textures. The reconstruction pass below native resolution is
+  unchanged.
+- The offscreen moving plate test tracks a 10 by 4 pixel target at
+  320 by 180. The eye follows two pixels of translation per frame and
+  the target alternates by another 0.02 pixel. Horizontal contrast
+  centroid RMS over 24 frames was 0.4375, 0.0477, 0.4375, 0.0477 pixels
+  in two baseline and candidate pairs. Interior shadow noise remained
+  0.172. No byte changed in the stationary control (78,400 comparisons
+  per scale across the motion setting).
+- A fast sweep at three pixels per frame reveals the sky. A test of only
+  the background's own motion raised the residual contrast from 1.514 to
+  79.452 on a 255 scale. Marking slow hits in history restored the sweep
+  but left 85.833 at the first step from rest. The neighbour test kept
+  1.514 in motion and 2.333 on departure, matching the baseline. At 75%
+  reconstruction the sweep retained 10.057. GPU timings varied across
+  runs and do not establish a performance change.
+- The three rigid reprojection and shader validation tests passed, as
+  did the extended offscreen test with bounds for tracking and departure.
+  No full workspace run. Overlapping independently moving silhouettes
+  still use one nearest neighbour as a local approximation.

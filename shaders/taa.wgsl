@@ -163,10 +163,12 @@ fn sharpHistory(uv: vec2f) -> vec3f {
   if (moving) { let w = wasAt(q, c.a, rel); if (w.w == 0.0) { return vec4f(c.rgb, -c.a); } d = w.xyz; }
   // Neighbourhood of the pixel (3 × 3), in a compressed range (bright flashes do not dominate).
   var lo = vec3f(1e9); var hi = vec3f(-1e9); var near = 1e9; var far = 0.0; var stirred = false; var thin = false;
+  var closestMotion = 0.0; var motionPixel = vec2i(0);
   for (var k = 0; k < 9; k++) {
     let o = clamp(q + vec2i(k % 3 - 1, k / 3 - 1), vec2i(0), size - 1);
     let s = textureLoad(current, o, 0); let w = s.rgb / (1.0 + luma(s.rgb));
     lo = min(lo, w); hi = max(hi, w); near = min(near, abs(s.a)); far = max(far, abs(s.a)); stirred = stirred || s.a < 0.0;
+    if (s.a < 0.0 && (closestMotion == 0.0 || s.a > closestMotion)) { closestMotion = s.a; motionPixel = o; }
     if (V.forward.w > 0.5) { thin = thin || textureLoad(moved, o, 0).w < -2.5; }
   }
   let cc = c.rgb / (1.0 + luma(c.rgb));
@@ -181,7 +183,25 @@ fn sharpHistory(uv: vec2f) -> vec3f {
   // pixel's nor within those around it (the jitter moves an edge's or a grazing pixel's point from one
   // surface to the other: rejected, edges of leaves, branches and hills shimmered).
   let expected = length(d);
-  let seen = matchesHistory(h.a, expected, near, far, moving, stirred);
+  let deltaPixels = huv * V.size.xy - position.xy;
+  let quietPixel = dot(deltaPixels, deltaPixels) < 0.0625;
+  var seen = matchesHistory(h.a, expected, near, far, moving, stirred);
+  if (!seen && quietPixel && stirred && matchesHistory(abs(h.a), expected, near, far, false, false)) {
+    if (moving) {
+      seen = true;
+    } else {
+      let pixel = vec2f(motionPixel) + 0.5;
+      let plane = (pixel * 2.0 - P.resolution) * vec2f(1.0, -1.0) / P.resolution.y;
+      let dir = normalize(P.forward.xyz + P.fov * (plane.x * P.right.xyz + plane.y * P.up.xyz));
+      let before = wasAt(motionPixel, closestMotion, dir * -closestMotion);
+      let z0 = dot(before.xyz, V.forward.xyz);
+      if (before.w > 0.0 && z0 > 1e-4) {
+        let proj = vec2f(dot(before.xyz, V.right.xyz) / V.info.y, -dot(before.xyz, V.up.xyz)) / (z0 * V.info.x);
+        let travel = (proj * 0.5 + 0.5) * V.size.xy - pixel;
+        seen = dot(travel, travel) < 0.0625;
+      }
+    }
+  }
   if (!seen) { return still; }
   let hrgb = select(h.rgb, sharpHistory(huv), P.image.x > 0.0);
   // (phase 34.2: thin matter's pixels and those beside them, calm: their history not clamped to this frame's neighbourhood, where the jitter

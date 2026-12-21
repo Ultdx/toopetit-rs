@@ -5,6 +5,7 @@ use tp_scene::MemoryAssetSource;
 
 struct Samples {
     left: f64,
+    departure: f64,
     front: f64,
     stationary: Vec<u8>,
     timings: Vec<f64>,
@@ -15,6 +16,7 @@ struct Samples {
 fn sweep(ctx: &GpuContext, renderer: &mut VoxelRenderer, target: &OffscreenTarget, camera: &Camera, scale: f32, motion: bool) -> Samples {
     let mut samples = Samples {
         left: 0.0,
+        departure: 0.0,
         front: 0.0,
         stationary: Vec::new(),
         timings: Vec::new(),
@@ -41,6 +43,16 @@ fn sweep(ctx: &GpuContext, renderer: &mut VoxelRenderer, target: &OffscreenTarge
         if frame + 1 == WARM {
             sky = pixels;
             continue;
+        }
+        // The first exposed pixel still has an unsigned history depth.
+        // Compare with the open sky just to its left in the same frame.
+        if frame == WARM {
+            for y in 89..=90 {
+                let i = 4 * (y * 320 + x - 1);
+                for k in 0..3 {
+                    samples.departure += f64::from(pixels[i + k].abs_diff(pixels[i + k - 24])) / 6.0;
+                }
+            }
         }
         if frame < WARM + 5 {
             continue;
@@ -108,6 +120,43 @@ fn shadow_noise(ctx: &GpuContext, renderer: &mut VoxelRenderer, target: &Offscre
     (sum / count as f64).sqrt()
 }
 
+// The camera tracks a plate advancing two pixels per frame. Its silhouette
+// straddles the centres of two pixels and moves only 0.02 px relative to the
+// eye. Measure horizontal contrast centroid jitter over three Halton cycles.
+fn tracking_noise(ctx: &GpuContext, renderer: &mut VoxelRenderer, target: &OffscreenTarget) -> f64 {
+    renderer.objects.temporal_motion = true;
+    renderer.options.post.reconstruct = false;
+    renderer.frame = 0;
+    renderer.post.reset_history(&ctx.queue);
+    let mut centers = Vec::new();
+    for frame in 0..48 {
+        let eye = f64::from(frame) * 0.05;
+        let x = eye + (100.5 - 160.0 + f64::from(frame % 2) * 0.02) / 40.0;
+        let camera = Camera::look_at([eye, 0.0, 4.5], [eye, 0.0, 0.0], 53.130104);
+        assert!(renderer.sync_object_pose("plate", [x, -0.05, -0.01], [0.0, 0.0, 0.0, 1.0]));
+        renderer.render_frame(ctx, &camera, &target.view, 320, 180, frame as f32 / 60.0).unwrap();
+        if frame < 24 {
+            continue;
+        }
+        let pixels = target.read_rgba8(ctx).unwrap();
+        let mut moment = 0.0;
+        let mut mass = 0.0;
+        for row in 89..=90 {
+            let sky = 4 * (320 * row + 88);
+            for col in 98..=112 {
+                let i = 4 * (320 * row + col);
+                let contrast: f64 = (0..3).map(|k| f64::from(pixels[i + k].abs_diff(pixels[sky + k]))).sum();
+                moment += col as f64 * contrast;
+                mass += contrast;
+            }
+        }
+        assert!(mass > 100.0, "missing silhouette");
+        centers.push(moment / mass);
+    }
+    let mean = centers.iter().sum::<f64>() / centers.len() as f64;
+    (centers.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / centers.len() as f64).sqrt()
+}
+
 #[test]
 #[ignore = "offscreen motion benchmark, requires a graphics adapter"]
 fn moving_plate_rejects_stale_edges_without_changing_stationary_detail() {
@@ -156,11 +205,16 @@ fn moving_plate_rejects_stale_edges_without_changing_stationary_detail() {
             stats(&a.timings),
             stats(&b.timings)
         );
+        println!("departure={:.3}/{:.3}", a.departure, b.departure);
         assert!(a.front + a.left > 5.0, "the plate must be visible");
         assert!(b.front > a.front, "leading edge contrast");
-        assert!(b.left < a.left, "residual trailing edge");
+        assert!(b.left < a.left * 0.5, "residual trailing edge");
+        assert!(b.departure < a.departure * 0.5, "the first step must also reveal the background");
         assert_eq!(changed, 0, "stationary detail");
     }
+    let spread = tracking_noise(&ctx, &mut renderer, &target);
+    println!("tracking_centroid_rms={spread:.4}");
+    assert!(spread < 0.2, "a tracked silhouette should not follow the jitter sequence");
     let a = shadow_noise(&ctx, &mut renderer, &target, false);
     let b = shadow_noise(&ctx, &mut renderer, &target, true);
     println!("repeated_pose_noise_rms={a:.3}/{b:.3}");
