@@ -7532,3 +7532,23 @@ The ground a body uncovers has no light kept from the images before: it showed o
   | now | 2.5 | 2.3 | 2.5 | 2.4 | 2.4 |
 
   The same at 0.75 and at 0.67 of the image's size. The pass costs what it did (0.02 ms on the test's image), and what stands still is the same to the pixel.
+
+## Leaves that lean in the wind
+
+`RenderOptions::lean_plants` (metres, 14 at most; 0, the default, none): the leaves near the eye lean with the scene's wind, in the picture alone. How it is done and what
+it leaves aside: `docs/architecture/plants.md`, *Plants leaning in the wind*.
+
+- Cost on the view's pass, 1280 x 720, wind of 12 m/s, still then leaning in turn (`tests/leaning_gpu.rs`, `what_it_costs_and_how_it_moves`), ms added:
+
+  | | over 14 m | over 10 m | over 10 m, the trees' leaves still |
+  | --- | --- | --- | --- |
+  | a bush close up | 2.1 | 1.5 | 1.2 |
+  | scrub | 1.1 | 0.8 | 0.8 |
+  | a tree | 1.9 | 1.6 | 0.9 |
+  | walking | 1.7 | 1.2 | not measured on a calm machine |
+
+- Not asked, the view costs what it did: 2.08, 1.15, 2.02 and 2.00 ms against 2.08, 1.12, 1.99 and 1.98 before.
+- Not asked, or with no wind, or no leaves that sway: 0.005 % of the pixels differ from the still image, 0.002 % between two images of the same.
+- Tried and left, each right in the image and dearer: the leaves walked first from a map of the plants (2.7, 1.7, 2.2 ms for the bush, the scrub, the tree), marks from one ray in
+  sixteen (2.2, 1.6, 2.1), pixels known settled left out (3.2, 2.1, 3.1). A pass more costs its longest ray, whatever it leaves out.
+- The lean first grew all the way up: on a tree of 4 m the leaves slid off branches that stand still, and left them bare. It is now the most from 1 to 2 m up, a quarter at 4 m.

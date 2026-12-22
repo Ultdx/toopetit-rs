@@ -11,7 +11,7 @@ struct Params {
   movers: array<vec4f, 8>, moverInfo: vec4f, bake: vec4f, image: vec4f, skyGridLo: vec4f, skyGridInfo: vec4f, skyGridWrap: vec4f, sunMapO: vec4f, sunMapU: vec4f, sunMapV: vec4f, sunMapL: vec4f, coarseLo: vec4f, coarseInfo: vec4f, coarseWrap: vec4f, sunFarO: vec4f, sunFarU: vec4f, sunFarV: vec4f, sunFarL: vec4f,
   looksOn: vec4f, atmosphere: vec4f, scattering: vec4f, extras: vec4f, grids: vec4f, sunBoxU: vec4f, sunBoxV: vec4f, sunBoxes: array<vec4f, 8>,
   clouds: vec4f, cloudDrift: vec4f, wind: vec4f, windPhase: vec4f, seaWind: vec4f, cloudGridAt: vec4f, cloudShape: vec4f, cloudTower: vec4f, cirrus: vec4f, front: vec4f, frontAt: vec4f, frontTo: vec4f, flash: vec4f, flashColor: vec4f, wet: vec4f, precipSky: vec4f, snowCover: vec4f, rainbow: vec4f, frontShape: vec4f, frontExtra: vec4f, frontRain: vec4f, frontCell: vec4f, frontTint: vec4f, towers: vec4f, cloudGrid: array<vec4f, 1024>,
-  entries: array<vec4f, 256>, looks: array<vec4f, 1024>, crownRows: array<vec4u, 64>, partings: array<vec4f, 17>,
+  entries: array<vec4f, 256>, looks: array<vec4f, 1024>, crownRows: array<vec4u, 64>, partings: array<vec4f, 17>, lean: vec4f, leanAt: vec4f, leanBeat: vec4f, leanWas: vec4f, leanGround: array<vec4f, 256>,
 };
 // The palette (phase 20): an entry's look and matter, a look's colour.
 fn entryLook(m: i32) -> i32 { return i32(P.entries[m].x); }
@@ -193,6 +193,20 @@ var<private> crownFrom: f32; var<private> crownTo: f32;
 // plantTo. A leaf of 1 cm at 5 cm from the eye hid a tenth of the image. Their shade stays. Told by the crowns' own test, airTo the farther of the two and
 // airBits what either lets through: a test of its own cost each ray 3 %, asked for or not.
 var<private> plantFrom: f32; var<private> plantTo: f32; var<private> airTo: f32; var<private> airBits: u32;
+// The plants leaning in the wind (`leaning.rs`, `plants.md`): the view's rays go through the terrain's leaves nearer than leanTo (cm), and a walk of its own (LEAVES),
+// which sees them alone, reads them where they stood. Both made for the images where they lean alone, the others' programs have nothing of it. (P.entries[m].w: 128
+// the leaves that sway, 32 the wood of plants one goes through.)
+override LEAN: bool = false;
+override LEAVES: bool = false;
+var<private> leanTo: f32; var<private> leafSlices = 0u;
+fn leanAir(m: i32, coarse: bool, t: f32) -> bool {
+  if (LEAN) {
+    let leaf = t < leanTo && (cellFlags(m, coarse) & 160u) != 0u;
+    if (leaf) { leafSlices |= 1u << u32(clamp(32.0 * t / leanTo, 0.0, 31.0)); }
+    return leaf != LEAVES;
+  }
+  return false;
+}
 fn crownAir(m: i32, coarse: bool, t: f32, v: vec3i, base: vec3i, eye: vec3f) -> bool {
   if (PARTED && t >= partA && t < partB && (cellFlags(m, coarse) & 40u) != 0u) { return true; }
   if (t >= airTo || (cellFlags(m, coarse) & airBits) == 0u) { return false; }
@@ -518,7 +532,7 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
       let info = brickInfo(n.x);
       m = cellIn(info, c);
       // (skipMat -2: the light's rays go through every transparent look; -3 also through the emitters, a light's own: phase 20.2)
-      if (skipEntry(m, skipMat, coarseCrown) || farCrownAir(m, coarseCrown) || (skipMat <= -2 && skipThrough(m, skipMat, coarseCrown)) || (view.crowns && crownAir(m, coarseCrown, t, v, base, view.frac))) { m = 0; }
+      if (skipEntry(m, skipMat, coarseCrown) || farCrownAir(m, coarseCrown) || (skipMat <= -2 && skipThrough(m, skipMat, coarseCrown)) || (view.crowns && crownAir(m, coarseCrown, t, v, base, view.frac)) || (!objects && leanAir(m, coarseCrown, t))) { m = 0; }
       if (m == 0) {
         let bits = info.xy;
         let sb = c >> vec3u(2u); let bit = sb.x + (sb.y << 2u) + (sb.z << 4u);
@@ -528,7 +542,7 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
         else if ((P.treeFlags & 256) != 0 && blockAir(info, c)) { skip = vec3i(2 << u32(level)); skipLo = lo + ((c & vec3i(~1)) << vec3u(u32(level))); if (STEP_KINDS) { stepKind(5, level); } }
         else { skip = vec3i(1 << u32(level)); skipLo = lo + (c << vec3u(u32(level))); if (STEP_KINDS) { stepKind(6, level); } }
       }
-    } else if (n.x < 0 && !skipEntry(-n.x, skipMat, coarseCrown) && !farCrownAir(-n.x, coarseCrown) && !(skipMat <= -2 && skipThrough(-n.x, skipMat, coarseCrown)) && !(view.crowns && crownAir(-n.x, coarseCrown, t, v, base, view.frac))) { m = -n.x; }
+    } else if (n.x < 0 && !skipEntry(-n.x, skipMat, coarseCrown) && !farCrownAir(-n.x, coarseCrown) && !(skipMat <= -2 && skipThrough(-n.x, skipMat, coarseCrown)) && !(view.crowns && crownAir(-n.x, coarseCrown, t, v, base, view.frac)) && !(!objects && leanAir(-n.x, coarseCrown, t))) { m = -n.x; }
     if (m > 0 && coarseCrown) { m = i32((crownRow(m) >> 8u) & 255u); }
     if (STEP_KINDS && m > 0) { stepKind(7, level); } else if (STEP_KINDS && !clear && n.x == 0) { stepKind(3, level); }
     // Stored normal of the cell's block of 2³ (smooth matter), else the face. Right after a cut cell the ray went through (phase
@@ -1131,6 +1145,23 @@ fn unparted(p0: vec3f) -> vec4f {
   }
   return vec4f(p, 1.0);
 }
+// Where the wind moves the leaves.
+fn leanGroundAt(q: vec2f) -> f32 {
+  let c = floor(q); let f = q - c; let i = vec2i(c); var g: array<f32, 4>;
+  for (var k = 0; k < 4; k++) { let o = (i + vec2i(k & 1, k >> 1u)) & vec2i(31); let w = o.x + 32 * o.y; g[k] = P.leanGround[w >> 2u][w & 3]; }
+  return mix(mix(g[0], g[1], f.x), mix(g[2], g[3], f.x), f.y);
+}
+// How far the wind has moved what is seen at p (m from the eye), its waves at `beat`: nothing at the foot, the most from 1 to 2 m over the ground, less higher, where
+// the branches of a tree do not follow its leaves; less from half the reach on and nothing at its end; along the wind, a little lower as it leans, and a swing across.
+fn leanOf(p: vec3f, beat: vec3f) -> vec3f {
+  let up = max(P.leanAt.y + p.y - leanGroundAt(P.leanAt.xz + p.xz) - 0.04, 0.0);
+  let s = P.lean.z * (1.0 - smoothstep(0.5 * P.lean.w, P.lean.w, length(p))) * up * up / ((up * up + 0.5) * (1.0 + 0.15 * up * up));
+  let d = P.lean.xy; let a = dot(p.xz, d); let c = p.z * d.x - p.x * d.y;
+  let along = P.leanAt.w + 0.3 * sin(0.7 * a + 0.2 * c - beat.x) + 0.1 * sin(2.0 * a + 1.1 * c - beat.y);
+  let across = 0.14 * sin(0.6 * a + 1.7 * c - beat.z);
+  return s * vec3f(d.x * along - d.y * across, -0.15 * along, d.y * along + d.x * across);
+}
+// (the end of the field)
 // The leaf of the terrain's tree that holds voxel v: its node and level (none: node 0).
 // Consecutive samples of one bent ray often share the same aligned 128 cm branch.
 // Keep that exact ancestor for this invocation. Traversal below it is unchanged.
@@ -1167,7 +1198,7 @@ fn partedTrace(rd: vec3f, hit: ptr<function, Hit>) {
     if (t >= end) { return; }
     let q = unparted(rd * t);
     if (q.w < 0.5) { t += 1.5; continue; }
-    let f = q.xyz + P.treeEyeFrac.xyz; let v = vec3i(floor(f)) + P.treeEye.xyz;
+    var f = q.xyz + P.treeEyeFrac.xyz; if (LEAN) { f -= 100.0 * leanOf(q.xyz * 0.01, P.leanBeat.xyz); } let v = vec3i(floor(f)) + P.treeEye.xyz;
     if (any((v >> vec3u(4u)) != at)) { at = v >> vec3u(4u); leaf = leafAt(v); }
     let k = u32(leaf.y); let n = treeNodes[max(leaf.x, 0)]; var empty = 16.0; var m = 0;
     if (leaf.x > 0 && n.x > 0) {
@@ -1199,7 +1230,8 @@ fn partedTrace(rd: vec3f, hit: ptr<function, Hit>) {
   }
 }
 struct ViewOut { a: vec4f, b: vec4i, depth: f32 };
-fn viewOf(position: vec4f) -> ViewOut {
+// The ray of a pixel, and what its walks know of it.
+fn viewRay(position: vec4f) -> vec3f {
   let at = position.xy + P.jitter.xy;
   let uv = vec2f(at.x / P.resolution.x, 1.0 - at.y / P.resolution.y);
   let p = (uv * 2.0 - 1.0) * vec2f(P.resolution.x / P.resolution.y, 1.0);
@@ -1208,17 +1240,22 @@ fn viewOf(position: vec4f) -> ViewOut {
   treeDither = (bayer[bp.x + 4 * bp.y] + 0.5) / 16.0;
   treeAsks = (P.treeFlags & 1) != 0 && ((bp.x + 4 * bp.y + P.treeFrame) & 15) == 0;
   let rd = normalize(P.forward.xyz + P.fov * (p.x * P.right.xyz + p.y * P.up.xyz));
+  if ((P.treeFlags & 512) != 0) { crownFrom = 100.0 * f32((P.treeFlags >> 16u) & 255); crownTo = 100.0 * f32((P.treeFlags >> 24u) & 127); }
+  // (from + 512 to + 262144 wood, cm)
+  let plants = u32(P.looksOn.w); plantFrom = f32(plants & 511u); plantTo = f32((plants >> 9u) & 511u); airTo = max(crownTo, plantTo); airBits = 4u | select(0u, select(8u, 24u, (plants >> 18u) != 0u), plantTo > 0.0);
+  rayBias = -f32(P.treeWrap.w);
+  if (PARTED) { findPartings(rd); }
+  leanTo = 100.0 * P.lean.w;
+  return rd;
+}
+fn viewOf(position: vec4f) -> ViewOut {
+  let rd = viewRay(position);
   var t0 = 0.0;
   if ((P.treeFlags & 16) != 0) {
     let c = vec2i(position.xy) >> vec2u(3u);
     let near = min(min(textureLoad(beam, c, 0).r, textureLoad(beam, c + vec2i(1, 0), 0).r), min(textureLoad(beam, c + vec2i(0, 1), 0).r, textureLoad(beam, c + vec2i(1, 1), 0).r));
     t0 = max(0.0, near * 0.998 - 0.02);
   }
-  if ((P.treeFlags & 512) != 0) { crownFrom = 100.0 * f32((P.treeFlags >> 16u) & 255); crownTo = 100.0 * f32((P.treeFlags >> 24u) & 127); }
-  // (from + 512 to + 262144 wood, cm)
-  let plants = u32(P.looksOn.w); plantFrom = f32(plants & 511u); plantTo = f32((plants >> 9u) & 511u); airTo = max(crownTo, plantTo); airBits = 4u | select(0u, select(8u, 24u, (plants >> 18u) != 0u), plantTo > 0.0);
-  rayBias = -f32(P.treeWrap.w);
-  if (PARTED) { findPartings(rd); }
   var h = trace(P.eye.xyz, rd, -1, -1, P.farDistance, t0);
   if (h.id >= 0 && h.id != TREE_ID && P.smoothOn > 0) { h.n = smoothNormal(h); }
   if (h.id >= 0 && ((h.info >> 30u) & 1) != 0) { h.n = surfaceNormal(h, P.eye.xyz, rd); }
@@ -1235,13 +1272,19 @@ fn viewOf(position: vec4f) -> ViewOut {
 @group(1) @binding(1) var hitB: texture_storage_2d<rgba32sint, write>;
 @group(1) @binding(2) var hitDepth: texture_storage_2d<r32float, write>;
 @group(1) @binding(3) var<storage, read> objectTiles: array<f32>;
+// (where the ray of each pixel met leaves the wind moves: a bit for each 32nd of the way to leanTo)
+@group(1) @binding(4) var leafSpans: texture_storage_2d<r32uint, write>;
 var<private> tileNear: f32;
+fn seePixel(px: vec2u) {
+  let v = viewOf(vec4f(vec2f(px) + 0.5, 0.0, 1.0));
+  textureStore(hitA, px, v.a); textureStore(hitB, px, v.b); textureStore(hitDepth, px, vec4f(v.depth, 0.0, 0.0, 1.0));
+  if (LEAN) { textureStore(leafSpans, px, vec4u(leafSlices, 0u, 0u, 0u)); }
+}
 @compute @workgroup_size(8, 8) fn viewTile(@builtin(global_invocation_id) px: vec3u) {
   let size = vec2u(P.resolution);
   if (px.x >= size.x || px.y >= size.y) { return; }
   tileNear = objectTiles[(px.x >> 3u) + (px.y >> 3u) * ((size.x + 7u) >> 3u)];
-  let v = viewOf(vec4f(vec2f(px.xy) + 0.5, 0.0, 1.0));
-  textureStore(hitA, px.xy, v.a); textureStore(hitB, px.xy, v.b); textureStore(hitDepth, px.xy, vec4f(v.depth, 0.0, 0.0, 1.0));
+  seePixel(px.xy);
 }
 // (Session 39) The tiles by list (objectTiles after its distances: the count of those without objects, then their indices, then the
 // others'), one workgroup each, a dispatch a list: `viewTilesTerrain` in a pipeline with OBJECTS false, `viewTilesObjects` with it true.
@@ -1260,8 +1303,7 @@ fn viewTileAt(tile: i32, l: vec3u) {
   let px = vec3u(vec2u(u32(tile) % across, u32(tile) / across) * 8u + l.xy, 0u);
   if (px.x >= size.x || px.y >= size.y) { return; }
   tileNear = objectTiles[(px.x >> 3u) + (px.y >> 3u) * ((size.x + 7u) >> 3u)];
-  let v = viewOf(vec4f(vec2f(px.xy) + 0.5, 0.0, 1.0));
-  textureStore(hitA, px.xy, v.a); textureStore(hitB, px.xy, v.b); textureStore(hitDepth, px.xy, vec4f(v.depth, 0.0, 0.0, 1.0));
+  seePixel(px.xy);
 }
 // The leaves pushed aside, after the rays that went through where they stood, over the tiles their bodies reach (P.partings[0].yz the first, a workgroup each): a
 // program of its own. Within the rays', its code alone, none of it run, cost their pass 1.5 ms of 4.
@@ -1281,11 +1323,42 @@ fn viewTileAt(tile: i32, l: vec3u) {
   h.t = select(P.depthFar * P.depthNear / ((P.depthFar - depth * (P.depthFar - P.depthNear)) * ahead), P.farDistance, depth >= 1.0);
   partedTrace(rd, &h);
   if (h.id < 0) { return; }
-  h.n = lodNormal(h);
+  drawApart(px, h, ahead);
+}
+fn drawApart(px: vec2u, hit: Hit, ahead: f32) {
+  var h = hit; h.n = lodNormal(h);
   let who = h.id + 1; let zv = max(h.t * ahead, P.depthNear);
   textureStore(hitA, px, vec4f(h.n, h.t));
   textureStore(hitB, px, vec4i(h.voxel.x | ((who & 0x3ff) << 22u), h.voxel.y | ((who >> 10u) << 22u), h.voxel.z | (h.material << 24u), h.info));
   textureStore(hitBack, px, vec4f(clamp(P.depthFar * (zv - P.depthNear) / ((P.depthFar - P.depthNear) * zv), 0.0, 1.0), 0.0, 0.0, 1.0));
+}
+// The leaves that lean, after the rays that went through where they stood, over the tiles the wind brings some to, in the slices of the way it does
+// (`leaning_tiles.wgsl`): each ray's way back to where what it meets stood, a line from one place told to the next. The plants are bent as those lines are: whole,
+// without a crack from one to the other.
+@group(1) @binding(3) var<storage, read> leafTiles: array<u32>;
+@compute @workgroup_size(8, 8) fn viewLeaning(@builtin(global_invocation_id) g: vec3u) {
+  let px = g.xy; let size = vec2u(P.resolution);
+  if (any(px >= size)) { return; }
+  var left = leafTiles[(px.x >> 3u) + (px.y >> 3u) * ((size.x + 7u) >> 3u)];
+  if (left == 0u) { return; }
+  let rd = viewRay(vec4f(vec2f(px) + 0.5, 0.0, 1.0));
+  let ahead = dot(rd, P.forward.xyz); let depth = textureLoad(hitBack, px).x;
+  let end = select(P.depthFar * P.depthNear / ((P.depthFar - depth * (P.depthFar - P.depthNear)) * ahead), P.farDistance, depth >= 1.0);
+  var h: Hit; h.id = -1; var view = terrainView(); let eye = view.frac; let slice = P.lean.w / 32.0;
+  for (var i = 0; i < 32; i++) {
+    // (the next slices with leaves side by side, a line through 1.2 m of them at most, 0.6 near the eye)
+    if (left == 0u) { return; }
+    let first = countTrailingZeros(left); let t = slice * f32(first); if (t >= end) { return; }
+    let run = min(countTrailingZeros(~(left >> first)), max(1u, u32(select(1.2, 0.6, t < 4.0) / slice)));
+    left &= ~(((1u << run) - 1u) << first);
+    let next = t + slice * f32(run); let here = rd * t - leanOf(rd * t, P.leanBeat.xyz);
+    let there = rd * next - leanOf(rd * next, P.leanBeat.xyz); let way = (there - here) / (next - t);
+    view.frac = eye + 100.0 * (here - way * t); h.t = min(next, end);
+    treeTrace(view, P.eye.xyz, way, &h, t * 100.0, 0.0, -1, false);
+    if (h.id >= 0) { break; }
+  }
+  if (h.id < 0) { return; }
+  drawApart(px, h, ahead);
 }
 @compute @workgroup_size(8, 8) fn viewTilesTerrain(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) l: vec3u) {
   viewTileAt(tileOf(wg, false), l);

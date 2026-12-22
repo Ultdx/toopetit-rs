@@ -143,6 +143,24 @@ tells the renderer its bodies: `VoxelRenderer::set_partings`, with `RenderOption
 - Costs, 1280 by 720, RTX 2070: 1 ms with a body 2.8 m away in a scrub that fills the image, the worst found; nothing without it. In the rays' own program it cost 1.9, most of it for code that
   was not even run: it has a program of its own, over the tiles the bodies reach.
 
+## Plants leaning in the wind: `HostSettings::lean_plants` (`tp_render::leaning`)
+
+The leaves near the eye lean with the scene's wind (`environment.weather`: `wind`, `windDir`, `gust`), how far from the eye told in metres (`RenderOptions::lean_plants`, 14 at most; 0, the
+default: none does). Every matter of leaves, stems or petals whose look sways (`look.sway`), and the twigs of plants one goes through (`bending_matters`). Seen alone, as the partings above.
+
+- **How.** The view's rays go through those leaves up to that distance, and each tells in which 32nds of the way it met some. A small program (`leaning_tiles.wgsl`) brings those marks to
+  the tiles of 8 x 8 pixels the wind moves them to. There alone a second walk (`viewLeaning`), which sees the leaves alone, follows each ray's way back to where what it meets stood: a line
+  from one place told to the next, 60 cm at most near the eye, then 1.2 m. The plants are bent as those lines are, whole, without a crack. Every level of detail and any plant, no mesh.
+- **The field** (`leanOf`, the same words in the shaders that read it; a test holds them together): along the wind, up to 2 cm for each m/s and 25 cm at most, times the largest `sway`
+  of the leaves the scene's plants have; nothing in the first 4 cm over the ground, the most from 1 to 2 m up, a quarter of it at 4 m; a wave that runs along the wind as fast as it, two
+  shorter ones, and the grass's long gusts. It fades from half the distance on and is nothing at its end, so nothing shows where it stops.
+- **A tree's branches stand still** (only the twigs of plants one goes through follow): its leaves slide a little off them, less the higher they are. A scene that wants none of it, and a
+  lower cost, gives its bushes' and its grass's leaves a `sway`, its trees' none.
+- **The ground under a plant** is a square of 32 heights a side, a metre apart, about the eye (`height_at_scale`): the generated relief's, not what was dug or built since. A trunk does not
+  move, nor the plants that are objects, nor fronds and blades of grass, which have their own movement.
+- **Lit where it stood.** A leaf keeps the light and the shade of its place, or they would come and go as it moves. The shade it casts stays where it was, 15 cm away at most.
+- **The TAA follows it**: by the same field, where it was an image before.
+
 ## Placement and distant stands
 
 A region reuses the expected count and seed prefix of each density rule across its 256 columns.

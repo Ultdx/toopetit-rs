@@ -174,6 +174,10 @@ pub fn run(args: &[String]) -> ExitCode {
     if let Some(h) = flag_value(args, "hours").and_then(|s| s.parse::<f32>().ok()) {
         renderer.options.time_of_day = Some(h);
     }
+    // (`--lean=m`: the leaves that sway leaning in the scene's wind up to that far from the eye)
+    if let Some(m) = flag_value(args, "lean").and_then(|v| v.parse().ok()) {
+        renderer.options.lean_plants = m;
+    }
     // (`--near-crowns=1|0`: the trees up close in branches and fronds alone, or with their voxel crowns)
     if let Some(v) = flag_value(args, "near-crowns") {
         renderer.options.near_crowns = v != "0";

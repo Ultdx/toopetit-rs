@@ -20,6 +20,7 @@ pub mod effects;
 pub mod error;
 pub mod far_view;
 pub mod hot_reload;
+pub mod leaning;
 pub mod lighting;
 pub mod objects;
 #[cfg(not(target_arch = "wasm32"))]

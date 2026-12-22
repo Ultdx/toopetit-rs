@@ -1816,7 +1816,7 @@ fn lit(position: vec4f) -> FrameOut {
   // One trace call site, in rounds: 0 the view ray, 1 the mirror's or the view through water, then the
   // lighting of the view's hit: 2 the sun's (moon's) shadow, 3 the sky light, 4 the shadow of the
   // strongest point light. A lighting stage is skipped where it cannot change the colour.
-  var stage = 0; var leafTries = 0;
+  var stage = 0; var leafTries = 0; var leaned = false;
   // (the view's rays: each level of cells as if that much nearer, P.treeWrap.w voxels, as the selection; a lighting ray sets its own)
   if ((P.treeFlags & 512) != 0) { crownFrom = 100.0 * f32((P.treeFlags >> 16u) & 255); crownTo = 100.0 * f32((P.treeFlags >> 24u) & 127); }
   rayBias = -f32(P.treeWrap.w);
@@ -1832,6 +1832,13 @@ fn lit(position: vec4f) -> FrameOut {
     var next = 2;
     if (stage == 0) {
       hit = h; p0 = ro + dir * h.t;
+      // (a leaf the wind has moved, P.wind.w how far they lean: lit where it stood, on its cell, or its shade would come and go as it moves)
+      if (P.wind.w > 0.0) {
+        if (h.id == TREE_ID && h.t < P.wind.w) {
+          let k = u32(hitLevel(h)); let lo = 0.01 * (vec3f(((h.voxel >> vec3u(k)) << vec3u(k)) - P.treeEye.xyz) - P.treeEyeFrac.xyz);
+          let stood = clamp(dir * h.t, lo, lo + 0.01 * f32(1u << k)); leaned = distance(stood, dir * h.t) > 0.002; p0 = ro + stood;
+        }
+      }
       viewSteps = treeSteps;
       // (the light grids, P.skyGridLo.w > 0: their sky and torches near the surface, filtered)
       if (P.skyGridLo.w > 0.0 && h.id >= 0) { let g = gridLight(p0, h.n); gridSky = g.x; gridTorch = g.y; }
@@ -2142,11 +2149,13 @@ fn lit(position: vec4f) -> FrameOut {
   // its stale lighting; the TAA takes its history through its motion, below, a grain as it is)
   // 3.y is motion since the last draw. Keep it independent of the four lighting samples requested by a negative 3.w.
   let movingHit = hit.id >= 0 && hit.id != TREE_ID && (obj(3, hit.id).y > 0.0 || obj(3, hit.id).w < 0.0);
-  frame.color = vec4f(max(result, vec3f(0.0)), select(select(hit.t, -hit.t, movingHit), 65000.0, hit.id < 0));
+  frame.color = vec4f(max(result, vec3f(0.0)), select(select(hit.t, -hit.t, movingHit || leaned), 65000.0, hit.id < 0));
   frame.light = vec4f(kept, select(-1.0, hit.t, hit.id >= 0 && kind == 0 && (P.view < 3 || P.view == 7) && !movingHit && keep));
   // (for the TAA, in the cache's target, unused for such a pixel: which object, its distance (a grain drawn over it has another), -2. Its
   // motion worked out here, for the moving pixels alone, cost the ray pass 0,2 to 0,5 ms everywhere, a branch flattened)
   if (movingHit && P.view < 3) { frame.light = vec4f(f32(hit.id & 255), f32(hit.id >> 8u), hit.t, -2.0); }
+  // (a leaf moved by the wind keeps its light for the cache, its distance there; one that has none says so)
+  if (leaned && frame.light.w < 0.0 && P.view < 3) { frame.light = vec4f(-1.0, 0.0, hit.t, -2.0); }
   // (options.lightDebug 1: the cache, red reused, green cached)
   if (P.extra.z > 0.0 && P.extra.z < 1.5) { frame.color = vec4f(select(0.0, 1.0, reused), select(0.0, 1.0, cached.w >= 0.0), 0.2, frame.color.w); }
   // (options.lightDebug 3: the lighting, red the sun, green the sky, blue where the baked one is read)

@@ -95,13 +95,15 @@ pub struct HostSettings {
     pub clear_plants: Option<tp_render::ClearPlants>,
     /// The bushes and the herbs pushed aside by the characters who walk through them, and coming back behind them (`partings.rs`). Seen alone.
     pub part_plants: bool,
+    /// How far from the eye the leaves that sway lean in the wind (m, 14 at most; 0: they stay still). Seen alone (`tp_render::leaning`).
+    pub lean_plants: f32,
     /// The player's choices of the image ([`VideoSettings`]).
     pub video: VideoSettings,
 }
 
 impl Default for HostSettings {
     fn default() -> Self {
-        Self { fov_deg: 48.0, keys: Keys::default(), mouse: 0.0025, invert_y: false, skins: true, cloth: true, clear_plants: None, part_plants: false, video: VideoSettings::default() }
+        Self { fov_deg: 48.0, keys: Keys::default(), mouse: 0.0025, invert_y: false, skins: true, cloth: true, clear_plants: None, part_plants: false, lean_plants: 0.0, video: VideoSettings::default() }
     }
 }
 
@@ -1181,6 +1183,7 @@ impl Running {
         }
         self.gpu.renderer.options.clear_plants = self.gpu.settings.clear_plants;
         self.gpu.renderer.options.part_plants = self.gpu.settings.part_plants;
+        self.gpu.renderer.options.lean_plants = self.gpu.settings.lean_plants;
         for (at, reach, strength) in std::mem::take(&mut self.asks.plant_shakes) {
             self.partings.shake(at, reach, strength);
         }

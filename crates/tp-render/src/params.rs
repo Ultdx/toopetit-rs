@@ -144,19 +144,21 @@ pub struct GpuParams {
     pub crown_rows: [u32; PALETTE_ENTRIES],
     /// The bodies that push the plants aside (`partings.rs`): how many, then two rows each; the view's shaders alone have it.
     pub partings: [[f32; 4]; 1 + 2 * crate::partings::PARTINGS_MOST],
+    /// The plants that lean in the wind (`leaning.rs`): the view's shaders and the TAA's have it.
+    pub lean: crate::leaning::LeanRows,
 }
 
 // Safety: `GpuParams` is `#[repr(C)]` containing only `f32`/`i32` arrays with zero padding bytes.
 unsafe impl Zeroable for GpuParams {}
 unsafe impl Pod for GpuParams {}
 
-/// Exact byte size of `GpuParams` (40,688 bytes; 40,416 without the view's `partings`, after what the other shaders read), strictly under WebGPU's 65,536-byte uniform cap.
+/// Exact byte size of `GpuParams` (44,848 bytes; 40,416 without the view's `partings` and `lean`, after what the other shaders read), strictly under WebGPU's 65,536-byte uniform cap.
 pub const GPU_PARAMS_SIZE: usize = std::mem::size_of::<GpuParams>();
 /// Byte offset of `entries` so per-frame updates only need to upload the header when palette is clean.
 pub const GPU_PARAMS_HEAD_BYTES: usize = std::mem::offset_of!(GpuParams, entries);
 
 const _: () = {
-    assert!(GPU_PARAMS_SIZE == 40_416 + 16 * (1 + 2 * crate::partings::PARTINGS_MOST));
+    assert!(GPU_PARAMS_SIZE == 40_416 + 16 * (1 + 2 * crate::partings::PARTINGS_MOST) + std::mem::size_of::<crate::leaning::LeanRows>());
     assert!(GPU_PARAMS_SIZE < 65_536);
     assert!(GPU_PARAMS_SIZE % 16 == 0);
     assert!(GPU_PARAMS_HEAD_BYTES == 39_392 - (256 + 1024) * 16);
@@ -241,7 +243,8 @@ impl GpuParams {
             let matter_id = mats.get(matter_idx).map_or("", |mm| mm.id.as_str());
             let flags = look.map_or(0, |l| l.light(matter_id))
                 | match matter_id {
-                    "foliage" | "stem" | "petal" => 8,
+                    // (128: those the wind moves)
+                    "foliage" | "stem" | "petal" => 8 | if look.is_some_and(|l| l.sway.unwrap_or(0.0) > 0.0) { 128 } else { 0 },
                     "wood" => 16,
                     _ => 0,
                 };
@@ -577,6 +580,8 @@ mod tests {
         }
         layout_matches("view_tile_compute", GPU_PARAMS_SIZE, true);
         layout_matches("view_tile_compute_smooth", GPU_PARAMS_SIZE, true);
+        layout_matches("taa", GPU_PARAMS_SIZE, true);
+        layout_matches("leaning_tiles", GPU_PARAMS_SIZE, true);
     }
 
     fn layout_matches(shader: &str, size: usize, partings: bool) {
@@ -630,8 +635,9 @@ mod tests {
             ("crownRows", std::mem::offset_of!(GpuParams, crown_rows)),
         ];
 
-        let last = partings.then_some(("partings", std::mem::offset_of!(GpuParams, partings)));
-        for &(wgsl_name, rust_off) in expected.iter().chain(&last) {
+        let lean = std::mem::offset_of!(GpuParams, lean);
+        let last = [("partings", std::mem::offset_of!(GpuParams, partings)), ("lean", lean), ("leanGround", lean + std::mem::offset_of!(crate::leaning::LeanRows, ground))];
+        for &(wgsl_name, rust_off) in expected.iter().chain(last.iter().filter(|_| partings)) {
             let member = members
                 .iter()
                 .find(|m| m.name.as_deref() == Some(wgsl_name))

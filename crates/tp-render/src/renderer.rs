@@ -272,6 +272,9 @@ pub struct RenderOptions {
     pub clear_plants: Option<ClearPlants>,
     /// The leaves about the bodies told (`VoxelRenderer::set_partings`) pushed aside by them (`partings.rs`). Off: the view's program has nothing of it.
     pub part_plants: bool,
+    /// How far from the eye the leaves that sway (`look.sway`) lean in the scene's wind (m, [`crate::leaning::LEAN_MOST`] at most; `leaning.rs`), 0: they stay
+    /// still, their light alone stirred, and the view's program has nothing of it.
+    pub lean_plants: f32,
     /// Live fine-crown / voxel-crown switch distance (m) when `near_crowns` is enabled (`None`: scene/default `frond_range` + `crown_air`).
     /// Within this distance only fine frond crowns render (no voxel crown); beyond it only voxel crowns render.
     pub fine_crown_distance_m: Option<f32>,
@@ -363,6 +366,7 @@ impl Default for RenderOptions {
             crown_air: None,
             clear_plants: None,
             part_plants: false,
+            lean_plants: 0.0,
             fine_crown_distance_m: None,
             water: true,
             clouds: true,
@@ -622,6 +626,11 @@ pub struct VoxelRenderer {
     /// The bodies that push the plants, as told last; this image's.
     partings: Vec<crate::partings::Parting>,
     parted: Vec<crate::partings::Parting>,
+    leaning: crate::leaning::Leaning,
+    /// What the view's programs have for the leaves that lean while none does (`leaning::spans_image`).
+    no_spans: wgpu::Texture,
+    /// Where they are looked for, made at the first image where some lean.
+    lean_tiles: Option<crate::leaning::LeanTiles>,
     parted_tiles: [[u32; 2]; 2],
     /// The palette's entries marked as the wood of plants one goes through (a bit each).
     bending: [u64; 4],
@@ -811,6 +820,9 @@ impl VoxelRenderer {
             view_tiles_alone: 0,
             partings: Vec::new(),
             parted: Vec::new(),
+            leaning: Default::default(),
+            no_spans: crate::leaning::spans_image(device, [1, 1]),
+            lean_tiles: None,
             parted_tiles: [[0; 2]; 2],
             bending: [0; 4],
             rt_w: 64,
@@ -902,6 +914,7 @@ impl VoxelRenderer {
         crate::weather_frame::reset_weather_params(&mut self.params);
         self.weather_state = WeatherFrameState::default();
         self.weather_now = WeatherFrame::default();
+        self.leaning.forget();
 
         // 1. Write palette & procedural pattern layer tables to GPU uniforms.
         self.params = GpuParams::default();
@@ -1256,6 +1269,20 @@ impl VoxelRenderer {
         Ok(camera)
     }
 
+    /// The wind of this image told to the leaves that lean in it (`leaning.rs`). Whether any does.
+    fn lean_plants(&mut self, eye: [f64; 3], time: f64) -> bool {
+        let p = &self.params;
+        let Some(land) = self.tree_lod.terrain.as_ref() else { return false };
+        // (of the plants there are: the engine's own leaves sway, in a scene that has none too)
+        let there = land.job.plant_matters();
+        let sway = (0..256).filter(|&e| there[e >> 6] >> (e & 63) & 1 == 1 && p.entries[e][3] as u32 & 128 != 0).map(|e| p.looks[4 * p.entries[e][0] as usize + 3][3]).fold(0.0, f32::max);
+        // (the grass's gusts, `grass.wgsl`, where the eye is)
+        let wave = |x: f64, z: f64, k: usize| (x * eye[0] + z * eye[2] + f64::from(p.wind_phase[k])).sin() as f32;
+        let gust = p.wind[2] * 0.5 * (wave(-0.0487174, -0.0232669, 0) + wave(-0.0335107, -0.0077273, 1));
+        let wind = crate::leaning::Wind { speed: [p.wind[0], p.wind[1]], gust, sway };
+        self.leaning.frame(eye, time, wind, self.options.lean_plants, |x, z| land.job.height_at_scale(x, z, 100))
+    }
+
     /// The wood of the plants one goes through marked in the palette's table (`entries[e].w`: 32), as their designs are made: pushed aside with their leaves.
     fn mark_bending(&mut self, queue: &wgpu::Queue) {
         let now = self.tree_lod.terrain.as_ref().map_or([0; 4], |t| t.job.bending_matters());
@@ -1443,6 +1470,7 @@ impl VoxelRenderer {
             self.weather = None;
             crate::weather_frame::reset_weather_params(&mut self.params);
             self.weather_now = WeatherFrame::default();
+        self.leaning.forget();
         }
     }
 
@@ -2251,9 +2279,22 @@ impl VoxelRenderer {
         let tiles = (tw.div_ceil(8) * th.div_ceil(8)) as usize;
         self.object_tiles_cpu.resize(2 * tiles + 1, 1e30);
         self.parted = if self.options.part_plants { crate::partings::seen(&self.partings, camera.eye) } else { Vec::new() };
-        if !self.parted.is_empty() {
+        let leans = self.lean_plants(camera.eye, time_s as f64);
+        if !self.parted.is_empty() || leans {
             self.mark_bending(queue);
         }
+        if leans {
+            match &mut self.lean_tiles {
+                Some(t) => t.resize(device, [tw, th]),
+                none => *none = Some(crate::leaning::LeanTiles::new(device, &mut self.shaders, [tw, th])?),
+            }
+        }
+        if leans || self.params.lean.lean[3] > 0.0 {
+            self.params.lean = self.leaning.rows;
+            queue.write_buffer(&self.param_buf, std::mem::offset_of!(GpuParams, lean) as u64, bytemuck::bytes_of(&self.params.lean));
+        }
+        // (the lighting's word of it)
+        self.params.wind[3] = self.params.lean.lean[3];
         if !self.parted.is_empty() || self.params.partings[0][0] > 0.0 {
             self.parted_tiles = crate::partings::tiles(&self.parted, camera.eye, [fwd, right, up], fov as f64, [tw, th]);
             self.params.partings = crate::partings::rows(&self.parted, camera.eye, self.parted_tiles[0]);
@@ -2402,6 +2443,10 @@ impl VoxelRenderer {
 
         // Pass 5: Primary visibility compute pass (`view_tile_compute*.wgsl`) + Depth32Float copy.
         {
+            let leaning = self.lean_tiles.as_ref().filter(|_| self.params.lean.lean[3] > 0.0);
+            if let Some(t) = leaning {
+                encoder.clear_buffer(&t.tiles, 0, None);
+            }
             let view_bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("tp-view-tile-bg1"),
                 layout: &self.view_tile_layout,
@@ -2410,6 +2455,7 @@ impl VoxelRenderer {
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.view_b.create_view(&Default::default())) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.hit_depth.create_view(&Default::default())) },
                     wgpu::BindGroupEntry { binding: 3, resource: self.object_tiles_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&leaning.map_or(&self.no_spans, |t| &t.spans).create_view(&Default::default())) },
                 ],
             });
             let ts = self.timer.compute_writes("view");
@@ -2419,22 +2465,35 @@ impl VoxelRenderer {
             });
             let pipes = if self.options.smooth_surface { &mut self.view_tile_smooth_pipe } else { &mut self.view_tile_pipe };
             // (made at the first image that has such a body)
-            let mut push = None;
-            let [whole, objects] = if self.parted.is_empty() {
-                [&pipes.whole, &pipes.objects]
+            let leans = self.params.lean.lean[3] > 0.0;
+            // (where both may be, one program for both: not one more made as the first body comes near)
+            let parts = !self.parted.is_empty() || (leans && self.options.part_plants);
+            let mut apart = None;
+            let [whole, terrain, objects] = if !parts && !leans {
+                [&pipes.whole, &pipes.terrain, &pipes.objects]
             } else {
-                let [whole, objects, apart] = pipes.parted.get_or_insert_with(|| (pipes.make_parted)(device)).each_ref();
-                push = Some(apart);
-                [whole, objects]
+                let a = &*pipes.apart[usize::from(parts) + 2 * usize::from(leans) - 1].get_or_insert_with(|| (pipes.make_apart)(device, parts, leans));
+                apart = Some(a);
+                [&a.whole, a.terrain.as_ref().unwrap_or(&pipes.terrain), &a.objects]
             };
             cp.set_bind_group(0, &ray_group_main, &[]);
+            // (what draws the plants apart, over `[x, y]` tiles of the view's images)
+            let walk = |cp: &mut wgpu::ComputePass<'_>, pipe: &wgpu::ComputePipeline, tiles: Option<&wgpu::Buffer>, [x, y]: [u32; 2]| {
+                let views = [&self.view_a, &self.view_b, &self.hit_depth].map(|t| t.create_view(&Default::default()));
+                let mut entries: Vec<_> = (0..).zip(&views).map(|(binding, v)| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) }).collect();
+                entries.extend(tiles.map(|t| wgpu::BindGroupEntry { binding: 3, resource: t.as_entire_binding() }));
+                let layout = &pipe.get_bind_group_layout(1);
+                cp.set_bind_group(1, &device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("tp-view-apart-bg1"), layout, entries: &entries }), &[]);
+                cp.set_pipeline(pipe);
+                cp.dispatch_workgroups(x, y, 1);
+            };
             cp.set_bind_group(1, &view_bg1, &[]);
             // (by list where a quarter of the tiles at least has no object: in big-city, nearly every tile has one, and the lists cost the
             // pass 0.1 ms there)
             let tiles = (tw.div_ceil(8) * th.div_ceil(8)) as usize;
             if self.options.view_tile_lists && 4 * self.view_tiles_alone >= tiles {
                 // (a workgroup a tile of each list, 65 535 a row)
-                for (pipe, n) in [(&pipes.terrain, self.view_tiles_alone), (objects, tiles - self.view_tiles_alone)] {
+                for (pipe, n) in [(terrain, self.view_tiles_alone), (objects, tiles - self.view_tiles_alone)] {
                     if n > 0 {
                         cp.set_pipeline(pipe);
                         cp.dispatch_workgroups((n as u32).min(65_535), (n as u32).div_ceil(65_535), 1);
@@ -2444,21 +2503,15 @@ impl VoxelRenderer {
                 cp.set_pipeline(whole);
                 cp.dispatch_workgroups(tw.div_ceil(8), th.div_ceil(8), 1);
             }
-            // (then the leaves pushed aside, before or behind what those rays met)
-            if let (Some(pipe), [_, [x, y]]) = (push, self.parted_tiles) {
-                if x * y > 0 {
-                    cp.set_bind_group(1, &device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("tp-view-parted-bg1"),
-                        layout: &pipe.get_bind_group_layout(1),
-                        entries: &[
-                            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&self.view_a.create_view(&Default::default())) },
-                            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.view_b.create_view(&Default::default())) },
-                            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.hit_depth.create_view(&Default::default())) },
-                        ],
-                    }), &[]);
-                    cp.set_pipeline(pipe);
-                    cp.dispatch_workgroups(x, y, 1);
-                }
+            // (then the leaves that lean, over the tiles that may see some)
+            if let (Some(leaves), Some(t)) = (apart.and_then(|a| a.leaning.as_ref()), leaning) {
+                t.spread(device, &mut cp, &self.param_buf);
+                cp.set_bind_group(0, &ray_group_main, &[]);
+                walk(&mut cp, leaves, Some(&t.tiles), [tw.div_ceil(8), th.div_ceil(8)]);
+            }
+            // (then those pushed aside, before or behind what those rays met)
+            if let Some(parting) = apart.and_then(|a| a.parting.as_ref()).filter(|_| !self.parted.is_empty() && self.parted_tiles[1].iter().all(|&n| n > 0)) {
+                walk(&mut cp, parting, None, self.parted_tiles[1]);
             }
         }
 
@@ -3021,6 +3074,7 @@ fn create_view_tile_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 },
                 count: None,
             },
+            stex(4, wgpu::TextureFormat::R32Uint),
         ],
     })
 }
@@ -3088,10 +3142,19 @@ struct ViewPipes {
     whole: wgpu::ComputePipeline,
     terrain: wgpu::ComputePipeline,
     objects: wgpu::ComputePipeline,
-    /// `whole` and `objects` whose rays go through the plants a body pushes aside (PARTED), and what draws those where they are pushed (`viewParted`): once such
-    /// a body was seen. And what makes them.
-    parted: Option<[wgpu::ComputePipeline; 3]>,
-    make_parted: Box<dyn Fn(&wgpu::Device) -> [wgpu::ComputePipeline; 3] + Send + Sync>,
+    /// Those of the images where a body pushes the plants aside, where they lean in the wind, where both are: once there was one. And what makes them.
+    apart: [Option<ApartPipes>; 3],
+    make_apart: Box<dyn Fn(&wgpu::Device, bool, bool) -> ApartPipes + Send + Sync>,
+}
+
+/// [`ViewPipes`]'s whose rays go through plants drawn elsewhere (PARTED, LEAN), and what draws those (`viewParted`, `viewLeaning`). `terrain`: none where the tiles
+/// without an object have no such plant (the bodies' boxes count as objects).
+struct ApartPipes {
+    whole: wgpu::ComputePipeline,
+    terrain: Option<wgpu::ComputePipeline>,
+    objects: wgpu::ComputePipeline,
+    parting: Option<wgpu::ComputePipeline>,
+    leaning: Option<wgpu::ComputePipeline>,
 }
 
 fn build_view_tile_pipe(
@@ -3115,32 +3178,48 @@ fn build_view_tile_pipe(
         count: None,
     };
     use wgpu::StorageTextureAccess::{ReadWrite, WriteOnly};
-    let apart = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("tp-view-parted-bgl1"),
-        entries: &[image(0, wgpu::TextureFormat::Rgba32Float, WriteOnly), image(1, wgpu::TextureFormat::Rgba32Sint, WriteOnly), image(2, wgpu::TextureFormat::R32Float, ReadWrite)],
-    });
-    let pl_apart = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("tp-view-parted-pl"),
-        bind_group_layouts: &[Some(ray_layout), Some(&apart)],
-        immediate_size: 0,
-    });
+    let view = [image(0, wgpu::TextureFormat::Rgba32Float, WriteOnly), image(1, wgpu::TextureFormat::Rgba32Sint, WriteOnly), image(2, wgpu::TextureFormat::R32Float, ReadWrite)];
+    let tiles = wgpu::BindGroupLayoutEntry {
+        binding: 3,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
+        count: None,
+    };
+    let laid = |entries: &[wgpu::BindGroupLayoutEntry]| {
+        let apart = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("tp-view-apart-bgl1"), entries });
+        device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("tp-view-apart-pl"), bind_group_layouts: &[Some(ray_layout), Some(&apart)], immediate_size: 0 })
+    };
+    let (pl_parted, pl_leaning) = (laid(&view), laid(&[view[0], view[1], view[2], tiles]));
     let label = shader_name.to_string();
-    let make = move |device: &wgpu::Device, entry: &str, objects: f64, parted: f64| {
+    let make = move |device: &wgpu::Device, entry: &str, objects: f64, parted: f64, lean: f64| {
         device.compute_program(&wgpu::ComputePipelineDescriptor {
             label: Some(&label),
-            layout: Some(if entry == "viewParted" { &pl_apart } else { &pl }),
+            layout: Some(match entry {
+                "viewParted" => &pl_parted,
+                "viewLeaning" => &pl_leaning,
+                _ => &pl,
+            }),
             module: &module,
             entry_point: Some(entry),
-            compilation_options: wgpu::PipelineCompilationOptions { constants: &[("OBJECTS", objects), ("PARTED", parted)], ..Default::default() },
+            compilation_options: wgpu::PipelineCompilationOptions { constants: &[("OBJECTS", objects), ("PARTED", parted), ("LEAN", lean), ("LEAVES", f64::from(entry == "viewLeaning"))], ..Default::default() },
             cache: None,
         })
     };
     Ok(ViewPipes {
-        whole: make(device, "viewTile", 1.0, 0.0),
-        terrain: make(device, "viewTilesTerrain", 0.0, 0.0),
-        objects: make(device, "viewTilesObjects", 1.0, 0.0),
-        parted: None,
-        make_parted: Box::new(move |device| [make(device, "viewTile", 1.0, 1.0), make(device, "viewTilesObjects", 1.0, 1.0), make(device, "viewParted", 0.0, 1.0)]),
+        whole: make(device, "viewTile", 1.0, 0.0, 0.0),
+        terrain: make(device, "viewTilesTerrain", 0.0, 0.0, 0.0),
+        objects: make(device, "viewTilesObjects", 1.0, 0.0, 0.0),
+        apart: [None, None, None],
+        make_apart: Box::new(move |device, parted, leans| {
+            let (p, l) = (f64::from(parted), f64::from(leans));
+            ApartPipes {
+                whole: make(device, "viewTile", 1.0, p, l),
+                terrain: leans.then(|| make(device, "viewTilesTerrain", 0.0, 0.0, l)),
+                objects: make(device, "viewTilesObjects", 1.0, p, l),
+                parting: parted.then(|| make(device, "viewParted", 0.0, p, l)),
+                leaning: leans.then(|| make(device, "viewLeaning", 0.0, p, l)),
+            }
+        }),
     })
 }
 

@@ -4191,6 +4191,11 @@ impl TerrainChunkJob {
         std::array::from_fn(|k| self.through[k] & !self.standing[k])
     }
 
+    /// The palette's entries (a bit each) of the plants' designs made so far.
+    pub fn plant_matters(&self) -> [u64; 4] {
+        std::array::from_fn(|k| self.through[k] | self.standing[k])
+    }
+
     fn note_matters(&mut self, rule: usize, matters: [u64; 4]) {
         let passes = self.spec.scatter.as_ref().and_then(|r| r.get(rule)).is_some_and(|r| !matches!(r.solid, None | Some(ScatterSolid::All(true))));
         let of = if passes { &mut self.through } else { &mut self.standing };
