@@ -443,14 +443,18 @@ fn run_net(case: Case, loaded: &LoadedScene, args: &[String], after: usize) {
     for (tag, bytes) in list.into_iter().take(6) {
         println!("  {:>16}: {:>8.1} KB", crate::net::section_name(tag), bytes as f64 / 1024.0);
     }
-    // (the world held where it is and its last state sent: what differs then is not what was on its way. Scree goes on flowing for some 25 s after a blast)
-    server.publish_now(&mut world);
-    for _ in 0..600 {
+    // (the world held where it is and its last state sent: what differs then is not what was on its way: scree flows for
+    // some 25 s after a blast. Published again and again, what waits leaving with a state, so much each)
+    let mut held = 0;
+    while held < 60 || (server.waiting() > 0 && held < 6000) {
         server.receive(&mut world);
+        server.publish_now(&mut world);
         client.pump(&mut mirror);
         client.flush(&mut mirror);
         std::thread::sleep(std::time::Duration::from_millis(2));
+        held += 1;
     }
+    println!("  held still: {held} states more, {} KB waiting", server.waiting() / 1024);
     let edited: Vec<_> = world.terrain.columns.iter().filter(|(k, c)| !c.edited_bricks.is_empty() && mirror.terrain.columns.contains_key(*k)).map(|(k, _)| *k).collect();
     let differ: Vec<String> =
         edited.iter().filter_map(|&k| crate::net::brick_differences(&crate::net::column_bricks(&world, k), &crate::net::column_bricks(&mirror, k)).map(|d| format!("{k:?}: {d}"))).collect();
