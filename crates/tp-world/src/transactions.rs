@@ -381,12 +381,11 @@ fn remove_from_brick(
     key: BrickKey,
     (lo, hi): (IVec3, IVec3),
     raster: &ShapeRaster<'_>,
-    only_materials: Option<&[u8]>,
+    allowed: &[bool; 256],
     out: &mut Taken,
 ) -> u64 {
     let brick = vol.bricks.get(&key);
-    let allowed = |m| m != 0 && only_materials.is_none_or(|filter| filter.contains(&m));
-    if brick.is_none() && !allowed(vol.uniform_at(key)) || !raster.meets(lo, hi) {
+    if brick.is_none() && !allowed[usize::from(vol.uniform_at(key))] || !raster.meets(lo, hi) {
         return 0;
     }
     let at = lo & IVec3::splat(!15);
@@ -419,7 +418,7 @@ fn remove_from_brick(
                 out.cells.extend((a..=b).map(|x| IVec3::new(x, y, z)));
             } else {
                 for (x, m) in (a..).zip(part) {
-                    if allowed(*m) {
+                    if allowed[usize::from(*m)] {
                         *m = 0;
                         out.cells.push(IVec3::new(x, y, z));
                     }
@@ -449,6 +448,8 @@ pub fn apply_shape_to_volume(
     let Some(([vx0, vy0, vz0], [vx1, vy1, vz1])) = voxels_under(vol.dims, origin, rotation, shape) else { return 0 };
     let raster = ShapeRaster::new(shape, origin, rotation);
     let mut scratch = Taken::default();
+    // (the matters it may take)
+    let allowed: [bool; 256] = std::array::from_fn(|m| m != 0 && only_materials.is_none_or(|filter| filter.contains(&(m as u8))));
 
     let bx0 = vx0 >> 4;
     let by0 = vy0 >> 4;
@@ -484,7 +485,7 @@ pub fn apply_shape_to_volume(
                         key,
                         (base + IVec3::new(lx0, ly0, lz0), base + IVec3::new(lx1, ly1, lz1)),
                         &raster,
-                        only_materials,
+                        &allowed,
                         removed.as_deref_mut().unwrap_or(&mut scratch),
                     );
                 } else {

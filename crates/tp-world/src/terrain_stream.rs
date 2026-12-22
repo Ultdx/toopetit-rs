@@ -2079,16 +2079,21 @@ impl TerrainStream {
 
     /// `f` over the loaded columns `keys`, on several threads when there are several; what it answers in the order of `keys`.
     pub(crate) fn each_column<R: Send>(&mut self, keys: &[(i32, i32)], f: impl Fn(&mut TerrainColumn) -> R + Sync) -> Vec<R> {
+        // (a small cut's one after the other: every loaded column is not gone through to find them)
+        if keys.len() <= 3 {
+            return keys.iter().map(|k| f(self.columns.get_mut(k).expect("every column asked for is loaded"))).collect();
+        }
         let rank: FxHashMap<(i32, i32), usize> = keys.iter().enumerate().map(|(i, &k)| (k, i)).collect();
         let mut cols: Vec<(usize, &mut TerrainColumn)> = self.columns.iter_mut().filter_map(|(k, c)| rank.get(k).map(|&i| (i, c))).collect();
         cols.sort_unstable_by_key(|c| c.0);
         assert_eq!(cols.len(), keys.len(), "every column asked for is loaded, once");
         // (rayon on the native targets only: the core crates build for wasm32)
         #[cfg(not(target_arch = "wasm32"))]
-        if cols.len() > 3 {
+        {
             use rayon::prelude::*;
-            return cols.into_par_iter().with_max_len(1).map(|(_, c)| f(c)).collect();
+            cols.into_par_iter().with_max_len(1).map(|(_, c)| f(c)).collect()
         }
+        #[cfg(target_arch = "wasm32")]
         cols.into_iter().map(|(_, c)| f(c)).collect()
     }
 

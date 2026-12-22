@@ -27,6 +27,8 @@ pub struct ShapeRaster<'a> {
     rows: Rows,
     /// What the arithmetic may be wrong by at these places (m).
     slack: f64,
+    /// A box along the volume's axes: the first and last cells it holds. A game cuts by hundreds of small ones: nothing is solved for their rows.
+    cells: Option<(IVec3, IVec3)>,
 }
 
 enum Kind {
@@ -75,6 +77,27 @@ fn between(p: f64, u: f64, lo: f64, hi: f64) -> Option<(f64, f64)> {
     (a <= b && lo <= hi).then_some((a, b))
 }
 
+/// The cells of a volume at `origin`, not turned, whose centres are in `lo..=hi`: asked at both ends as [`shape_contains`] asks. None too far to be counted.
+fn cells_between(origin: DVec3, lo: DVec3, hi: DVec3) -> Option<(IVec3, IVec3)> {
+    let (mut first, mut last) = (IVec3::ZERO, IVec3::ZERO);
+    for i in 0..3 {
+        let centre = |c: i32| origin[i] + (f64::from(c) + 0.5) * VOXEL_SIZE_M;
+        let near = |p: f64| ((p - origin[i]) / VOXEL_SIZE_M - 0.5).round();
+        let (a, b) = (near(lo[i]), near(hi[i]));
+        if !(a.abs() < 1e9 && b.abs() < 1e9) {
+            return None;
+        }
+        (first[i], last[i]) = (a as i32 - 1, b as i32 + 1);
+        while centre(first[i]) < lo[i] {
+            first[i] += 1;
+        }
+        while centre(last[i]) > hi[i] {
+            last[i] -= 1;
+        }
+    }
+    Some((first, last))
+}
+
 fn both(a: (f64, f64), b: (f64, f64)) -> Option<(f64, f64)> {
     let c = (a.0.max(b.0), a.1.min(b.1));
     (c.0 <= c.1).then_some(c)
@@ -109,7 +132,7 @@ impl<'a> ShapeRaster<'a> {
         };
         let (lo, hi) = crate::transactions::shape_world_aabb(shape);
         let far = origin.abs().max_element().max(lo.abs().max_element()).max(hi.abs().max_element());
-        Self {
+        let mut raster = Self {
             shape,
             origin,
             rotation,
@@ -118,7 +141,12 @@ impl<'a> ShapeRaster<'a> {
             first: origin + rotation * DVec3::splat(0.5 * VOXEL_SIZE_M),
             rows,
             slack: 1e-8 + 1e-13 * far,
+            cells: None,
+        };
+        if let (Kind::Slabs { lo, hi }, true) = (&raster.kind, rotation == DQuat::IDENTITY && raster.sound()) {
+            raster.cells = cells_between(origin, *lo, *hi);
         }
+        raster
     }
 
     /// Are its numbers fit to be solved? A scene's or a player's own may not be: every cell is asked then.
@@ -165,6 +193,10 @@ impl<'a> ShapeRaster<'a> {
     pub fn row(&self, x0: i32, x1: i32, y: i32, z: i32) -> Option<(i32, i32)> {
         if x0 > x1 {
             return None;
+        }
+        if let Some((lo, hi)) = self.cells {
+            let (a, b) = (x0.max(lo.x), x1.min(hi.x));
+            return (a <= b && lo.y <= y && y <= hi.y && lo.z <= z && z <= hi.z).then_some((a, b));
         }
         let ask = |mut a: i32, mut b: i32| {
             while a <= b && !self.holds(IVec3::new(a, y, z)) {
@@ -229,6 +261,11 @@ impl<'a> ShapeRaster<'a> {
         if b0 > b1 {
             return None;
         }
+        if let Some((lo, hi)) = self.cells {
+            let (a, b) = (b0.max(lo.x >> 4), b1.min(hi.x >> 4));
+            let in_it = lo.cmple(hi).all() && lo.y >> 4 <= by && by <= hi.y >> 4 && lo.z >> 4 <= bz && bz <= hi.z >> 4;
+            return (a <= b && in_it).then_some((a, b));
+        }
         if !self.sound() {
             return Some((b0, b1));
         }
@@ -240,6 +277,9 @@ impl<'a> ShapeRaster<'a> {
 
     /// Is every cell of the box `[lo, hi]` in the shape?
     pub fn whole(&self, lo: IVec3, hi: IVec3) -> bool {
+        if let Some((a, b)) = self.cells {
+            return a.cmple(lo).all() && hi.cmple(b).all();
+        }
         self.sound()
             && (0..8).all(|c| {
                 let at = IVec3::new(if c & 1 == 0 { lo.x } else { hi.x }, if c & 2 == 0 { lo.y } else { hi.y }, if c & 4 == 0 { lo.z } else { hi.z });
@@ -251,6 +291,9 @@ impl<'a> ShapeRaster<'a> {
     pub fn meets(&self, lo: IVec3, hi: IVec3) -> bool {
         if !self.sound() {
             return true;
+        }
+        if let Some((a, b)) = self.cells {
+            return a.max(lo).cmple(b.min(hi)).all();
         }
         let half = (hi - lo).as_dvec3() * 0.5;
         let p = self.origin + self.rotation * ((lo.as_dvec3() + half + DVec3::splat(0.5)) * VOXEL_SIZE_M);
@@ -274,11 +317,12 @@ mod tests {
     fn spans_and_whole_boxes_are_the_cells_asked_one_by_one() {
         let mut rng = tp_math::Mulberry32::new(7);
         let mut r = |a: f64, b: f64| a + (b - a) * rng.next_f64();
-        let (mut held, mut wholes) = (0u32, 0);
-        for round in 0..600 {
+        let (mut held, mut wholes, mut aligned) = (0u32, 0, 0);
+        for round in 0..800 {
             let far = if round % 3 == 0 { 40_000.0 } else { 0.0 };
             let origin = DVec3::new(r(-1.0, 1.0) + far, r(-1.0, 1.0), r(-1.0, 1.0) - far);
-            let rotation = if round % 2 == 0 { DQuat::IDENTITY } else { DQuat::from_euler(glam::EulerRot::XYZ, r(-3.0, 3.0), r(-3.0, 3.0), r(-3.0, 3.0)) };
+            // (each shape turned one time in two)
+            let rotation = if round / 4 % 2 == 0 { DQuat::IDENTITY } else { DQuat::from_euler(glam::EulerRot::XYZ, r(-3.0, 3.0), r(-3.0, 3.0), r(-3.0, 3.0)) };
             let near = |r: &mut dyn FnMut(f64, f64) -> f64| {
                 let p = origin + rotation * DVec3::new(r(-0.1, 0.42), r(-0.1, 0.42), r(-0.1, 0.42));
                 // (some right on the cells' centres and sides)
@@ -292,6 +336,7 @@ mod tests {
                 _ => ModifyShape::Blade { center: c.to_array(), normal: [0.0, 0.0, if round % 8 == 3 { 0.0 } else { 2.0 }], half_width_m: 0.25, half_thickness_m: 0.05 },
             };
             let s = ShapeRaster::new(&shape, origin, rotation);
+            aligned += u32::from(s.cells.is_some());
             let has = |x, y, z| s.holds(IVec3::new(x, y, z));
             for z in 0..32 {
                 for y in 0..32 {
@@ -319,7 +364,7 @@ mod tests {
                 }
             }
         }
-        assert!(held > 100_000 && wholes > 100, "{held} cells, {wholes} whole bricks");
+        assert!(held > 100_000 && wholes > 100 && aligned > 80, "{held} cells, {wholes} whole bricks, {aligned} boxes along the axes");
     }
 
     #[test]
