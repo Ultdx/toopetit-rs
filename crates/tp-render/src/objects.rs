@@ -157,12 +157,6 @@ pub struct ObjectTreeEntry {
 }
 
 impl ObjectTreeEntry {
-    /// The middle of its box (world, m).
-    fn middle(&self) -> DVec3 {
-        let q = DQuat::from_xyzw(self.rotation[0], self.rotation[1], self.rotation[2], self.rotation[3]);
-        DVec3::from_array(self.position) + q * (DVec3::from_array(self.dims.map(f64::from)) * 0.005)
-    }
-
     /// Whether the image shows it: not while its tree is made, nor while what it takes the place of is still there.
     pub fn drawn(&self) -> bool {
         !self.hidden && self.in_place_of.is_none()
@@ -1616,15 +1610,6 @@ pub struct Stamped {
     pub dims: [i32; 3],
 }
 
-impl Stamped {
-    /// Is world point `p` in its box?
-    fn holds(&self, p: DVec3) -> bool {
-        let q = DQuat::from_xyzw(self.rotation[0], self.rotation[1], self.rotation[2], self.rotation[3]).normalize();
-        let at = q.inverse() * (p - DVec3::from_array(self.position)) * 100.0;
-        (0..3).all(|a| at[a] >= 0.0 && at[a] <= f64::from(self.dims[a]))
-    }
-}
-
 /// The distance told of a tile that goes with those of objects and has none (under "no box at all", over any object).
 const NO_OBJECT: f32 = 1e28;
 /// Frames a scattered object leaving the terrain's tree waits for its own to be whole, at most (`LEAVE_FRAMES`: an atlas without rows).
@@ -2022,9 +2007,11 @@ impl SceneObjectsGpu {
                 }
             }
         } else if let Some(mut entry) = entry_opt {
-            // (a piece of a scattered object the terrain's tree still shows: drawn once that one is not)
-            let mid = entry.middle();
-            entry.in_place_of = self.leaving.values().map(|l| &l.stamped).chain(&self.on_their_way).find(|o| o.holds(mid)).map(|o| (o.id.clone(), LEAVE_FRAMES));
+            // (a piece of a scattered object the terrain's tree still shows, named after it: drawn once that one is not)
+            let of = entry.id.split('#').next().unwrap_or_default();
+            if self.leaving.contains_key(of) || self.on_their_way.iter().any(|o| o.id == of) {
+                entry.in_place_of = Some((of.to_string(), LEAVE_FRAMES));
+            }
             self.entries.push(entry);
             self.slots_layout_dirty = true;
             true

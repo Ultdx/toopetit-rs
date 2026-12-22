@@ -14,9 +14,19 @@ fn cut(shape: ModifyShape, targets: Option<Vec<ObjectId>>) -> Command {
     Command::ModifyVolume { shape, op: ModifyOp::Remove, material: 0, only_materials: None, undo: UndoMode::None, targets }
 }
 
-/// A tree of the forest cut 1.2 m over its foot, `boxes` holes dug in its box at the same step: the images where a share of its top is still drawn as the terrain's
-/// while pieces of it are drawn as objects, those where neither is, and those until the ground's edits are all drawn.
-fn cut_tree(boxes: usize) -> Option<[usize; 3]> {
+/// What is told of a tree cut: the images where a share of its top is still drawn as the terrain's while pieces of it are drawn as objects, those where neither is,
+/// those with a piece in large cells, and the one from which the terrain's tree shows it no more.
+#[derive(Debug, Default, Clone, Copy)]
+struct Told {
+    both: usize,
+    neither: usize,
+    rough: usize,
+    gone: usize,
+}
+
+/// A tree of the forest cut 1.2 m over its foot, `boxes` holes dug about it at the same step; `among`: every plant within 5 m of it cut in that step too, then half a
+/// second later a second blow alike on the tree next to it, the ground and the plants of the first still being drawn. What is told of each.
+fn cut_tree(boxes: usize, among: bool) -> Option<Vec<Told>> {
     let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     let ctx = GpuContext::for_tests()?;
     let scene = load_scene("test-forest", &FsAssetSource::new(dir)).expect("load scene");
@@ -68,8 +78,41 @@ fn cut_tree(boxes: usize) -> Option<[usize; 3]> {
     for _ in 0..120 {
         frame(&mut w, &mut r);
     }
+    let mut list = vec![id];
+    if among {
+        let near = |o: &tp_world::VoxelObject| (o.position + o.rotation * (o.volume.dims.as_dvec3() * DVec3::new(0.5, 0.0, 0.5) * 0.01) - foot).with_y(0.0).length();
+        let next = w.objects.iter().filter(|(i, o)| *i != id && o.scatter.is_some() && o.volume.dims.y > 350 && near(o) > 5.5).min_by(|a, b| near(a.1).total_cmp(&near(b.1)));
+        list.push(next.expect("another tree by it, not cut with it").0);
+    }
+    let blows = list.len();
+    let mut out = Vec::new();
+    for (n, id) in list.into_iter().enumerate() {
+        out.push(blow(&mut w, &mut r, &mut frame, id, boxes, among, if n + 1 < blows { 30 } else { 400 }, &|f| {
+            if let Some(dir) = std::env::var_os("TP_PICTURES").filter(|_| matches!(f, 1 | 4 | 10 | 30 | 60 | 120)) {
+                target.save_png(&ctx, &Path::new(&dir).join(format!("cut-{boxes}-{n}-{f:03}.png"))).unwrap();
+            }
+        }));
+    }
+    Some(out)
+}
+
+/// Tree `id` cut with what is about it, and the `images` after.
+#[allow(clippy::too_many_arguments)]
+fn blow(
+    w: &mut VoxelWorld,
+    r: &mut VoxelRenderer,
+    frame: &mut dyn FnMut(&mut VoxelWorld, &mut VoxelRenderer),
+    id: ObjectId,
+    boxes: usize,
+    among: bool,
+    images: usize,
+    picture: &dyn Fn(usize),
+) -> Told {
     // (cells of its wood over the cut, as it stands)
     let o = &w.objects[id];
+    let name = o.name.clone();
+    let foot = o.position + o.rotation * (o.volume.dims.as_dvec3() * DVec3::new(0.5, 0.0, 0.5) * 0.01);
+    let ground = w.terrain.ground_height_m(foot.x, foot.z);
     let mut top = Vec::new();
     let wood = w.palette.material_index("wood").expect("wood") as usize;
     let mut every = 0;
@@ -84,54 +127,68 @@ fn cut_tree(boxes: usize) -> Option<[usize; 3]> {
     });
     let stands = |r: &VoxelRenderer| top.iter().filter(|p| r.tree_lod.shown_at(**p).is_some_and(|(_, m)| m != 0)).count() as f64 / top.len() as f64;
     // (itself, what is left of it, and what was cut off it, named after it; and how many of them the image shows before all their bricks are there: in large cells)
-    let of = |r: &VoxelRenderer| r.objects.entries.iter().filter(|e| e.drawn() && e.id.starts_with(&tree.id)).map(|e| e.whole(&r.tree_lod.store)).collect::<Vec<_>>();
-    assert!(top.len() > 100 && stands(&r) > 0.9, "{} cells of its trunk, {:.2} of them drawn", top.len(), stands(&r));
+    let of = |r: &VoxelRenderer| r.objects.entries.iter().filter(|e| e.drawn() && e.id.starts_with(&name)).map(|e| e.whole(&r.tree_lod.store)).collect::<Vec<_>>();
+    assert!(top.len() > 30 && stands(r) > 0.9, "{} cells of its trunk, {:.2} of them drawn", top.len(), stands(r));
 
-    let done = match w.apply_command(cut(ModifyShape::Blade { center: [foot.x, ground + 1.2, foot.z], normal: [0.05, 1.0, 0.0], half_width_m: 0.6, half_thickness_m: 0.04 }, Some(vec![id]))) {
-        CommandOutcome::Modify(done) => done,
-        other => panic!("{other:?}"),
-    };
-    assert!(done.cells_changed > 100, "{} cells of the tree cut", done.cells_changed);
+    let mut plants = vec![(id, foot, ground + 1.2)];
+    if among {
+        for (i, o) in w.objects.iter().filter(|(i, o)| *i != id && o.scatter.is_some() && !o.name.contains('#')) {
+            let at = o.position + o.rotation * (o.volume.dims.as_dvec3() * 0.005);
+            if (at - foot).with_y(0.0).length() < 5.0 {
+                plants.push((i, at, at.y.min(ground + 1.2)));
+            }
+        }
+    }
+    for (i, at, y) in &plants {
+        let done = match w.apply_command(cut(ModifyShape::Blade { center: [at.x, *y, at.z], normal: [0.05, 1.0, 0.0], half_width_m: 0.6, half_thickness_m: 0.04 }, Some(vec![*i]))) {
+            CommandOutcome::Modify(done) => done,
+            other => panic!("{other:?}"),
+        };
+        assert!(*i != id || done.cells_changed > 100, "{} cells of the tree cut", done.cells_changed);
+    }
+    let side = (boxes as f64).sqrt().ceil() as usize;
     for i in 0..boxes {
-        let (x, z) = (foot.x - 2.0 + 0.4 * (i % 10) as f64, foot.z - 2.0 + 0.4 * (i / 10) as f64);
+        let (x, z) = (foot.x + 0.4 * ((i % side) as f64 - 0.5 * side as f64), foot.z + 0.4 * ((i / side) as f64 - 0.5 * side as f64));
         let y = w.terrain.ground_height_m(x, z);
         w.apply_command(cut(ModifyShape::Box { min: [x, y - 0.8, z], max: [x + 0.36, y + 0.1, z + 0.36] }, None));
     }
-    let (mut both, mut neither, mut rough, mut waits, mut told) = (0, 0, 0, 0, String::new());
-    let (mut gone, mut slowest) = (0, 0.0f64);
-    for f in 0..400 {
-        let t = std::time::Instant::now();
-        frame(&mut w, &mut r);
-        if gone == 0 {
-            slowest = slowest.max(t.elapsed().as_secs_f64() * 1e3);
-        }
-        let (s, drawn) = (stands(&r), of(&r));
+    let (mut told, mut waits, mut said) = (Told { gone: usize::MAX, ..Default::default() }, 0, String::new());
+    for f in 0..images {
+        frame(w, r);
+        let (s, drawn) = (stands(r), of(r));
         let (p, coarse) = (drawn.len(), drawn.iter().filter(|whole| !**whole).count());
-        rough += usize::from(coarse > 0);
-        if gone == 0 && s < 0.05 {
-            gone = f;
+        told.rough += usize::from(coarse > 0);
+        if told.gone == usize::MAX && s < 0.05 {
+            told.gone = f;
         }
-        both += usize::from(s > 0.05 && p > 0);
-        neither += usize::from(s < 0.5 && p == 0);
+        told.both += usize::from(s > 0.05 && p > 0);
+        told.neither += usize::from(s < 0.5 && p == 0);
         let left = r.tree_lod.edit_queue.len();
         if left > 0 || r.tree_lod.unstamps_waiting() > 0 {
             waits = f + 1;
         }
         if f < 12 || (f % 10 == 0 && f < 200) {
-            told += &format!(" {f}:{:.0}%/{p}/{coarse}/{left}", 100.0 * s);
+            said += &format!(" {f}:{:.0}%/{p}/{coarse}/{left}", 100.0 * s);
         }
-        if std::env::var_os("TP_PICTURES").is_some() && matches!(f, 1 | 4 | 10 | 30 | 60 | 120) {
-            target.save_png(&ctx, &Path::new(&std::env::var_os("TP_PICTURES").unwrap()).join(format!("cut-{boxes}-{f:03}.png"))).unwrap();
-        }
+        picture(f);
     }
-    println!("{boxes} boxes dug: {both} images with the whole tree and its pieces, {neither} with neither, {rough} with a piece in large cells; the tree gone at image {gone}, the slowest till then {slowest:.0} ms with the world's step; all drawn after {waits}\n  (image: its top still there / pieces drawn / of them in large cells / bricks of the ground waiting){told}");
-    assert!(of(&r).len() >= 2, "the tree's foot and its top drawn in the end (and the roots the boxes cut off)");
-    Some([both, neither, rough])
+    println!("{name} cut among {} plants, {boxes} boxes dug: {told:?}, all drawn after {waits}\n  (image: its top still there / pieces drawn / of them in large cells / bricks of the ground waiting){said}", plants.len() - 1);
+    assert!(images < 100 || of(r).len() >= 2, "the tree's foot and its top drawn in the end (and the roots the boxes cut off)");
+    told
 }
+
+/// (images: 60 a second)
+const SOON: usize = 30;
 
 #[test]
 fn a_tree_cut_over_a_dug_ground_is_drawn_once() {
-    // (both told before either is judged)
-    let Some(told) = [0, 100].into_iter().map(|boxes| cut_tree(boxes).map(|[both, neither, rough]| (boxes, both, neither, rough))).collect::<Option<Vec<_>>>() else { return };
-    assert!(told.iter().all(|t| (t.1, t.2, t.3) == (0, 0, 0)), "(boxes dug, images with the whole tree beside its pieces, images with neither, images with a piece in large cells): {told:?}");
+    // (all told before any is judged)
+    let mut told = Vec::new();
+    for (boxes, among) in [(0, false), (100, false), (400, true)] {
+        let Some(t) = cut_tree(boxes, among) else { return };
+        told.extend(t.into_iter().map(|t| (boxes, t)));
+    }
+    assert!(told.iter().all(|(_, t)| (t.both, t.neither, t.rough) == (0, 0, 0)), "drawn once: {told:?}");
+    // (the first of the two blows is watched for that long only)
+    assert!(told.iter().all(|(_, t)| t.gone < SOON), "its pieces within half a second: {told:?}");
 }

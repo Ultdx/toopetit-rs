@@ -3761,6 +3761,56 @@ mod tests {
         assert_eq!(renderer.foliage.felled_near().len(), 1, "its fronds are not drawn with it");
     }
 
+    /// A tree cut in the same step as the bushes about it, told to leave the terrain's tree after them: it is out first, whatever they take (one of them a frame
+    /// here). Behind them, in a wood dug through, it stood whole some forty frames more while its pieces waited for it.
+    #[test]
+    fn a_tree_cut_among_bushes_does_not_wait_for_them() {
+        let Some(ctx) = GpuContext::for_tests() else { return };
+        let target = OffscreenTarget::new(&ctx.device, 480, 270);
+        let mut renderer = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
+        let source = FsAssetSource::new(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes")));
+        let loaded = load_scene("test-forest", &source).expect("load scene");
+        let cam = renderer.load_scene(&ctx, &loaded).expect("renderer load_scene");
+        renderer.warm_up(&ctx, &cam, target.width, target.height, 16).expect("warm_up");
+        let rt = renderer.tree_lod.terrain.as_mut().unwrap();
+        let e = [0, 1, 2].map(|a| (cam.eye[a] - rt.origin[a]) * 100.0);
+        let mut plants = rt.job.instances_in_lod(e.map(|v| v - 2000.0), e.map(|v| v + 2000.0), 20, false);
+        let size = |s: &tp_scene::RegionInstance| (0..3).map(|a| s.hi[a] - s.lo[a]).product::<f64>();
+        plants.sort_by(|a, b| size(a).total_cmp(&size(b)));
+        // (twelve small ones, then the largest)
+        assert!(plants.len() > 20, "{} plants by the eye", plants.len());
+        let tree = plants.pop().unwrap();
+        plants.truncate(12);
+        plants.push(tree.clone());
+        for s in &plants {
+            rt.job.variant_volume(s.rule_index, s.seed, false).unwrap();
+        }
+        for s in &plants {
+            let q = s.rotation;
+            let o = Stamped {
+                id: s.id.clone(),
+                rule: s.rule_index,
+                seed: s.seed,
+                column: (s.col_x, s.col_z),
+                position: s.position,
+                rotation: [q.x, q.y, q.z, q.w],
+                dims: s.dims,
+            };
+            assert!(renderer.tree_lod.unstamp(&o), "{} out already", s.id);
+        }
+        let mut calls = 0;
+        while renderer.tree_lod.stands(&tree.id) {
+            // (no time to spare: a call takes one object at most)
+            renderer.tree_lod.pump_unstamps(0.02, &|_, _, _| None);
+            renderer.render_frame(&ctx, &cam, &target.view, target.width, target.height, calls as f32 * 0.016).expect("render_frame");
+            let _ = ctx.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+            calls += 1;
+            assert!(calls < 600, "{} never out", tree.id);
+        }
+        let still = plants[..12].iter().filter(|s| renderer.tree_lod.stands(&s.id)).count();
+        assert!(still >= 10, "{} out after {calls} calls, {} of the 12 bushes before it", tree.id, 12 - still);
+    }
+
     /// An eye in the crown of a pine (a model's, no fronds): the cells about it are of 1 cm, as everywhere near it.
     #[test]
     fn the_leaves_about_the_eye_are_fine_and_let_the_view_through() {

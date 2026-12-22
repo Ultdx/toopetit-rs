@@ -7349,8 +7349,14 @@ game. Seen in `tests/cut_object_drawn_once.rs` (a tree of 9 m cut by a blade, 0 
   it); its pieces were drawn at once. And what moved was drawn as soon as its tree had a root, one large smooth box in the colour of its bark, its own cells coming
   384 bricks a frame after all the others.
 - **Now.** The object leaves without waiting for the edits, and the nodes over them are made again at the end. What takes its place (`in_place_of`) shows once the terrain's
-  tree has lost it, and it is lost once they are whole (`ObjectTreeEntry::whole`), half a second at most. They are built first, 1,536 bricks a frame while one waits, within the
+  tree has lost it, and it is lost once they are whole (`ObjectTreeEntry::whole`), or 30 images later. They are built first, 1,536 bricks a frame while one waits, within the
   same 4 ms.
 - Compared, images with the tree and its pieces both, 0 then 100 boxes: before 7 and 20; the object leaving at once 6 and 6; the pieces waiting 0 and 10; both 0 and 0.
   The tree gives way at image 10 to 15, at 28 to 30 with 384 bricks a frame.
+- **In a wood dug through, that was not enough.** Second blow of a game: the tree stood whole for more than 6 s. Those that leave were taken one after the other, each one's
+  nodes made again before the next was looked at: a tree cut among twenty bushes waited for all of them, some forty slow frames. Now all of them leave the nodes first,
+  the largest before the others, and one that waits for its volume holds nobody back; the nodes are made again after. And a piece was told from the box it fell
+  in: cut among others, one took the place of a neighbour that had left, and showed beside its own tree. It is told by its name now.
+- Two tests: two blows half a second apart, 14 then 1 plants cut with the tree and 400 boxes dug, 15,000 bricks and more still waiting (before: 6 images with both;
+  after: none, the tree gone at image 12 then 8); and `a_tree_cut_among_bushes_does_not_wait_for_them` (before: the 12 bushes out first, 13 calls; after: the tree first).
 - The ground dug still takes its own time (the edits' 4 ms a frame): 100 boxes were all drawn after some 100 images here. Not changed.

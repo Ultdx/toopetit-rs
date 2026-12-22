@@ -104,6 +104,11 @@ impl RenderTreeLod {
             Some(rt) => std::mem::take(&mut rt.unstamping),
             None => return 0,
         };
+        // (all of them out of the nodes first, the largest before the others, their edited nodes made again after: taken one after the other, a tree cut among
+        // twenty bushes stood whole until each of those was done, some forty frames)
+        let size = |u: &Unstamping| (0..3).map(|a| u.inst.hi[a] - u.inst.lo[a]).product::<f64>();
+        list.sort_by(|a, b| a.edited.is_some().cmp(&b.edited.is_some()).then(size(b).total_cmp(&size(a))));
+        let mut to_leave = list.iter().filter(|u| u.edited.is_none()).count();
         list.retain_mut(|u| {
             if start.elapsed().as_secs_f64() * 1e3 > ms {
                 return true;
@@ -111,6 +116,8 @@ impl RenderTreeLod {
             // (the batch in flight when it began was made with it: in the tree before the tree is walked. The edits waiting there, a crater's that
             // cut it, are not waited for: a second or two, it stood whole beside its pieces. They come after, and what they leave of it, below)
             if u.edited.is_none() {
+                // (those after it that have not left yet: one that waits for what it needs holds nobody back)
+                to_leave -= 1;
                 if self.batches_done < u.since {
                     return true;
                 }
@@ -123,6 +130,9 @@ impl RenderTreeLod {
                 let (lo, hi) = bricks_of(&u.inst);
                 u.early = self.edit_queue.waits_within(lo, hi);
                 u.edited = Some(self.leave_nodes(&u.inst));
+                if to_leave > 0 {
+                    return true;
+                }
             }
             let (edited, volume) = (u.edited.as_mut().unwrap(), u.volume.as_ref().unwrap());
             loop {
