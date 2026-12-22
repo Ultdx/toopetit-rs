@@ -66,6 +66,10 @@ const SECTIONS: &[(u8, &str)] = &[
     (34, "caves"),
 ];
 
+pub fn section_name(tag: u8) -> &'static str {
+    SECTIONS.iter().find(|(t, _)| *t == tag).map_or("?", |(_, n)| n)
+}
+
 struct BotReport {
     frames: usize,
     bytes_in: u64,
@@ -83,13 +87,13 @@ struct BotReport {
 /// Each loaded column's cells hashed (its bricks by their place in the terrain, empty ones left out).
 /// A column's bricks with matter: each one's hash and whether it is edited, by its place.
 #[derive(Default)]
-struct Bricks {
+pub struct Bricks {
     list: std::collections::BTreeMap<[i32; 3], (u64, bool)>,
     /// The layers it spans: a column is as deep as the craters, and what flew over it, made it on each side.
     span: (i32, i32),
 }
 
-fn column_bricks(w: &VoxelWorld, key: (i32, i32)) -> Bricks {
+pub fn column_bricks(w: &VoxelWorld, key: (i32, i32)) -> Bricks {
     use std::hash::{Hash, Hasher};
     let Some(c) = w.terrain.columns.get(&key) else { return Bricks::default() };
     let by0 = c.y_min_cm.div_euclid(16);
@@ -113,7 +117,7 @@ fn column_bricks(w: &VoxelWorld, key: (i32, i32)) -> Bricks {
 }
 
 /// The bricks of a column that are not the server's, in the layers both span: where, whether each side has it as edited (`-`: not there).
-fn brick_differences(server: &Bricks, mine: &Bricks) -> Option<String> {
+pub fn brick_differences(server: &Bricks, mine: &Bricks) -> Option<String> {
     let (lo, hi) = (server.span.0.max(mine.span.0), server.span.1.min(mine.span.1));
     let (server, mine) = (&server.list, &mine.list);
     let keys: std::collections::BTreeSet<&[i32; 3]> = server.keys().chain(mine.keys()).filter(|k| k[1] >= lo && k[1] < hi).collect();

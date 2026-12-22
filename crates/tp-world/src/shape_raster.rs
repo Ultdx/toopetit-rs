@@ -1,0 +1,270 @@
+//! A [`ModifyShape`] read by spans and by whole bricks. Every shape is convex: a row of cells is in it from one cell to another, a box is
+//! in it when its eight corners are. An edit then costs what its surface has, not what the box around it holds: a thin disc 8 m wide went
+//! through 512 million cells to take 1.5 million.
+//!
+//! The cells found are those [`shape_contains`] says, to the last one: a span is solved for the shape a hair larger and a hair smaller,
+//! what lies between the two is asked cell by cell.
+
+use glam::{DQuat, DVec3, IVec3};
+use tp_voxel::VOXEL as VOXEL_SIZE_M;
+
+use crate::commands::ModifyShape;
+use crate::transactions::shape_contains;
+
+/// Half the diagonal of the box of a brick's cell centres (m).
+const BRICK_RADIUS_M: f64 = 7.5 * VOXEL_SIZE_M * 1.732_050_807_568_877_2;
+
+/// A shape seen from the frame of a volume at `origin`, turned by `rotation`.
+pub struct ShapeRaster<'a> {
+    shape: &'a ModifyShape,
+    origin: DVec3,
+    rotation: DQuat,
+    /// The volume's axes in the world, a cell long.
+    axes: [DVec3; 3],
+    kind: Kind,
+    /// What the arithmetic may be wrong by at these places (m).
+    slack: f64,
+}
+
+enum Kind {
+    Ball { center: DVec3, r: f64 },
+    Slabs { lo: DVec3, hi: DVec3 },
+    /// Across `n` (a unit, or zero: a ball) no further than `t`, around it no further than `w`.
+    Disc { center: DVec3, n: DVec3, w: f64, t: f64 },
+}
+
+/// Where `a s² + 2 b s + c ≤ 0`.
+fn under(a: f64, b: f64, c: f64) -> Option<(f64, f64)> {
+    if a <= 1e-18 {
+        // (the row goes along the axis: the same distance all along)
+        return (c <= 0.0).then_some((f64::NEG_INFINITY, f64::INFINITY));
+    }
+    let d = b * b - a * c;
+    if d < 0.0 {
+        return None;
+    }
+    let d = d.sqrt();
+    Some(((-b - d) / a, (-b + d) / a))
+}
+
+/// Where `lo ≤ p + s u ≤ hi`.
+fn between(p: f64, u: f64, lo: f64, hi: f64) -> Option<(f64, f64)> {
+    if u.abs() <= 1e-12 {
+        return (p >= lo && p <= hi).then_some((f64::NEG_INFINITY, f64::INFINITY));
+    }
+    let (a, b) = ((lo - p) / u, (hi - p) / u);
+    let (a, b) = (a.min(b), a.max(b));
+    (a <= b && lo <= hi).then_some((a, b))
+}
+
+fn both(a: (f64, f64), b: (f64, f64)) -> Option<(f64, f64)> {
+    let c = (a.0.max(b.0), a.1.min(b.1));
+    (c.0 <= c.1).then_some(c)
+}
+
+impl<'a> ShapeRaster<'a> {
+    pub fn new(shape: &'a ModifyShape, origin: DVec3, rotation: DQuat) -> Self {
+        let kind = match *shape {
+            ModifyShape::Sphere { center, radius_m } => Kind::Ball { center: DVec3::from_array(center), r: radius_m.abs() },
+            ModifyShape::Box { min, max } => {
+                let (a, b) = (DVec3::from_array(min), DVec3::from_array(max));
+                Kind::Slabs { lo: a.min(b), hi: a.max(b) }
+            }
+            ModifyShape::Blade { center, normal, half_width_m, half_thickness_m } => Kind::Disc {
+                center: DVec3::from_array(center),
+                n: DVec3::from_array(normal).normalize_or_zero(),
+                w: half_width_m.abs(),
+                t: half_thickness_m,
+            },
+        };
+        let (lo, hi) = crate::transactions::shape_world_aabb(shape);
+        let far = origin.abs().max_element().max(lo.abs().max_element()).max(hi.abs().max_element());
+        Self {
+            shape,
+            origin,
+            rotation,
+            axes: [DVec3::X, DVec3::Y, DVec3::Z].map(|a| rotation * a * VOXEL_SIZE_M),
+            kind,
+            slack: 1e-8 + 1e-13 * far,
+        }
+    }
+
+    /// Are its numbers fit to be solved? A scene's or a player's own may not be: every cell is asked then.
+    fn sound(&self) -> bool {
+        self.slack.is_finite() && self.slack < 1e-3 && self.axes.iter().all(|a| a.is_finite())
+    }
+
+    fn centre_of(&self, c: IVec3) -> DVec3 {
+        self.origin + self.rotation * ((c.as_dvec3() + DVec3::splat(0.5)) * VOXEL_SIZE_M)
+    }
+
+    pub fn holds(&self, c: IVec3) -> bool {
+        shape_contains(self.shape, self.centre_of(c))
+    }
+
+    /// The part of the line `p + s u` in the shape grown by `grow` (m; shrunk under zero).
+    fn line(&self, p: DVec3, u: DVec3, grow: f64) -> Option<(f64, f64)> {
+        match self.kind {
+            Kind::Ball { center, r } => {
+                let (d, r) = (p - center, r + grow);
+                (r >= 0.0).then(|| under(u.length_squared(), d.dot(u), d.length_squared() - r * r)).flatten()
+            }
+            Kind::Slabs { lo, hi } => {
+                let mut s = (f64::NEG_INFINITY, f64::INFINITY);
+                for i in 0..3 {
+                    s = both(s, between(p[i], u[i], lo[i] - grow, hi[i] + grow)?)?;
+                }
+                Some(s)
+            }
+            Kind::Disc { center, n, w, t } => {
+                let (d, w) = (p - center, w + grow);
+                if w < 0.0 {
+                    return None;
+                }
+                let (dn, un) = (d.dot(n), u.dot(n));
+                let across = between(dn, un, -t - grow, t + grow)?;
+                let (d, u) = (d - n * dn, u - n * un);
+                both(across, under(u.length_squared(), d.dot(u), d.length_squared() - w * w)?)
+            }
+        }
+    }
+
+    /// The first and last of the cells `x0..=x1` of row `(y, z)` in the shape.
+    pub fn row(&self, x0: i32, x1: i32, y: i32, z: i32) -> Option<(i32, i32)> {
+        if x0 > x1 {
+            return None;
+        }
+        let ask = |mut a: i32, mut b: i32| {
+            while a <= b && !self.holds(IVec3::new(a, y, z)) {
+                a += 1;
+            }
+            while b > a && !self.holds(IVec3::new(b, y, z)) {
+                b -= 1;
+            }
+            (a <= b).then_some((a, b))
+        };
+        if !self.sound() {
+            return ask(x0, x1);
+        }
+        let (p, u) = (self.centre_of(IVec3::new(x0, y, z)), self.axes[0]);
+        let most = f64::from(x1 - x0);
+        let (a, b) = self.line(p, u, self.slack)?;
+        let (a, b) = (a.max(0.0).ceil(), b.min(most).floor());
+        if a > b {
+            return None;
+        }
+        // (the cells at both ends, sure when the shape a hair smaller holds them too)
+        let sure = self.line(p, u, -self.slack).is_some_and(|(s, e)| s <= a && b <= e);
+        let (a, b) = (x0 + a as i32, x0 + b as i32);
+        if sure { Some((a, b)) } else { ask(a, b) }
+    }
+
+    /// Of the bricks `b0..=b1` of row `(by, bz)`, the first and last that may hold a cell of the shape.
+    pub fn bricks(&self, b0: i32, b1: i32, by: i32, bz: i32) -> Option<(i32, i32)> {
+        if b0 > b1 {
+            return None;
+        }
+        if !self.sound() {
+            return Some((b0, b1));
+        }
+        let p = self.origin + self.rotation * (DVec3::new(f64::from(b0) + 0.5, f64::from(by) + 0.5, f64::from(bz) + 0.5) * 16.0 * VOXEL_SIZE_M);
+        let (a, b) = self.line(p, self.axes[0] * 16.0, BRICK_RADIUS_M + self.slack)?;
+        let (a, b) = (a.max(0.0).ceil(), b.min(f64::from(b1 - b0)).floor());
+        (a <= b).then(|| (b0 + a as i32, b0 + b as i32))
+    }
+
+    /// Is every cell of the box `[lo, hi]` in the shape?
+    pub fn whole(&self, lo: IVec3, hi: IVec3) -> bool {
+        self.sound()
+            && (0..8).all(|c| {
+                let at = IVec3::new(if c & 1 == 0 { lo.x } else { hi.x }, if c & 2 == 0 { lo.y } else { hi.y }, if c & 4 == 0 { lo.z } else { hi.z });
+                self.line(self.centre_of(at), DVec3::ZERO, -self.slack).is_some()
+            })
+    }
+
+    /// May the box `[lo, hi]` of cells hold one of the shape? (Sure when it says no.)
+    pub fn meets(&self, lo: IVec3, hi: IVec3) -> bool {
+        if !self.sound() {
+            return true;
+        }
+        let half = (hi - lo).as_dvec3() * 0.5;
+        let p = self.origin + self.rotation * ((lo.as_dvec3() + half + DVec3::splat(0.5)) * VOXEL_SIZE_M);
+        let round = half.length() * VOXEL_SIZE_M + self.slack;
+        if let Kind::Disc { center, n, t, .. } = self.kind {
+            let reach: f64 = (0..3).map(|i| half[i] * self.axes[i].dot(n).abs()).sum();
+            if (p - center).dot(n).abs() > t + reach + self.slack {
+                return false;
+            }
+        }
+        self.line(p, DVec3::ZERO, round).is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Any shape anywhere, turned any way: the cells of its rows, its bricks and its whole boxes are those asked one by one.
+    #[test]
+    fn spans_and_whole_boxes_are_the_cells_asked_one_by_one() {
+        let mut rng = tp_math::Mulberry32::new(7);
+        let mut r = |a: f64, b: f64| a + (b - a) * rng.next_f64();
+        let (mut held, mut wholes) = (0u32, 0);
+        for round in 0..600 {
+            let far = if round % 3 == 0 { 40_000.0 } else { 0.0 };
+            let origin = DVec3::new(r(-1.0, 1.0) + far, r(-1.0, 1.0), r(-1.0, 1.0) - far);
+            let rotation = if round % 2 == 0 { DQuat::IDENTITY } else { DQuat::from_euler(glam::EulerRot::XYZ, r(-3.0, 3.0), r(-3.0, 3.0), r(-3.0, 3.0)) };
+            let near = |r: &mut dyn FnMut(f64, f64) -> f64| {
+                let p = origin + rotation * DVec3::new(r(-0.1, 0.42), r(-0.1, 0.42), r(-0.1, 0.42));
+                // (some right on the cells' centres and sides)
+                if round % 5 == 0 { (p * 200.0).round() / 200.0 } else { p }
+            };
+            let c = near(&mut r);
+            let shape = match round % 4 {
+                0 => ModifyShape::Sphere { center: c.to_array(), radius_m: (r(0.0, 0.4) * 200.0).round() / 200.0 },
+                1 => ModifyShape::Box { min: c.to_array(), max: near(&mut r).to_array() },
+                2 => ModifyShape::Blade { center: c.to_array(), normal: [r(-1.0, 1.0), r(-1.0, 1.0), r(-1.0, 1.0)], half_width_m: r(0.0, 0.5), half_thickness_m: r(0.0, 0.1) },
+                _ => ModifyShape::Blade { center: c.to_array(), normal: [0.0, 0.0, if round % 8 == 3 { 0.0 } else { 2.0 }], half_width_m: 0.25, half_thickness_m: 0.05 },
+            };
+            let s = ShapeRaster::new(&shape, origin, rotation);
+            let has = |x, y, z| s.holds(IVec3::new(x, y, z));
+            for z in 0..32 {
+                for y in 0..32 {
+                    let want: Vec<i32> = (0..32).filter(|&x| has(x, y, z)).collect();
+                    let got = s.row(0, 31, y, z).map_or(Vec::new(), |(a, b)| (a..=b).collect());
+                    assert_eq!(got, want, "round {round}, row {y} {z}, {shape:?}");
+                    held += want.len() as u32;
+                }
+            }
+            for bz in 0..2 {
+                for by in 0..2 {
+                    let there = s.bricks(0, 1, by, bz);
+                    for bx in 0..2 {
+                        let (lo, hi) = (IVec3::new(bx, by, bz) * 16, IVec3::new(bx, by, bz) * 16 + 15);
+                        let n = (0..4096).filter(|i| has(lo.x + (i & 15), lo.y + ((i >> 4) & 15), lo.z + (i >> 8))).count();
+                        if n > 0 {
+                            assert!(s.meets(lo, hi), "round {round}, {shape:?}");
+                            assert!(there.is_some_and(|(a, b)| (a..=b).contains(&bx)), "round {round}, {shape:?}");
+                        }
+                        if s.whole(lo, hi) {
+                            assert_eq!(n, 4096, "round {round}, {shape:?}");
+                            wholes += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(held > 100_000 && wholes > 100, "{held} cells, {wholes} whole bricks");
+    }
+
+    #[test]
+    fn numbers_that_cannot_be_solved_are_asked_cell_by_cell() {
+        let shape = ModifyShape::Sphere { center: [1e13, 0.0, 0.0], radius_m: 1e13 };
+        let s = ShapeRaster::new(&shape, DVec3::ZERO, DQuat::IDENTITY);
+        assert!(!s.sound() && !s.whole(IVec3::ZERO, IVec3::splat(15)) && s.meets(IVec3::ZERO, IVec3::splat(15)));
+        let want: Vec<i32> = (0..16).filter(|&x| s.holds(IVec3::new(x, 3, 4))).collect();
+        assert_eq!(s.row(0, 15, 3, 4).map_or(Vec::new(), |(a, b)| (a..=b).collect::<Vec<_>>()), want);
+        let none = ModifyShape::Sphere { center: [f64::NAN, 0.0, 0.0], radius_m: 1.0 };
+        assert_eq!(ShapeRaster::new(&none, DVec3::ZERO, DQuat::IDENTITY).row(0, 15, 0, 0), None);
+    }
+}

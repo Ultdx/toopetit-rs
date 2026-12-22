@@ -591,6 +591,24 @@ impl SparseVolume {
         k as usize
     }
 
+    /// Uniform brick `key` emptied, the volume left as [`Self::clear_cells`] of its 4096 cells leaves it. The cells that held matter.
+    pub fn clear_whole(&mut self, key: BrickKey) -> u32 {
+        let k = if self.uniform.contains_key(&key) { self.clipped_brick_cells(key) } else { 0 };
+        if k == 0 {
+            return 0;
+        }
+        self.uniform.remove(&key);
+        self.counts.remove(&key);
+        self.solid_count -= u64::from(k);
+        self.revision += u64::from(k);
+        self.dirty.insert(key);
+        self.record_write_y(key);
+        if let Some(ref d) = self.dir {
+            d.bump(key);
+        }
+        k
+    }
+
     /// Highest solid voxel `+ 1` of column `(x, z)`, or `0` when empty.
     pub fn column_top(&self, x: i32, z: i32, from_by: Option<i32>) -> i32 {
         if x < 0 || z < 0 || x >= self.dims.x || z >= self.dims.z || self.dims.y <= 0 {

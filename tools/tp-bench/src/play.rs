@@ -66,7 +66,7 @@ fn watch_panics() {
 }
 
 /// The process's memory (MB), as Windows tells it.
-fn memory_mb() -> f64 {
+pub fn memory_mb() -> f64 {
     let out = std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {}", std::process::id()), "/FO", "CSV", "/NH"]).output();
     let text = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
     let last = text.trim().rsplit("\",\"").next().unwrap_or("").chars().filter(char::is_ascii_digit).collect::<String>();

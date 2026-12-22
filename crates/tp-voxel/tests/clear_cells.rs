@@ -99,3 +99,19 @@ fn reading_cells_reads_what_get_does() {
     assert_eq!(read, each);
     assert!(each.iter().filter(|&&m| m != 0).count() > 10_000);
 }
+
+/// A whole brick of one matter emptied at once: the volume its cells emptied one by one leave; nothing where there is no such brick.
+#[test]
+fn a_whole_brick_emptied_at_once_is_its_cells_emptied() {
+    let (mut a, mut b) = (volume(), volume());
+    let keys: Vec<_> = a.uniform.keys().copied().collect();
+    assert!(!keys.is_empty());
+    for (i, &key) in keys.iter().enumerate() {
+        let cells: Vec<IVec3> = (0..4096).map(|i| IVec3::from_array(key.coords().map(|v| v as i32 * 16)) + IVec3::new(i & 15, (i >> 4) & 15, i >> 8)).collect();
+        assert_eq!(a.clear_whole(key) as usize, b.clear_cells(&cells), "brick {i}");
+        assert_eq!(a.clear_whole(key), 0);
+    }
+    let detailed = *a.bricks.keys().next().unwrap();
+    assert_eq!(a.clear_whole(detailed), 0);
+    assert_eq!(state(&mut a), state(&mut b));
+}

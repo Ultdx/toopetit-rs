@@ -112,8 +112,8 @@ fn removal_batches_match_scalar_cells_and_order() {
         }
         v.dirty.clear();
         let mut scalar = v.clone();
-        let mut got = vec![IVec3::NEG_Y];
-        let mut want = got.clone();
+        let mut got = crate::taken::Taken { cells: vec![IVec3::NEG_Y], whole: Vec::new() };
+        let mut want = got.cells.clone();
         let stone: Option<&[u8]> = Some(&[2]);
         let cases = [
             (
@@ -190,7 +190,7 @@ fn removal_batches_match_scalar_cells_and_order() {
                 Some(&mut got),
             );
             assert_eq!(changed as usize, want.len() - from);
-            assert_eq!(got, want);
+            assert_eq!(got.clone().into_cells(), want);
             assert_eq!(v.solid_count, scalar.solid_count);
             assert_eq!(v.revision, scalar.revision);
             assert_eq!(v.dirty, scalar.dirty);

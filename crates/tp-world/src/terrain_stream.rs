@@ -64,6 +64,8 @@ impl ColSquare {
 pub enum FitShape {
     Box { lo: DVec3, hi: DVec3 },
     Sphere { centre: DVec3, radius: f64 },
+    /// A blade: `half` each side of the plane through its centre across `normal` (a unit, or zero), `radius` around it.
+    Disc { centre: DVec3, normal: DVec3, radius: f64, half: f64 },
     /// A crater's bowl (`apply_crater_to_column`): its floor `depth` under its centre, `reach` its widest radius (the rim's
     /// noise included), up to `top` over it.
     Bowl { centre: DVec3, reach: f64, depth: f64, top: f64 },
@@ -75,6 +77,10 @@ impl FitShape {
             FitShape::Box { lo, hi } => (lo, hi),
             FitShape::Sphere { centre, radius } => {
                 (centre - DVec3::splat(radius), centre + DVec3::splat(radius))
+            }
+            FitShape::Disc { centre, radius, half, .. } => {
+                let r = DVec3::splat(radius.hypot(half));
+                (centre - r, centre + r)
             }
             FitShape::Bowl { centre, reach, depth, top } => (
                 centre - DVec3::new(reach, depth, reach),
@@ -100,6 +106,27 @@ impl FitShape {
                     let h = (radius * radius - d * d).sqrt();
                     (centre.y - h, centre.y + h)
                 })
+            }
+            FitShape::Disc { centre, normal: n, radius, half } => {
+                let (d, r) = (near(centre), radius.hypot(half));
+                if d >= r {
+                    return None;
+                }
+                let h = (r * r - d * d).sqrt();
+                // (the heights at which the slab of its two faces is met somewhere over the column: `n · p` between `-half` and `half`)
+                let side = |a: f64, b: f64, c: f64, k: f64| ((a - c) * k, (b - c) * k);
+                let ((ax, bx), (az, bz)) = (side(x0, x1, centre.x, n.x), side(z0, z1, centre.z, n.z));
+                let (least, most) = (ax.min(bx) + az.min(bz) - half, ax.max(bx) + az.max(bz) + half);
+                let (lo, hi) = if n.y.abs() * r < 1e-6 {
+                    if least > 1e-6 || most < -1e-6 {
+                        return None;
+                    }
+                    (-h, h)
+                } else {
+                    let (a, b) = (-most / n.y, -least / n.y);
+                    (a.min(b).max(-h), a.max(b).min(h))
+                };
+                (lo <= hi).then_some((centre.y + lo, centre.y + hi))
             }
             FitShape::Bowl { centre, reach, depth, top } => {
                 let d = near(centre);

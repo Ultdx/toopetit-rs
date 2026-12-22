@@ -20,6 +20,7 @@ use tp_scene::{LoadedScene, ObjectMode, build_scene_objects};
 use tp_voxel::{Palette, SparseVolume, VOXEL as VOXEL_SIZE_M, chunk_shapes};
 use web_time::Instant;
 
+use crate::taken::Taken;
 use crate::actors::Actors;
 use crate::commands::{
     Command, CommandOutcome, ExplodeReport, ModifyOp, ModifyReport, ModifyShape, UndoMode,
@@ -269,7 +270,7 @@ pub struct VoxelWorld {
     pub(crate) support_regions: Vec<SupportRegion>,
     /// The terrain's cells taken by digs, shots and craters since the last step (voxels of the terrain's frame): its islands are
     /// looked for around them (`terrain_islands`).
-    pub(crate) terrain_taken: Vec<IVec3>,
+    pub(crate) terrain_taken: Taken,
     /// The structural settings (`VoxelWorld.structure`: the oracle's, a scene's `world.structure` over them).
     pub structure_settings: StructureSettings,
     /// What is being broken (`fractures.rs`).
@@ -417,7 +418,7 @@ impl VoxelWorld {
             water_jets: Vec::new(),
             fire_removed: Vec::new(),
             support_regions: Vec::new(),
-            terrain_taken: Vec::new(),
+            terrain_taken: Taken::default(),
             main_matters: Default::default(),
             fractures: Default::default(),
             dents: Default::default(),
@@ -2230,7 +2231,7 @@ impl VoxelWorld {
             let obj = self.objects.get_mut(oid).unwrap();
             let rev_after = obj.revision.wrapping_add(1);
             // (a resting object's cells taken: its island pass's seeds, `cut_resting.rs`; an actor's part's, `actor_parts.rs`)
-            let mut taken: Vec<IVec3> = Vec::new();
+            let mut taken = Taken::default();
             // (and a regional object's: its bounded search's, `regional.rs`; a moving body's, `cut_body.rs`)
             let resting = body || Self::cut_resting(obj) || obj.regional.is_some() || self.model_actors.part_of.contains_key(&oid);
             let n = apply_shape_to_volume(
@@ -2246,7 +2247,7 @@ impl VoxelWorld {
                 rev_after,
                 resting.then_some(&mut taken),
             );
-            obj.removed.extend(taken);
+            obj.removed.extend(taken.into_cells());
             if let Some(kind) = hit_kind.filter(|_| op == ModifyOp::Remove && self.model_actors.part_of.contains_key(&oid)) {
                 let pt = match shape {
                     ModifyShape::Sphere { center, .. } | ModifyShape::Blade { center, .. } => center,
@@ -2282,6 +2283,12 @@ impl VoxelWorld {
                 ModifyShape::Sphere { center, radius_m } => {
                     crate::terrain_stream::FitShape::Sphere { centre: DVec3::from_array(center), radius: radius_m }
                 }
+                ModifyShape::Blade { center, normal, half_width_m, half_thickness_m } => crate::terrain_stream::FitShape::Disc {
+                    centre: DVec3::from_array(center),
+                    normal: DVec3::from_array(normal).normalize_or_zero(),
+                    radius: half_width_m.abs(),
+                    half: half_thickness_m.abs(),
+                },
                 _ => crate::terrain_stream::FitShape::Box { lo: wlo, hi: whi },
             };
             for g in self.terrain.fit(fit, up, self.tick) {
@@ -2289,13 +2296,21 @@ impl VoxelWorld {
             }
             let (cx0, cz0) = self.terrain.col_coords(wlo.x, wlo.z);
             let (cx1, cz1) = self.terrain.col_coords(whi.x, whi.z);
+            let side = crate::terrain_stream::COL_SIDE;
+            let raster = crate::shape_raster::ShapeRaster::new(&shape, self.terrain.origin, DQuat::IDENTITY);
+            let heights = [wlo.y, whi.y].map(|y| ((y - self.terrain.origin.y) / tp_voxel::VOXEL).floor() as i32);
             for cz in cz0..=cz1 {
                 for cx in cx0..=cx1 {
+                    // (a blade's or a ball's box holds columns it never touches: not made, not copied, not marked)
+                    let lo = IVec3::new(cx * side, heights[0], cz * side);
+                    if !raster.meets(lo, IVec3::new(lo.x + side - 1, heights[1], lo.z + side - 1)) {
+                        continue;
+                    }
                     let col = self.terrain.ensure_column(cx, cz, self.tick);
                     let origin = col.world_origin();
                     let rev_after = col.revision.wrapping_add(1);
                     // (the cells it takes: where the terrain's islands are looked for, `terrain_islands`)
-                    let mut taken: Vec<IVec3> = Vec::new();
+                    let mut taken = Taken::default();
                     let n = apply_shape_to_volume(
                         TargetVolume::Column(cx, cz),
                         col.volume_mut(),
@@ -2309,8 +2324,7 @@ impl VoxelWorld {
                         rev_after,
                         (op == ModifyOp::Remove).then_some(&mut taken),
                     );
-                    let (bx, by, bz) = (cx * crate::terrain_stream::COL_SIDE, col.y_min_cm, cz * crate::terrain_stream::COL_SIDE);
-                    self.terrain_taken.extend(taken.into_iter().map(|c| IVec3::new(bx + c.x, by + c.y, bz + c.z)));
+                    self.terrain_taken.append(taken, IVec3::new(cx * side, col.y_min_cm, cz * side));
                     if n > 0 {
                         report.cells_changed += n;
                         report.columns_touched += 1;
@@ -2814,7 +2828,7 @@ impl VoxelWorld {
                 true,
                 Some(&mut sample),
                 loose.as_mut(),
-                Some(&mut taken),
+                Some(&mut taken.cells),
             );
             report.terrain_cells_removed = removed;
             self.terrain_taken = taken;
@@ -3141,7 +3155,7 @@ impl VoxelWorld {
                     let bx = col.cx * crate::terrain_stream::COL_SIDE;
                     let by = col.y_min_cm;
                     let bz = col.cz * crate::terrain_stream::COL_SIDE;
-                    self.terrain_taken.push(IVec3::new(bx + lx, by + ly, bz + lz));
+                    self.terrain_taken.cells.push(IVec3::new(bx + lx, by + ly, bz + lz));
                 }
             }
         }

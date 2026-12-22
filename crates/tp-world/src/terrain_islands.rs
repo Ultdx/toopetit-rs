@@ -13,6 +13,7 @@ use glam::IVec3;
 use rustc_hash::FxHashMap;
 use tp_voxel::{BRICK_CELLS, BrickKey, NodeContent, SparseVolume};
 
+use crate::taken::{Run, Taken};
 use crate::terrain_stream::TerrainStream;
 
 /// Columns around the edit's own that a search may cross (`islandView(o, 3)`: 7 × 7 columns).
@@ -332,10 +333,94 @@ impl<'a, V: IslandView<'a>> Searches<'_, 'a, V> {
     }
 }
 
+/// What the cells of a brick touch past its faces, in the order an edit takes them (`taken::brick_cells`): the face (its rank in
+/// [`OFFSETS`]) and the neighbour's cell.
+fn face_seeds() -> &'static [(usize, usize)] {
+    static SEEDS: std::sync::OnceLock<Vec<(usize, usize)>> = std::sync::OnceLock::new();
+    SEEDS.get_or_init(|| {
+        let mut out = Vec::with_capacity(6 * 256);
+        for c in crate::taken::brick_cells() {
+            for (face, &d) in OFFSETS.iter().enumerate() {
+                let p = c + IVec3::from_array(d);
+                if p.cmplt(IVec3::ZERO).any() || p.cmpgt(IVec3::splat(15)).any() {
+                    let q = p & IVec3::splat(15);
+                    out.push((face, (q.x + 16 * q.y + 256 * q.z) as usize));
+                }
+            }
+        }
+        out
+    })
+}
+
+impl<'a, V: IslandView<'a>> Searches<'_, 'a, V> {
+    /// A search started at the matter beside each of the `removed` cells.
+    fn seed_cells(&mut self, removed: impl Iterator<Item = IVec3>, reached: &mut Option<(IVec3, u16)>) {
+        // (the removed cells' brick and the last one read across a face)
+        let (mut own, mut other) = (None::<(IVec3, Brick<'a>)>, None::<(IVec3, Brick<'a>)>);
+        for r in removed {
+            // Inside one brick, skip six coordinate conversions when no face touches matter.
+            // Read the live brick, not membership in 'removed': a later edit may have refilled a cell.
+            let local = r & IVec3::splat(15);
+            if (local - IVec3::ONE).as_uvec3().max_element() < 14 {
+                let at = r >> 4;
+                if own.as_ref().is_none_or(|l| l.0 != at) {
+                    own = Some((at, self.brick(at)));
+                }
+                let cells = own.as_ref().unwrap().1.cells;
+                let i = tp_voxel::Brick::index(local.x as usize, local.y as usize, local.z as usize);
+                if [1, 16, 256].into_iter().all(|d| cells.at(i - d) == 0 && cells.at(i + d) == 0) {
+                    continue;
+                }
+            }
+            for [dx, dy, dz] in OFFSETS {
+                let p = r + IVec3::new(dx, dy, dz);
+                let at: IVec3 = p >> 4;
+                let near = if at == r >> 4 { &mut own } else { &mut other };
+                if near.as_ref().is_none_or(|l| l.0 != at) {
+                    *near = Some((at, self.brick(at)));
+                }
+                let b = &near.as_ref().unwrap().1;
+                let c = ((p.x & 15) + 16 * (p.y & 15) + 256 * (p.z & 15)) as usize;
+                if b.cells.at(c) == 0 {
+                    continue;
+                }
+                let node = (at, b.parts.as_ref().map_or(0, |p| p.labels[c]));
+                if *reached != Some(node) {
+                    *reached = Some(node);
+                    self.reach(None, node.0, node.1);
+                }
+            }
+        }
+    }
+
+    /// The same beside the whole brick at `o`: at its faces alone, when nothing was laid in it since.
+    fn seed_whole(&mut self, o: IVec3, reached: &mut Option<(IVec3, u16)>) {
+        let at = o >> 4;
+        if !matches!(self.brick(at).cells, Cells::All(0)) {
+            return self.seed_cells(crate::taken::brick_cells().map(|c| o + c), reached);
+        }
+        let around = OFFSETS.map(|d| self.brick(at + IVec3::from_array(d)));
+        if around.iter().all(|b| matches!(b.cells, Cells::All(0))) {
+            return;
+        }
+        for &(face, c) in face_seeds() {
+            let b = &around[face];
+            if b.cells.at(c) == 0 {
+                continue;
+            }
+            let node = (at + IVec3::from_array(OFFSETS[face]), b.parts.as_ref().map_or(0, |p| p.labels[c]));
+            if *reached != Some(node) {
+                *reached = Some(node);
+                self.reach(None, node.0, node.1);
+            }
+        }
+    }
+}
+
 /// The islands around the cells `removed` (`volume.ts:terrainIslands`). Searches start at the matter beside them, and those that meet are
 /// merged; once one reaches held matter the others must close or reach it; with none held, the last one left open is the rest of the
 /// terrain.
-pub fn terrain_islands<'a, V: IslandView<'a>>(view: &mut V, removed: &[IVec3]) -> Vec<Island> {
+pub fn terrain_islands<'a, V: IslandView<'a>>(view: &mut V, removed: &Taken) -> Vec<Island> {
     let mut s = Searches {
         view,
         bricks: FxHashMap::default(),
@@ -345,40 +430,12 @@ pub fn terrain_islands<'a, V: IslandView<'a>>(view: &mut V, removed: &[IVec3]) -
         runs: Runs::default(),
         held: false,
     };
-    // (the removed cells' brick, the last one read across a face and the last node reached kept aside: they come brick by brick)
-    let (mut own, mut other, mut reached) = (None::<(IVec3, Brick)>, None::<(IVec3, Brick)>, None);
-    for &r in removed {
-        // Inside one brick, skip six coordinate conversions when no face touches matter.
-        // Read the live brick, not membership in 'removed': a later edit may have refilled a cell.
-        let local = r & IVec3::splat(15);
-        if (local - IVec3::ONE).as_uvec3().max_element() < 14 {
-            let at = r >> 4;
-            if own.as_ref().is_none_or(|l| l.0 != at) {
-                own = Some((at, s.brick(at)));
-            }
-            let cells = own.as_ref().unwrap().1.cells;
-            let i = tp_voxel::Brick::index(local.x as usize, local.y as usize, local.z as usize);
-            if [1, 16, 256].into_iter().all(|d| cells.at(i - d) == 0 && cells.at(i + d) == 0) {
-                continue;
-            }
-        }
-        for [dx, dy, dz] in OFFSETS {
-            let p = r + IVec3::new(dx, dy, dz);
-            let at: IVec3 = p >> 4;
-            let near = if at == r >> 4 { &mut own } else { &mut other };
-            if near.as_ref().is_none_or(|l| l.0 != at) {
-                *near = Some((at, s.brick(at)));
-            }
-            let b = &near.as_ref().unwrap().1;
-            let c = ((p.x & 15) + 16 * (p.y & 15) + 256 * (p.z & 15)) as usize;
-            if b.cells.at(c) == 0 {
-                continue;
-            }
-            let node = (at, b.parts.as_ref().map_or(0, |p| p.labels[c]));
-            if reached != Some(node) {
-                reached = Some(node);
-                s.reach(None, node.0, node.1);
-            }
+    // (the last node reached kept aside: the removed cells come brick by brick)
+    let mut reached = None;
+    for run in removed.runs() {
+        match run {
+            Run::Cells(cells) => s.seed_cells(cells.iter().copied(), &mut reached),
+            Run::Whole(o) => s.seed_whole(o, &mut reached),
         }
     }
     let mut active: Vec<usize> = (0..s.searches.len()).filter(|&i| !s.searches[i].done).collect();
@@ -622,38 +679,86 @@ pub fn solid_run(v: &SparseVolume, x: i32, z: i32, base: i32) -> i32 {
     v.dims.y
 }
 
-/// Emit the surface of an edit in the original order, including repeated writes. A compact edit
-/// needs just one bit per cell plus a one-cell air border. Sparse edits, including simultaneous
-/// cuts far apart, keep the set path so storage never depends on the distance between cuts.
-fn wake_surface(taken: &[IVec3], lo: IVec3, hi: IVec3, mut emit: impl FnMut(IVec3)) {
-    const MAX_BITS: usize = 16 * 1024 * 1024;
-    let dims = [0, 1, 2].map(|i| i64::from(hi[i]) - i64::from(lo[i]) + 3);
-    let limit = MAX_BITS.min(taken.len().saturating_mul(64));
-    let size = dims.into_iter().try_fold(1usize, |n, d| n.checked_mul(usize::try_from(d).ok()?));
-    if let Some(size) = size.filter(|&n| n <= limit) {
-        let row = dims[0] as usize;
-        let plane = row * dims[1] as usize;
-        let index = |c: IVec3| {
-            let p = c - lo + IVec3::ONE;
-            p.x as usize + row * p.y as usize + plane * p.z as usize
-        };
-        let mut bits = vec![0u64; size.div_ceil(64)];
-        for &c in taken {
-            let i = index(c);
-            bits[i >> 6] |= 1 << (i & 63);
-        }
-        let present = |i: usize| bits[i >> 6] & (1 << (i & 63)) != 0;
-        for &c in taken {
-            let i = index(c);
-            if ![1, row, plane].into_iter().all(|d| present(i - d) && present(i + d)) {
-                emit(c);
+/// Emit the surface of an edit in the order it was made, repeated writes too: the cells taken with a neighbour that was not. A bit a cell
+/// in the bricks it met, whole bricks one entry: what it costs follows the edit's surface, never the box around it (a blade's, two
+/// cuts far apart).
+fn wake_surface(taken: &Taken, mut emit: impl FnMut(IVec3)) {
+    const WHOLE: u32 = u32::MAX;
+    const NONE: u32 = u32::MAX - 1;
+    let mut index: FxHashMap<IVec3, u32> = FxHashMap::default();
+    let mut rows: Vec<[u16; 256]> = Vec::new();
+    for run in taken.runs() {
+        match run {
+            Run::Whole(o) => {
+                index.insert(o >> 4, WHOLE);
+            }
+            Run::Cells(cells) => {
+                let mut last = (IVec3::MAX, NONE);
+                for &c in cells {
+                    let b = c >> 4;
+                    if last.0 != b {
+                        let i = *index.entry(b).or_insert_with(|| {
+                            rows.push([0; 256]);
+                            rows.len() as u32 - 1
+                        });
+                        last = (b, i);
+                    }
+                    if last.1 != WHOLE {
+                        rows[last.1 as usize][((c.y & 15) + 16 * (c.z & 15)) as usize] |= 1 << (c.x & 15);
+                    }
+                }
             }
         }
-    } else {
-        let set: rustc_hash::FxHashSet<IVec3> = taken.iter().copied().collect();
-        for &c in taken {
-            if !OFFSETS.iter().all(|&d| set.contains(&(c + IVec3::from_array(d)))) {
-                emit(c);
+    }
+    let row = |i: u32, r: usize| match i {
+        WHOLE => u16::MAX,
+        NONE => 0,
+        _ => rows[i as usize][r],
+    };
+    // (a brick's cells taken with one of their six neighbours left, by rows)
+    let edge = |b: IVec3| -> Option<[u16; 256]> {
+        let of = |b: IVec3| index.get(&b).copied().unwrap_or(NONE);
+        let own = of(b);
+        let [px, nx, py, ny, pz, nz] = [IVec3::X, IVec3::NEG_X, IVec3::Y, IVec3::NEG_Y, IVec3::Z, IVec3::NEG_Z].map(|d| of(b + d));
+        if [own, px, nx, py, ny, pz, nz] == [WHOLE; 7] {
+            return None;
+        }
+        Some(std::array::from_fn(|r| {
+            let (y, z, m) = (r & 15, r >> 4, row(own, r));
+            let left = (m << 1) | (row(nx, r) >> 15);
+            let right = (m >> 1) | (row(px, r) << 15);
+            let under = if y > 0 { row(own, r - 1) } else { row(ny, r + 15) };
+            let over = if y < 15 { row(own, r + 1) } else { row(py, r - 15) };
+            let before = if z > 0 { row(own, r - 16) } else { row(nz, r + 240) };
+            let after = if z < 15 { row(own, r + 16) } else { row(pz, r - 240) };
+            m & !(left & right & under & over & before & after)
+        }))
+    };
+    for run in taken.runs() {
+        match run {
+            Run::Whole(o) => {
+                let Some(e) = edge(o >> 4) else { continue };
+                for y in 0..16 {
+                    for z in 0..16 {
+                        let mut bits = e[(y + 16 * z) as usize];
+                        while bits != 0 {
+                            emit(o + IVec3::new(bits.trailing_zeros() as i32, y, z));
+                            bits &= bits - 1;
+                        }
+                    }
+                }
+            }
+            Run::Cells(cells) => {
+                let mut last = (IVec3::MAX, None);
+                for &c in cells {
+                    let b = c >> 4;
+                    if last.0 != b {
+                        last = (b, edge(b));
+                    }
+                    if last.1.is_some_and(|e| e[((c.y & 15) + 16 * (c.z & 15)) as usize] >> (c.x & 15) & 1 != 0) {
+                        emit(c);
+                    }
+                }
             }
         }
     }
@@ -678,11 +783,25 @@ fn removal_surface_preserves_order_across_holes_duplicates_and_distant_cuts() {
         let want: Vec<_> = taken.iter().copied().filter(|c| {
             OFFSETS.iter().any(|&d| !set.contains(&(*c + IVec3::from_array(d))))
         }).collect();
-        let lo = taken.iter().copied().fold(IVec3::MAX, IVec3::min);
-        let hi = taken.iter().copied().fold(IVec3::MIN, IVec3::max);
-        wake_surface(&taken, lo, hi, |c| got.push(c));
+        wake_surface(&Taken { cells: taken.clone(), whole: Vec::new() }, |c| got.push(c));
         assert_eq!(got, want);
     }
+}
+
+/// Whole bricks among cells, side by side, alone, met twice: the same surface in the same order as their cells one by one.
+#[test]
+fn whole_bricks_wake_what_their_cells_would() {
+    let mut taken = Taken::default();
+    for b in [[0, 0, 0], [1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1], [7, 7, 7], [0, 0, 0]] {
+        taken.whole.push((taken.cells.len(), IVec3::from_array(b) * 16));
+        taken.cells.extend((0..40).map(|i| IVec3::from_array(b) * 16 + IVec3::new(16 + i % 5, i % 7, i % 16)));
+    }
+    let list = Taken { cells: taken.clone().into_cells(), whole: Vec::new() };
+    let (mut got, mut want) = (Vec::new(), Vec::new());
+    wake_surface(&taken, |c| got.push(c));
+    wake_surface(&list, |c| want.push(c));
+    assert_eq!(got, want);
+    assert!(got.len() > 3000 && got.len() < list.cells.len() / 2);
 }
 
 impl crate::world::VoxelWorld {
@@ -696,13 +815,17 @@ impl crate::world::VoxelWorld {
         let bounds_at = web_time::Instant::now();
         let side = crate::terrain_stream::COL_SIDE;
         let (mut lo, mut hi) = (IVec3::MAX, IVec3::MIN);
-        for &c in &taken {
+        for &c in &taken.cells {
             lo = lo.min(c);
             hi = hi.max(c);
         }
+        for &(_, o) in &taken.whole {
+            lo = lo.min(o);
+            hi = hi.max(o + 15);
+        }
         let bounds_time = bounds_at.elapsed();
         if self.granular_flow {
-            wake_surface(&taken, lo, hi, |c| self.granular.relaxation.edit(None, c));
+            wake_surface(&taken, |c| self.granular.relaxation.edit(None, c));
         }
         let t0 = web_time::Instant::now();
         let mid = (lo + hi) / 2;

@@ -5,11 +5,13 @@
 
 use std::collections::VecDeque;
 
-use glam::DVec3;
+use glam::{DVec3, IVec3};
 use tp_physics::ObjectId;
 use tp_voxel::{BRICK_CELLS, Brick, BrickKey, SparseVolume, VOXEL as VOXEL_SIZE_M};
 
 use crate::commands::{ModifyOp, ModifyShape};
+use crate::shape_raster::ShapeRaster;
+use crate::taken::Taken;
 
 pub const MAX_TRANSACTIONS: usize = 64;
 /// The cells a `modify-volume/v1` shape covers at most (`MAX_CELLS`), and for regional targets (`MAX_REGIONAL_CELLS`).
@@ -346,25 +348,23 @@ pub fn shape_changes_volume(
     material: u8,
     only_materials: Option<&[u8]>,
 ) -> bool {
-    let Some((lo, hi)) = voxels_under(vol.dims, origin, rotation, shape) else { return false };
-    let hit = |x: i32, y: i32, z: i32, cur: u8| {
-        modified(op, cur, material) != cur
-            && only_materials.is_none_or(|f| f.contains(&cur))
-            && shape_contains(shape, origin + rotation * (DVec3::new(x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5) * VOXEL_SIZE_M))
-    };
-    for by in lo[1] >> 4..=hi[1] >> 4 {
-        for bz in lo[2] >> 4..=hi[2] >> 4 {
-            for bx in lo[0] >> 4..=hi[0] >> 4 {
+    let Some(([x0, y0, z0], [x1, y1, z1])) = voxels_under(vol.dims, origin, rotation, shape) else { return false };
+    let raster = ShapeRaster::new(shape, origin, rotation);
+    let hit = |cur: u8| modified(op, cur, material) != cur && only_materials.is_none_or(|f| f.contains(&cur));
+    for by in y0 >> 4..=y1 >> 4 {
+        for bz in z0 >> 4..=z1 >> 4 {
+            let Some((bx0, bx1)) = raster.bricks(x0 >> 4, x1 >> 4, by, bz) else { continue };
+            for bx in bx0..=bx1 {
                 let key = BrickKey::new(bx as u32, by as u32, bz as u32);
-                if op != ModifyOp::Add && !vol.has_brick(key) {
+                let brick = vol.bricks.get(&key);
+                if brick.is_none() && !hit(vol.uniform_at(key)) {
                     continue;
                 }
-                for y in lo[1].max(by << 4)..=hi[1].min((by << 4) + 15) {
-                    for z in lo[2].max(bz << 4)..=hi[2].min((bz << 4) + 15) {
-                        for x in lo[0].max(bx << 4)..=hi[0].min((bx << 4) + 15) {
-                            if hit(x, y, z, vol.get(x, y, z)) {
-                                return true;
-                            }
+                for y in y0.max(by << 4)..=y1.min((by << 4) + 15) {
+                    for z in z0.max(bz << 4)..=z1.min((bz << 4) + 15) {
+                        let Some((a, b)) = raster.row(x0.max(bx << 4), x1.min((bx << 4) + 15), y, z) else { continue };
+                        if brick.is_none_or(|v| (a..=b).any(|x| hit(v.get((x & 15) as usize, (y & 15) as usize, (z & 15) as usize)))) {
+                            return true;
                         }
                     }
                 }
@@ -374,42 +374,42 @@ pub fn shape_changes_volume(
     false
 }
 
-/// Only whole cells go. Read one brick once, then use the same ordered batch clear as craters.
-/// Capturing the selected coordinates first also preserves island seed order and per-cell revisions.
-#[allow(clippy::too_many_arguments)]
+/// What the shape holds of one brick set to air: read once, its rows by spans, then the same ordered batch clear as craters. The cells
+/// noted in the order they go: the islands' seeds and the revisions depend on it. `lo..=hi`: the shape's box in the brick.
 fn remove_from_brick(
     vol: &mut SparseVolume,
     key: BrickKey,
-    base: glam::IVec3,
-    lo: glam::IVec3,
-    hi: glam::IVec3,
-    origin: DVec3,
-    rotation: glam::DQuat,
-    shape: &ModifyShape,
+    (lo, hi): (IVec3, IVec3),
+    raster: &ShapeRaster<'_>,
     only_materials: Option<&[u8]>,
-    exact_box: bool,
-    out: &mut Vec<glam::IVec3>,
+    out: &mut Taken,
 ) -> u64 {
     let brick = vol.bricks.get(&key);
     let allowed = |m| m != 0 && only_materials.is_none_or(|filter| filter.contains(&m));
-    if brick.is_none() && !allowed(vol.uniform_at(key)) {
+    if brick.is_none() && !allowed(vol.uniform_at(key)) || !raster.meets(lo, hi) {
         return 0;
     }
-    let from = out.len();
+    let at = lo & IVec3::splat(!15);
+    let whole = raster.whole(lo, hi);
+    // (one matter, all of it taken: no cell of it is written or noted)
+    if brick.is_none() && whole && lo == at && hi == at + 15 && (at + 16).cmple(vol.dims).all() {
+        out.whole.push((out.cells.len(), at));
+        return u64::from(vol.clear_whole(key));
+    }
+    let from = out.cells.len();
     for y in lo.y..=hi.y {
         for z in lo.z..=hi.z {
-            for x in lo.x..=hi.x {
-                if brick.is_some_and(|b| !allowed(b.get(x as usize, y as usize, z as usize))) {
-                    continue;
-                }
-                let c = base + glam::IVec3::new(x, y, z);
-                if exact_box || shape_contains(shape, origin + rotation * ((c.as_dvec3() + DVec3::splat(0.5)) * VOXEL_SIZE_M)) {
-                    out.push(c);
+            let Some((a, b)) = (if whole { Some((lo.x, hi.x)) } else { raster.row(lo.x, hi.x, y, z) }) else { continue };
+            match brick {
+                None => out.cells.extend((a..=b).map(|x| IVec3::new(x, y, z))),
+                Some(v) => {
+                    let row = Brick::index(0, (y & 15) as usize, (z & 15) as usize);
+                    out.cells.extend((a..=b).filter(|x| allowed(v.cells[row + (x & 15) as usize])).map(|x| IVec3::new(x, y, z)));
                 }
             }
         }
     }
-    vol.clear_cells(&out[from..]) as u64
+    vol.clear_cells(&out.cells[from..]) as u64
 }
 
 /// Apply a [`ModifyShape`] + [`ModifyOp`] to a single volume positioned at `(origin, rotation)`.
@@ -426,29 +426,11 @@ pub fn apply_shape_to_volume(
     only_materials: Option<&[u8]>,
     mut deltas: Option<&mut Vec<BrickDelta>>,
     revision_after: u64,
-    mut removed: Option<&mut Vec<glam::IVec3>>,
+    mut removed: Option<&mut Taken>,
 ) -> u64 {
-    let Some((mut lo, mut hi)) = voxels_under(vol.dims, origin, rotation, shape) else { return 0 };
-    // On aligned boxes the exact test separates by axis. Use the same centre arithmetic and
-    // inclusive boundaries as shape_contains, even on reversed or fractional box faces.
-    let exact_box = op == ModifyOp::Remove && rotation == glam::DQuat::IDENTITY
-        && matches!(shape, ModifyShape::Box { .. }) && origin.is_finite();
-    if exact_box {
-        let (min, max) = shape_world_aabb(shape);
-        for i in 0..3 {
-            let inside = |v| {
-                let p = origin[i] + (f64::from(v) + 0.5) * VOXEL_SIZE_M;
-                p >= min[i] && p <= max[i]
-            };
-            while lo[i] <= hi[i] && !inside(lo[i]) { lo[i] += 1; }
-            while lo[i] <= hi[i] && !inside(hi[i]) { hi[i] -= 1; }
-            if lo[i] > hi[i] {
-                return 0;
-            }
-        }
-    }
-    let ([vx0, vy0, vz0], [vx1, vy1, vz1]) = (lo, hi);
-    let mut scratch = Vec::new();
+    let Some(([vx0, vy0, vz0], [vx1, vy1, vz1])) = voxels_under(vol.dims, origin, rotation, shape) else { return 0 };
+    let raster = ShapeRaster::new(shape, origin, rotation);
+    let mut scratch = Taken::default();
 
     let bx0 = vx0 >> 4;
     let by0 = vy0 >> 4;
@@ -460,6 +442,7 @@ pub fn apply_shape_to_volume(
     let mut changed = 0u64;
     for by in by0..=by1 {
         for bz in bz0..=bz1 {
+            let Some((bx0, bx1)) = raster.bricks(bx0, bx1, by, bz) else { continue };
             for bx in bx0..=bx1 {
                 let key = BrickKey::new(bx as u32, by as u32, bz as u32);
                 if matches!(op, ModifyOp::Remove | ModifyOp::Replace) && !vol.has_brick(key) {
@@ -475,34 +458,25 @@ pub fn apply_shape_to_volume(
 
                 let mut brick_changed = 0u64;
                 if op == ModifyOp::Remove {
-                    scratch.clear();
+                    scratch.cells.clear();
+                    scratch.whole.clear();
+                    let base = IVec3::new(bx, by, bz) * 16;
                     brick_changed = remove_from_brick(
-                        vol, key, glam::IVec3::new(bx << 4, by << 4, bz << 4),
-                        glam::IVec3::new(lx0, ly0, lz0), glam::IVec3::new(lx1, ly1, lz1),
-                        origin, rotation, shape, only_materials, exact_box,
+                        vol,
+                        key,
+                        (base + IVec3::new(lx0, ly0, lz0), base + IVec3::new(lx1, ly1, lz1)),
+                        &raster,
+                        only_materials,
                         removed.as_deref_mut().unwrap_or(&mut scratch),
                     );
                 } else {
-                    for ly in ly0..=ly1 {
-                        let wy_local = ((by << 4) + ly) as f64 + 0.5;
-                        for lz in lz0..=lz1 {
-                            let wz_local = ((bz << 4) + lz) as f64 + 0.5;
-                            for lx in lx0..=lx1 {
-                                let wx_local = ((bx << 4) + lx) as f64 + 0.5;
-                                let world_p = origin
-                                    + rotation
-                                        * (DVec3::new(wx_local, wy_local, wz_local) * VOXEL_SIZE_M);
-                                if !shape_contains(shape, world_p) {
-                                    continue;
-                                }
-                                let gx = (bx << 4) + lx;
-                                let gy = (by << 4) + ly;
-                                let gz = (bz << 4) + lz;
+                    for gy in (by << 4) + ly0..=(by << 4) + ly1 {
+                        for gz in (bz << 4) + lz0..=(bz << 4) + lz1 {
+                            let Some((a, b)) = raster.row((bx << 4) + lx0, (bx << 4) + lx1, gy, gz) else { continue };
+                            for gx in a..=b {
                                 let cur = vol.get(gx, gy, gz);
-                                if let Some(filter) = only_materials {
-                                    if !filter.contains(&cur) {
-                                        continue;
-                                    }
+                                if only_materials.is_some_and(|filter| !filter.contains(&cur)) {
+                                    continue;
                                 }
                                 let next = modified(op, cur, material);
                                 if next != cur {
@@ -511,7 +485,7 @@ pub fn apply_shape_to_volume(
                                     // (a cell taken: noted for the island pass, as the oracle's `setVoxel(…, 0)`)
                                     if next == 0 {
                                         if let Some(r) = removed.as_mut() {
-                                            r.push(glam::IVec3::new(gx, gy, gz));
+                                            r.cells.push(IVec3::new(gx, gy, gz));
                                         }
                                     }
                                 }

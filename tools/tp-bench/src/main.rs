@@ -8,6 +8,8 @@
 //!   tp-bench gpu        [--scenes=lab,dunes,mountains,test-forest,test-landscape] [--width=1280] [--height=720] [--frames=16]
 //!   tp-bench collapse   [--steps=300]
 //!   tp-bench crash
+//!   tp-bench dig        [--cases=tunnel,shock,blade] [--cpu | --net] [--strokes=24] [--every=12] [--scale=1] [--csv=path] [--shots=folder]
+//!   tp-bench fine       [--sizes=1,2,4,10]
 //!   tp-bench water
 //!   tp-bench load       [--load=half|full|both] [--steps=240]
 //!   tp-bench limp       [--n=20] [--seconds=8] | --scene=demo-load [--actor=runner-woman] [--at=x,y,z] [--seconds=20]
@@ -23,6 +25,8 @@ mod city_blast;
 mod collapse;
 mod column;
 mod crash;
+mod dig;
+mod fine;
 mod gen_parity;
 mod given;
 mod gpu;
@@ -41,7 +45,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
         eprintln!(
-            "Usage:\n  tp-bench shaders [--dir=shaders] [--naga-only]\n  tp-bench column [--scene=world|dunes|all] [--n=200] [--rounds=2]\n  tp-bench ragdoll [--count=16,32,64] [--warm=120] [--steps=300]\n  tp-bench gen-parity [--scenes=dunes,mountains,test-rules,test-inclusions,test-landscape]\n  tp-bench gpu [--scenes=lab,dunes,mountains,test-forest,test-landscape] [--width=1280] [--height=720] [--frames=16]\n  tp-bench collapse [--steps=300]\n  tp-bench crash\n  tp-bench water\n  tp-bench load [--load=half|full|both] [--steps=240]
+            "Usage:\n  tp-bench shaders [--dir=shaders] [--naga-only]\n  tp-bench column [--scene=world|dunes|all] [--n=200] [--rounds=2]\n  tp-bench ragdoll [--count=16,32,64] [--warm=120] [--steps=300]\n  tp-bench gen-parity [--scenes=dunes,mountains,test-rules,test-inclusions,test-landscape]\n  tp-bench gpu [--scenes=lab,dunes,mountains,test-forest,test-landscape] [--width=1280] [--height=720] [--frames=16]\n  tp-bench collapse [--steps=300]\n  tp-bench crash\n  tp-bench dig [--cases=tunnel,shock,blade] [--cpu | --net]\n  tp-bench water\n  tp-bench load [--load=half|full|both] [--steps=240]
   tp-bench city-blast [--four] [--steps=120]
   tp-bench actors [--scene=test-models] [--actor=id] [--clip=run] [--at=0.5] [--cost=8]
   tp-bench net [--scene=test-river] [--bots=4] [--seconds=12] [--walk] [--blasts=0] [--quic]"
@@ -59,6 +63,8 @@ fn main() -> ExitCode {
         "gpu" => gpu::run(rest),
         "collapse" => collapse::run(rest),
         "crash" => crash::run(rest),
+        "dig" => dig::run(rest),
+        "fine" => fine::run(rest),
         "water" => water::run(rest),
         "stream" => stream::run(rest),
         "load" => load::run(rest),

@@ -105,7 +105,7 @@ fn the_terrains_islands_are_the_oracles() {
             }
         }
         assert_eq!(removed.len() as u64, case["removed"].as_u64().unwrap(), "case {n}: the same ground");
-        let islands: Vec<(u64, u32)> = terrain_islands(&mut View(&g), &removed)
+        let islands: Vec<(u64, u32)> = terrain_islands(&mut View(&g), &tp_world::taken::Taken { cells: removed.clone(), ..Default::default() })
             .iter()
             .map(|i| {
                 let (mut h, mut count) = (0x811c_9dc5u32, 0u64);
