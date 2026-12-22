@@ -4,7 +4,7 @@ use std::path::Path;
 
 use glam::DVec3;
 use tp_scene::{FsAssetSource, LoadedScene, load_scene};
-use tp_world::{Command, FIXED_DT, VoxelWorld};
+use tp_world::{Command, FIXED_DT, ModifyOp, ModifyShape, UndoMode, VoxelWorld};
 
 fn scene(id: &str) -> Option<LoadedScene> {
     let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
@@ -60,8 +60,19 @@ fn the_played_sea_goes_on_past_its_map() {
 #[test]
 fn a_standing_river_runs_into_a_pit_dug_in_its_bank() {
     let Some(loaded) = scene("test-landscape") else { return };
-    let mut w = VoxelWorld::from_loaded_scene(&loaded);
-    w.play_water(&loaded, 2);
+    trench(&loaded, false);
+}
+
+/// The same trench cut by thin slices, the farthest from the river first: the last alone meets it.
+#[test]
+fn a_standing_river_runs_into_a_trench_cut_by_slices() {
+    let Some(loaded) = scene("test-landscape") else { return };
+    trench(&loaded, true);
+}
+
+fn trench(loaded: &LoadedScene, slices: bool) {
+    let mut w = VoxelWorld::from_loaded_scene(loaded);
+    w.play_water(loaded, 2);
     // (the middle of a segment in its bed, and its side: where the bank comes out of the water)
     let job = w.terrain.job_ro.clone().unwrap();
     let rivers = w.standing_rivers().unwrap().clone();
@@ -84,9 +95,18 @@ fn a_standing_river_runs_into_a_pit_dug_in_its_bank() {
     }
     assert!(w.water.tiles.is_empty(), "nothing stepped before the dig");
     // (a trench out of the river, 1.5 m past its edge, 0.6 m under its level)
-    for k in 0..4 {
+    for k in 0..if slices { 0 } else { 4 } {
         let d = at + 0.5 * k as f64;
         w.apply_command(Command::Dig { center: DVec3::new(mx + nx * d, level, mz + nz * d), radius_m: 0.6, material: None });
+    }
+    for k in (0..if slices { 42 } else { 0 }).rev() {
+        // (discs of 5 cm across the way out, one every eight steps)
+        let d = at - 0.4 + 0.05 * k as f64;
+        let shape = ModifyShape::Blade { center: [mx + nx * d, level, mz + nz * d], normal: [nx, 0.0, nz], half_width_m: 0.6, half_thickness_m: 0.03 };
+        w.apply_command(Command::ModifyVolume { shape, op: ModifyOp::Remove, material: 0, only_materials: None, undo: UndoMode::None, targets: None });
+        for _ in 0..8 {
+            w.step(FIXED_DT);
+        }
     }
     for _ in 0..8 * 60 {
         w.step(FIXED_DT);

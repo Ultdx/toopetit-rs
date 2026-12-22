@@ -258,7 +258,7 @@ impl VoxelWorld {
             let (a, b) = (o + lo.as_dvec3() * 0.16, o + hi.as_dvec3() * 0.16);
             let mid = (a + b) * 0.5;
             if self.water_beside(mid.x, mid.z, 1.5) {
-                self.note_water_edit(mid, ((b - a) * 0.5).max_element() + 0.05);
+                self.note_water_box(a - 0.05, b + 0.05);
             }
         }
     }

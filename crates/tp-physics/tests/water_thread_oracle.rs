@@ -75,7 +75,7 @@ fn overlapping_edits_refresh_exact_air_ground_and_lava_on_each_post() {
     let b = (DVec3::new(0.25, -0.125, 0.125), 0.25);
     let press = (DVec3::new(0.75, 0., -0.75), 0.125);
     for tick in 1..=2 {
-        let input = WaterStepInput { tick, edits: vec![a, a, b, b], ground: vec![b, press], ..Default::default() };
+        let input = WaterStepInput { tick, edits: vec![a, a, b, b].into_iter().map(|(p, r)| (p, DVec3::splat(r))).collect(), ground: vec![b, press], ..Default::default() };
         let mut reads = 0;
         let mut air = FnAirSource {
             a: |_, _, _| {
@@ -561,7 +561,7 @@ fn water_thread_runs_lava_basins_pockets_and_frozen_off_thread() {
     for s in 0..240u64 {
         let tick = 120 + s;
         let edits = if s == 0 {
-            vec![(DVec3::new(1.04, 0.45, 0.64), 0.25)]
+            vec![(DVec3::new(1.04, 0.45, 0.64), DVec3::splat(0.25))]
         } else {
             Vec::new()
         };

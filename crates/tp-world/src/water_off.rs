@@ -39,7 +39,7 @@ pub struct WaterOff {
     ready: [FxHashMap<(i32, i32), Box<[f32]>>; 2],
     basins: Vec<BasinMessage>,
     /// What changed and is still to send (the thread behind), the columns whose air changed.
-    edits: Vec<(DVec3, f64)>,
+    edits: Vec<(DVec3, DVec3)>,
     ground: Vec<(DVec3, f64)>,
     columns: Vec<[f64; 6]>,
     pub(crate) air_of: Vec<(i32, i32)>,

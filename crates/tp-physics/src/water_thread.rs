@@ -83,8 +83,8 @@ pub struct WaterStepInput {
     pub dt: f64,
     pub max_water_tiles: usize,
     pub max_lava_tiles: usize,
-    /// Edited world spheres `(center, radius_m)`: ground refreshed, tiles woken/made, caves probed.
-    pub edits: Vec<(DVec3, f64)>,
+    /// Edited boxes (their middle, half their sides; m): ground refreshed, tiles woken/made, caves probed.
+    pub edits: Vec<(DVec3, DVec3)>,
     /// Pressed ground traces `(center, radius_m)`: refreshed in existing tiles only.
     pub ground: Vec<(DVec3, f64)>,
     /// Newly loaded terrain column AABBs `[ax, ay, az, bx, by, bz]` (world m) to probe for caves.
@@ -519,7 +519,7 @@ impl WaterRunner {
                 {
                     let mut gl = GroundMapReaderGround::new(lg);
                     for &(p, r) in &input.edits {
-                        lava.forget_box(p - DVec3::splat(r), p + DVec3::splat(r), &mut gl);
+                        lava.forget_box(p - r, p + r, &mut gl);
                     }
                     lava.step(input.dt, input.max_lava_tiles, &mut gl);
                 }
@@ -567,7 +567,7 @@ impl WaterRunner {
                 self.water.forget_box(p - DVec3::splat(r), p + DVec3::splat(r), &mut wg);
             }
             for &(p, r) in &input.edits {
-                let (lo, hi) = (p - DVec3::splat(r), p + DVec3::splat(r));
+                let (lo, hi) = (p - r, p + r);
                 self.water.edit(lo, hi, &mut wg);
                 if self.water.pockets_on {
                     let (x0, z0) = self.water.world_to_col(lo.x, lo.z);
@@ -1552,12 +1552,12 @@ impl WaterLink {
         let o = self.origin;
         let c = self.cell;
         for &(p, r) in &input.edits {
-            let x0 = ((p.x - r - o.x) / c).floor() as i32;
-            let x1 = ((p.x + r - o.x) / c).floor() as i32;
-            let y0 = ((p.y - r - o.y) / c).floor() as i32;
-            let y1 = ((p.y + r - o.y) / c).floor() as i32;
-            let z0 = ((p.z - r - o.z) / c).floor() as i32;
-            let z1 = ((p.z + r - o.z) / c).floor() as i32;
+            let x0 = ((p.x - r.x - o.x) / c).floor() as i32;
+            let x1 = ((p.x + r.x - o.x) / c).floor() as i32;
+            let y0 = ((p.y - r.y - o.y) / c).floor() as i32;
+            let y1 = ((p.y + r.y - o.y) / c).floor() as i32;
+            let z0 = ((p.z - r.z - o.z) / c).floor() as i32;
+            let z1 = ((p.z + r.z - o.z) / c).floor() as i32;
             ground_patch.refresh([x0, z0], [x1, z1], |[x, z], [u, w]| {
                 self.ground.refresh(x, u, z, w, water_src);
             });
@@ -1574,10 +1574,10 @@ impl WaterLink {
             if let (Some(lg), Some(lc), Some(lsrc)) =
                 (self.lava_ground.as_mut(), self.lava_cell, lava_src.as_deref_mut())
             {
-                let lx0 = ((p.x - r - o.x) / lc).floor() as i32;
-                let lx1 = ((p.x + r - o.x) / lc).floor() as i32;
-                let lz0 = ((p.z - r - o.z) / lc).floor() as i32;
-                let lz1 = ((p.z + r - o.z) / lc).floor() as i32;
+                let lx0 = ((p.x - r.x - o.x) / lc).floor() as i32;
+                let lx1 = ((p.x + r.x - o.x) / lc).floor() as i32;
+                let lz0 = ((p.z - r.z - o.z) / lc).floor() as i32;
+                let lz1 = ((p.z + r.z - o.z) / lc).floor() as i32;
                 lava_patch.refresh([lx0, lz0], [lx1, lz1], |[x, z], [u, w]| {
                     lg.refresh(x, u, z, w, lsrc);
                 });

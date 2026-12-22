@@ -1826,16 +1826,9 @@ impl VoxelWorld {
                         return CommandOutcome::Refused(format!("shape too large (more than {most} cells)"));
                     }
                 }
-                // (the command's point and radius, `waterEdits`: a box its centre and half its largest side)
-                let (point, r) = match &shape {
-                    ModifyShape::Sphere { center, radius_m } => (DVec3::from_array(*center), *radius_m),
-                    ModifyShape::Box { min, max } => {
-                        let (a, b) = (DVec3::from_array(*min), DVec3::from_array(*max));
-                        ((a + b) * 0.5, ((b - a) * 0.5).abs().max_element())
-                    }
-                    ModifyShape::Blade { center, half_width_m, .. } => (DVec3::from_array(*center), *half_width_m),
-                };
-                self.note_water_edit(point, r + 0.1);
+                // (what it may change, `waterEdits`)
+                let (lo, hi) = crate::transactions::shape_world_aabb(&shape);
+                self.note_water_box(lo - 0.1, hi + 0.1);
                 CommandOutcome::Modify(self.apply_modify_volume(
                     shape,
                     op,

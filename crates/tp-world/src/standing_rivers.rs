@@ -123,8 +123,10 @@ impl VoxelWorld {
         let (o, cell) = (self.water.origin, self.water.config.cell);
         let mut held = Vec::new();
         for &(p, r) in &self.water_input.edits {
-            let (x0, z0) = self.water.world_to_col(p.x - r, p.z - r);
-            let (x1, z1) = self.water.world_to_col(p.x + r, p.z + r);
+            // (wide enough to meet one of the columns held, however thin the cut)
+            let r = r.max(glam::DVec3::splat(0.5 * f64::from(HELD) * cell));
+            let (x0, z0) = self.water.world_to_col(p.x - r.x, p.z - r.z);
+            let (x1, z1) = self.water.world_to_col(p.x + r.x, p.z + r.z);
             for z in (z0..=z1).filter(|z| z.rem_euclid(HELD) == 0) {
                 for x in (x0..=x1).filter(|x| x.rem_euclid(HELD) == 0) {
                     let (wx, wz) = (o.x + (x as f64 + 0.5) * cell, o.z + (z as f64 + 0.5) * cell);

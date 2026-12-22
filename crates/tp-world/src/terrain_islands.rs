@@ -966,7 +966,7 @@ impl crate::world::VoxelWorld {
         }
         // (the water reads its ground there again; what rests on it is checked)
         let (wlo, whi) = (world_of(lo), world_of(hi));
-        self.note_water_edit((wlo + whi) * 0.5, ((whi - wlo) * 0.5).max_element() + 0.1);
+        self.note_water_box(wlo - 0.1, whi + 0.1);
         self.support_regions
             .push(crate::supports::SupportRegion { support: crate::supports::RestsOn::Terrain, lo: wlo, hi: whi });
 

@@ -842,7 +842,7 @@ impl VoxelWorld {
             self.granular.relaxation.edit(None, v);
         }
         self.remove_object(oid);
-        self.note_water_edit((lo + hi) * 0.5, ((hi - lo) * 0.5).max_element() + 0.1);
+        self.note_water_box(lo - 0.1, hi + 0.1);
         self.fractures.stats.deposited += volume.solid_count;
     }
 

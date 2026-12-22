@@ -64,8 +64,8 @@ pub struct SoakRule {
 /// What the world gives its water besides its scene (`waterEdits`, `waterGround`, `waterProbeQueue`, `lavaTiles`, `frozen`).
 #[derive(Debug, Default)]
 pub struct WaterInput {
-    /// Boxes of matter edited since the last step (point, radius; m): the ground read again, tiles woken and made, caves probed.
-    pub edits: Vec<(DVec3, f64)>,
+    /// Boxes of matter edited since the last step (their middle, half their sides; m): the ground read again, tiles woken and made, caves probed.
+    pub edits: Vec<(DVec3, DVec3)>,
     /// Ground traces pressed since the last step (point, radius; m): read again in existing water tiles only (`waterGround`).
     pub ground: Vec<(DVec3, f64)>,
     /// The columns to look at for caves open on the water, four a step (`waterProbeQueue`), and those looked at.
@@ -476,8 +476,13 @@ impl VoxelWorld {
     /// The matter in a box around `point` (radius `r`, m) changed (`waterEdits`): the water reads its ground again there before its
     /// next step, wakes and makes its tiles, looks for caves opened on it.
     pub fn note_water_edit(&mut self, point: DVec3, r: f64) {
+        self.note_water_box(point - r, point + r);
+    }
+
+    /// The same for the box `lo`..`hi`: a wide thin cut told by a ball around it made the water read thirty times what had changed.
+    pub fn note_water_box(&mut self, lo: DVec3, hi: DVec3) {
         if self.holds_water() {
-            self.water_input.edits.push((point, r));
+            self.water_input.edits.push(((lo + hi) * 0.5, (hi - lo) * 0.5));
         }
     }
 
@@ -676,7 +681,7 @@ impl VoxelWorld {
             {
                 let mut g = layer_ground(&self.terrain, &self.palette, None, &self.lava);
                 for &(p, r) in &edits {
-                    self.lava.forget_box(p - DVec3::splat(r), p + DVec3::splat(r), &mut g);
+                    self.lava.forget_box(p - r, p + r, &mut g);
                 }
                 self.lava.step(dt, 64, &mut g);
             }
@@ -715,7 +720,7 @@ impl VoxelWorld {
                 water.forget_box(p - DVec3::splat(r), p + DVec3::splat(r), &mut g);
             }
             for &(p, r) in &edits {
-                let (lo, hi) = (p - DVec3::splat(r), p + DVec3::splat(r));
+                let (lo, hi) = (p - r, p + r);
                 // (its columns read again, its tiles woken and made: a crater dug on the shore fills from the water)
                 water.edit(lo, hi, &mut g);
                 if water.pockets_on {
@@ -786,7 +791,7 @@ impl VoxelWorld {
     }
 
     /// Locally expand `water.sea_map` when coastal edits carve terrain below sea level next to the sea.
-    pub(crate) fn flood_sea_edits(&mut self, edits: &[(DVec3, f64)]) {
+    pub(crate) fn flood_sea_edits(&mut self, edits: &[(DVec3, DVec3)]) {
         if !self.water.sea_mapped {
             return;
         }
@@ -795,8 +800,7 @@ impl VoxelWorld {
         let terrain = &self.terrain;
         let map = Arc::make_mut(sea_arc);
         for &(p, r) in edits {
-            let lo = p - DVec3::splat(r);
-            let hi = p + DVec3::splat(r);
+            let (lo, hi) = (p - r, p + r);
             if map.flood_edit(lo, hi, |x, z| surface_at(terrain, x, z)) {
                 changed = true;
             }
