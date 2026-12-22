@@ -7339,3 +7339,18 @@ physics left out (a piece that lies in the gallery costs it 13 to 190 ms a layer
   them for one check of a gallery's roof: read by bricks (`GrainWorld::solid_run`).
 - `tp-bench dig --cases=slices` (the gallery by six boxes a layer), the world alone: whole step 9.1 to 3.9 ms, the same ground to the last cell.
 - Tests: `matter_under_a_cell_is_counted_as_cell_by_cell`, `a_standing_river_runs_into_a_trench_cut_by_slices`.
+
+## A cut tree drawn once
+
+A scattered object cut at the same step as the ground about it stayed drawn whole, beside its falling pieces, until every edit of that ground was drawn: 1 to 2 s in a
+game. Seen in `tests/cut_object_drawn_once.rs` (a tree of 9 m cut by a blade, 0 then 100 boxes dug at its foot at the same step, through `WorldSync`).
+
+- **Why.** The object left the terrain's tree once the edits waiting in its box were applied (else the nodes over them, reduced from ones that still held it, kept
+  it); its pieces were drawn at once. And what moved was drawn as soon as its tree had a root, one large smooth box in the colour of its bark, its own cells coming
+  384 bricks a frame after all the others.
+- **Now.** The object leaves without waiting for the edits, and the nodes over them are made again at the end. What takes its place (`in_place_of`) shows once the terrain's
+  tree has lost it, and it is lost once they are whole (`ObjectTreeEntry::whole`), half a second at most. They are built first, 1,536 bricks a frame while one waits, within the
+  same 4 ms.
+- Compared, images with the tree and its pieces both, 0 then 100 boxes: before 7 and 20; the object leaving at once 6 and 6; the pieces waiting 0 and 10; both 0 and 0.
+  The tree gives way at image 10 to 15, at 28 to 30 with 384 bricks a frame.
+- The ground dug still takes its own time (the edits' 4 ms a frame): 100 boxes were all drawn after some 100 images here. Not changed.

@@ -46,6 +46,8 @@ pub(crate) struct Unstamping {
     /// Those asked of the generator, all of one level; and those made again.
     asked: Vec<(u8, [i32; 3])>,
     made: FxHashSet<(u8, [i32; 3])>,
+    /// Edits waited in its box as it left: the nodes over them, reduced since, may hold it again.
+    early: bool,
 }
 
 /// The level-0 bricks the box of `inst` meets, from the first to past the last, one wider.
@@ -77,8 +79,14 @@ impl RenderTreeLod {
             edited: None,
             asked: Vec::new(),
             made: FxHashSet::default(),
+            early: false,
         });
         true
+    }
+
+    /// Whether scattered object `id` still stands in the terrain's tree, on its way out: no node lost it yet.
+    pub(crate) fn stands(&self, id: &str) -> bool {
+        self.terrain.as_ref().is_some_and(|rt| rt.unstamping.iter().any(|u| u.edited.is_none() && u.inst.id == id))
     }
 
     /// Nodes of the scattered objects being taken out, still to make again.
@@ -100,11 +108,10 @@ impl RenderTreeLod {
             if start.elapsed().as_secs_f64() * 1e3 > ms {
                 return true;
             }
-            // (the batch in flight when it began was made with it: in the tree before the tree is walked; and the edits waiting there, a
-            // crater's that cut it, applied: the nodes over them would keep it as they are reduced)
+            // (the batch in flight when it began was made with it: in the tree before the tree is walked. The edits waiting there, a crater's that
+            // cut it, are not waited for: a second or two, it stood whole beside its pieces. They come after, and what they leave of it, below)
             if u.edited.is_none() {
-                let (lo, hi) = bricks_of(&u.inst);
-                if self.batches_done < u.since || self.edit_queue.waits_within(lo, hi) {
+                if self.batches_done < u.since {
                     return true;
                 }
                 // (what it is made of, and what stands about it: made on threads of their own where they are not there, far from the eye most often)
@@ -113,6 +120,8 @@ impl RenderTreeLod {
                     Some(Err(())) => return false,
                     None => return true,
                 }
+                let (lo, hi) = bricks_of(&u.inst);
+                u.early = self.edit_queue.waits_within(lo, hi);
                 u.edited = Some(self.leave_nodes(&u.inst));
             }
             let (edited, volume) = (u.edited.as_mut().unwrap(), u.volume.as_ref().unwrap());
@@ -148,10 +157,15 @@ impl RenderTreeLod {
                     return true;
                 }
             }
-            // (its nodes all made again: those edited since, reduced from nodes that still held it)
+            // (its nodes all made again: those edited since, reduced from nodes that still held it; all those over the finest where edits waited as it
+            // left, one made again then may have been reduced since from one that was not. The finest are the column's and never hold it)
             let (lo, hi) = bricks_of(&u.inst);
             if self.terrain.as_ref().is_some_and(|rt| rt.refreshing()) || self.edit_queue.waits_within(lo, hi) {
                 return true;
+            }
+            if std::mem::take(&mut u.early) {
+                u.made.retain(|n| n.0 == 0);
+                u.made.extend(self.edits.level(0).filter(|b| (0..3).all(|a| b[a] >= lo[a] && b[a] < hi[a])).map(|b| (0, *b)));
             }
             edited.extend(self.edited_under(&u.inst).into_iter().filter(|n| !u.made.contains(n)));
             !edited.is_empty()

@@ -72,7 +72,7 @@ impl ShadowBoxes {
         self.movers.clear();
         let Some((u, v)) = sun_axes(self.sun) else { return };
         let mut groups: FxHashMap<&str, ([f64; 3], [f64; 3])> = FxHashMap::default();
-        for e in entries.iter().filter(|e| !e.hidden && self.bodies.contains(&e.id)) {
+        for e in entries.iter().filter(|e| e.drawn() && self.bodies.contains(&e.id)) {
             let (lo, hi) = world_box(e);
             // (an actor by the box of its parts: `actor/part`)
             let key = e.id.split_once('/').map_or(e.id.as_str(), |k| k.0);
@@ -152,7 +152,7 @@ impl ShadowBoxes {
                 d.push([lo[0] as f32, lo[1] as f32, lo[2] as f32, hi[0] as f32, hi[1] as f32, hi[2] as f32]);
             }
         };
-        for e in entries.iter().filter(|e| !e.hidden) {
+        for e in entries.iter().filter(|e| e.drawn()) {
             let (lo, hi) = world_box(e);
             // (a body out of the maps now and at the last frame: none of its moves in them; one going out or coming back: its box traced
             // again, without it or with it)

@@ -517,6 +517,9 @@ impl Default for SceneEnvironment {
 
 /// Bricks the objects' trees may add in a frame (`objectBricks`): a cut tree's own, 2,000 to 7,000, over a dozen frames.
 const OBJECT_BRICKS: usize = 384;
+/// The same while an object cut waits for its own trees to be whole (`SceneObjectsGpu::swapping`): a tree of 9 m waited 22 frames for its 8,000. The frame's time
+/// for them (`object_ms`) bounds them still.
+const SWAP_BRICKS: usize = 1536;
 
 /// Main native `wgpu 29` voxel renderer.
 pub struct VoxelRenderer {
@@ -1892,10 +1895,9 @@ impl VoxelRenderer {
         if self.frame >= 4 {
             let bricks = if !self.options.object_ms.is_finite() {
                 usize::MAX
-            } else if self.options.object_ms <= 4.0 {
-                OBJECT_BRICKS
             } else {
-                ((self.options.object_ms / 4.0) * OBJECT_BRICKS as f64).round() as usize
+                let most = if self.objects.swapping() { SWAP_BRICKS } else { OBJECT_BRICKS };
+                ((self.options.object_ms / 4.0).max(1.0) * most as f64).round() as usize
             };
             (self.objects.build_ms, self.objects.build_bricks) = (self.options.object_ms, bricks);
         }
@@ -1942,7 +1944,8 @@ impl VoxelRenderer {
         self.objects.region_eye(queue, camera.eye);
         (self.objects.build_ms, self.objects.build_bricks) = (f64::INFINITY, usize::MAX);
         // (the scattered objects drawn as objects from this frame on leave the terrain's tree)
-        for o in std::mem::take(&mut self.objects.left) {
+        let tree = &self.tree_lod;
+        for o in self.objects.have_left(|id| tree.stands(id)) {
             self.tree_lod.unstamp(&o);
         }
         self.tree_lod.step_parts.objects = t_part.elapsed().as_secs_f64() * 1000.0;

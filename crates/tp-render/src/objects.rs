@@ -147,6 +147,9 @@ pub struct ObjectTreeEntry {
     crown_alias: Option<u8>,
     /// Not drawn yet: a scattered object whose own tree is not whole for the eye, the terrain's tree still showing it.
     pub(crate) hidden: bool,
+    /// The scattered object whose place it takes, itself changed or a piece of it, while the terrain's tree still shows that one; and for how many more frames it
+    /// waits for it at most.
+    in_place_of: Option<(String, u32)>,
     /// A regional object's (`regional_trees.rs`): its nodes sampled where wanted, no pyramid built up front.
     pub regional: Option<Box<RegionalEntry>>,
     /// Its model's own palette, by rank (`own.rs`): its cells are that palette's (`tp_voxel::painted`).
@@ -154,6 +157,17 @@ pub struct ObjectTreeEntry {
 }
 
 impl ObjectTreeEntry {
+    /// The middle of its box (world, m).
+    fn middle(&self) -> DVec3 {
+        let q = DQuat::from_xyzw(self.rotation[0], self.rotation[1], self.rotation[2], self.rotation[3]);
+        DVec3::from_array(self.position) + q * (DVec3::from_array(self.dims.map(f64::from)) * 0.005)
+    }
+
+    /// Whether the image shows it: not while its tree is made, nor while what it takes the place of is still there.
+    pub fn drawn(&self) -> bool {
+        !self.hidden && self.in_place_of.is_none()
+    }
+
     /// The tree of scene object `obj` made ready but for its root (on any thread): a regional object's root node sampled, another's
     /// pyramid built from its volume.
     fn prepare_built(mut obj: BuiltObject, serial: u64, palette: &Palette) -> Option<Self> {
@@ -238,6 +252,7 @@ impl ObjectTreeEntry {
             crown: None,
             crown_alias: None,
             hidden: false,
+            in_place_of: None,
             regional: Some(regional),
             own: None,
         })
@@ -454,6 +469,7 @@ impl ObjectTreeEntry {
             crown: None,
             crown_alias: None,
             hidden: false,
+            in_place_of: None,
             regional: None,
             own,
         })
@@ -840,6 +856,11 @@ impl ObjectTreeEntry {
                 };
             }
         }
+    }
+
+    /// Does the image show it as fine as the eye wants, its nodes made and in the atlas? Else some of it shows as the large cells of a coarse node.
+    pub fn whole(&self, store: &BrickTree) -> bool {
+        self.last_eye.is_some() && !self.awaiting_room && self.staged(store)
     }
 
     /// Are all its nodes' bricks in the atlas (`staged`)?
@@ -1595,10 +1616,21 @@ pub struct Stamped {
     pub dims: [i32; 3],
 }
 
+impl Stamped {
+    /// Is world point `p` in its box?
+    fn holds(&self, p: DVec3) -> bool {
+        let q = DQuat::from_xyzw(self.rotation[0], self.rotation[1], self.rotation[2], self.rotation[3]).normalize();
+        let at = q.inverse() * (p - DVec3::from_array(self.position)) * 100.0;
+        (0..3).all(|a| at[a] >= 0.0 && at[a] <= f64::from(self.dims[a]))
+    }
+}
+
 /// The distance told of a tile that goes with those of objects and has none (under "no box at all", over any object).
 const NO_OBJECT: f32 = 1e28;
 /// Frames a scattered object leaving the terrain's tree waits for its own to be whole, at most (`LEAVE_FRAMES`: an atlas without rows).
 const LEAVE_FRAMES: u32 = 90;
+/// The same for one that moves, and for the pieces it was cut into: half a second, so a tree that falls is not seen standing for long.
+const FALL_FRAMES: u32 = 30;
 
 /// A scattered object at its first change: its tree made on a thread of its own, the terrain's tree showing it meanwhile.
 struct Leaving {
@@ -1649,6 +1681,8 @@ pub struct SceneObjectsGpu {
     /// By scatter rule, the renderer-only alias entry flagged for `crownAir` (prevents hiding non-fronded bushes sharing `foliage`).
     pub crown_aliases: Vec<Option<u8>>,
     pub left: Vec<Stamped>,
+    /// Those told to leave the terrain's tree, in it still ([`Self::have_left`]).
+    on_their_way: Vec<Stamped>,
     /// What the trees may take of a frame to add nodes (ms): a tree of 16,000 nodes near the eye, a wall turned to.
     pub build_ms: f64,
     /// The bricks they may add (each takes the atlas 20 µs).
@@ -1683,7 +1717,10 @@ fn selection_order(entries: &[ObjectTreeEntry], eye: DVec3, limited: bool, out: 
         return;
     }
     let distance = |entry: &ObjectTreeEntry| {
-        if entry.regional.is_none() && !entry.hidden && entry.r_level <= 5 {
+        // (what an object cut waits for to leave the terrain's tree, whatever its size: first)
+        if entry.in_place_of.is_some() {
+            0.0
+        } else if entry.regional.is_none() && entry.drawn() && entry.r_level <= 5 {
             DVec3::from_array(entry.position).distance_squared(eye)
         } else {
             f64::INFINITY
@@ -1779,6 +1816,7 @@ impl SceneObjectsGpu {
             crowns: Vec::new(),
             crown_aliases: Vec::new(),
             left: Vec::new(),
+            on_their_way: Vec::new(),
             build_ms: f64::INFINITY,
             build_bricks: usize::MAX,
             scenery_limit: None,
@@ -1832,6 +1870,7 @@ impl SceneObjectsGpu {
         self.entries.clear();
         self.leaving.clear();
         self.left.clear();
+        self.on_their_way.clear();
         self.bvh_node_count = 0;
         self.bvh_bounds.clear();
         self.slots_layout_dirty = true;
@@ -1982,7 +2021,10 @@ impl SceneObjectsGpu {
                     true
                 }
             }
-        } else if let Some(entry) = entry_opt {
+        } else if let Some(mut entry) = entry_opt {
+            // (a piece of a scattered object the terrain's tree still shows: drawn once that one is not)
+            let mid = entry.middle();
+            entry.in_place_of = self.leaving.values().map(|l| &l.stamped).chain(&self.on_their_way).find(|o| o.holds(mid)).map(|o| (o.id.clone(), LEAVE_FRAMES));
             self.entries.push(entry);
             self.slots_layout_dirty = true;
             true
@@ -2021,7 +2063,7 @@ impl SceneObjectsGpu {
     }
 
     /// Scattered object `o` of the world changed (its volume and pose now; `moving`: it fell): its own tree is made on a thread, the
-    /// terrain's tree showing it until it is whole for the eye; one that moves is drawn as soon as its tree is made. False once it is drawn
+    /// terrain's tree showing it until it is whole for the eye, half a second at most when it moves. False once it is drawn
     /// as an object (`update_volume`, `sync_pose` then).
     pub fn leave(&mut self, o: &Stamped, volume: &Arc<SparseVolume>, position: [f64; 3], rotation: [f64; 4], moving: bool, palette: &Palette) -> bool {
         if let Some(l) = self.leaving.get_mut(&o.id) {
@@ -2074,12 +2116,33 @@ impl SceneObjectsGpu {
         true
     }
 
+    /// The scattered objects told to leave the terrain's tree (`left`, taken here); `stands`: whether it still shows one. What takes the place of those it shows no
+    /// more is drawn from now on.
+    pub(crate) fn have_left(&mut self, stands: impl Fn(&str) -> bool) -> Vec<Stamped> {
+        let left = std::mem::take(&mut self.left);
+        self.on_their_way.retain(|o| stands(&o.id));
+        for e in &mut self.entries {
+            let Some((id, frames)) = &mut e.in_place_of else { continue };
+            *frames = frames.saturating_sub(1);
+            if *frames == 0 || !(self.leaving.contains_key(id) || left.iter().chain(&self.on_their_way).any(|o| o.id == *id)) {
+                e.in_place_of = None;
+            }
+        }
+        self.on_their_way.extend(left.iter().cloned());
+        left
+    }
+
+    /// Whether some object waits to take the place of a scattered one the terrain's tree still shows.
+    pub(crate) fn swapping(&self) -> bool {
+        self.entries.iter().any(|e| e.in_place_of.is_some())
+    }
+
     /// Scattered objects whose own trees are not drawn yet.
     pub fn leaving(&self) -> usize {
         self.leaving.len()
     }
 
-    /// The trees made by their threads put among the drawn objects, hidden until whole unless they move (`leave`).
+    /// The trees made by their threads put among the drawn objects, hidden until whole (`leave`).
     fn install_left(&mut self, store: &mut BrickTree, palette: &Palette) {
         let mut gone = Vec::new();
         for (id, l) in &mut self.leaving {
@@ -2090,7 +2153,7 @@ impl SceneObjectsGpu {
                     continue;
                 };
                 (e.position, e.rotation) = (l.position, l.rotation);
-                e.hidden &= !l.moving && l.frames < LEAVE_FRAMES;
+                e.hidden &= l.frames < if l.moving { FALL_FRAMES } else { LEAVE_FRAMES };
                 if !Arc::ptr_eq(&l.built, &l.volume) {
                     let painted = tp_voxel::painted(&l.volume, palette);
                     let edits = brick_edits(&e.volume, painted.as_ref().map_or(&*l.volume, |p| &p.1));
@@ -2103,7 +2166,8 @@ impl SceneObjectsGpu {
             match reply {
                 Some(Some(mut e)) if self.entries.len() < MAX_OBJECTS - 1 => {
                     (e.position, e.rotation) = (l.position, l.rotation);
-                    e.hidden = !l.moving;
+                    e.hidden = true;
+                    e.in_place_of = Some((id.clone(), LEAVE_FRAMES));
                     e.install(store, palette);
                     self.entries.push(e);
                     self.slots_layout_dirty = true;
@@ -2245,7 +2309,12 @@ impl SceneObjectsGpu {
             total_slots += e.slots.len();
         }
 
-        let drawn: Vec<String> = self.leaving.iter().filter(|(id, l)| l.drawn && self.entries.iter().any(|e| e.id == **id && !e.hidden)).map(|(id, _)| id.clone()).collect();
+        // (what is left of it whole, and the pieces cut off it too: else they show for a moment as the large cells of their coarsest nodes)
+        let whole = |id: &str, l: &Leaving| {
+            self.entries.iter().any(|e| e.id == id && !e.hidden)
+                && (l.frames >= FALL_FRAMES || self.entries.iter().filter(|e| e.id != id && e.in_place_of.as_ref().is_some_and(|o| o.0 == id)).all(|e| e.whole(store)))
+        };
+        let drawn: Vec<String> = self.leaving.iter().filter(|(id, l)| l.drawn && whole(id, l)).map(|(id, _)| id.clone()).collect();
         for id in drawn {
             if let Some(l) = self.leaving.remove(&id) {
                 self.left.push(l.stamped);
@@ -2317,7 +2386,7 @@ impl SceneObjectsGpu {
             let ez = r20.abs() * hx + r21.abs() * hy + r22.abs() * hz;
 
             // (one not drawn yet: an empty box far under it)
-            let (wy, ex, ey, ez) = if e.hidden { (wy - 1000.0, 0.0, 0.0, 0.0) } else { (wy, ex, ey, ez) };
+            let (wy, ex, ey, ez) = if !e.drawn() { (wy - 1000.0, 0.0, 0.0, 0.0) } else { (wy, ex, ey, ez) };
             let j = i * 6;
             self.bvh_bounds[j] = wx - ex;
             self.bvh_bounds[j + 1] = wy - ey;
@@ -2381,7 +2450,7 @@ impl SceneObjectsGpu {
                 0.0
             };
             e.drawn_pose.write(&mut self.meta[b..b + 40], DVec3::from_array(e.position), q, eye_v, temporal_eye);
-            if e.hidden {
+            if !e.drawn() {
                 e.drawn_pose = DrawnPose::default();
             }
         }
