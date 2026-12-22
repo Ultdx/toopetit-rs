@@ -7273,3 +7273,10 @@ remain separate. See [characters](docs/architecture/characters.md).
   at 75%. Its stationary control differed in zero of 78,400 bytes.
 - Three targeted CPU and shader checks and three offscreen checks passed.
   No full workspace run or full-resolution performance test in this pass.
+
+**A game warns when the shaders beside it are another engine's** (`tp_game::shader_stamp`). A game's run folder kept a copy of `shaders/` from
+the morning; `ShaderLibrary::default_dir` reads `./shaders` first, so each program built since read shaders that did not read what it wrote, and
+the card was lost in the first frames ("Parent device is lost", nothing told before). Found by building the game against the day's engine commits
+one after the other, then confirmed with one program: without that folder it ran, with it the card was lost. `tp-game`'s `build.rs` stamps the
+engine's shaders (names and text, the lines' ends aside), `tp_game::run` compares those it reads with them at the start and tells it on stderr.
+A shader edited now rebuilds `tp-game` (not `tp-render`). Test: `shaders_not_those_it_was_built_with_are_told`.

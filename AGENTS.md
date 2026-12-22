@@ -97,10 +97,3 @@ cargo run --release -p tp-bench -- net --bots=4 --walk [--blasts=2] [--quic]    
     rock moves by what depends on its place along the wall, never into it (else rock hangs in the air). One copy of the rules in the
     shader (`dspDepth`, called by `dspTell` alone): inlined in three places, its pipeline took minutes to compile. What a constant or a `//#if` turns off leaves no
    variable behind (`var x = false; if (!x)`): one cost a fifth of each node.
-
-**A game warns when the shaders beside it are another engine's** (`tp_game::shader_stamp`). A game's run folder kept a copy of `shaders/` from
-the morning; `ShaderLibrary::default_dir` reads `./shaders` first, so each program built since read shaders that did not read what it wrote, and
-the card was lost in the first frames ("Parent device is lost", nothing told before). Found by building the game against the day's engine commits
-one after the other, then confirmed with one program: without that folder it ran, with it the card was lost. `tp-game`'s `build.rs` stamps the
-engine's shaders (names and text, the lines' ends aside), `tp_game::run` compares those it reads with them at the start and tells it on stderr.
-A shader edited now rebuilds `tp-game` (not `tp-render`). Test: `shaders_not_those_it_was_built_with_are_told`.
