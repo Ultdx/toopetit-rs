@@ -51,6 +51,10 @@ pub trait GrainWorld {
     }
     /// A cell written; false where it cannot be, or holds `m` already.
     fn set(&mut self, s: Space, x: i32, y: i32, z: i32, m: u8) -> bool;
+    /// The cells with matter (or unknown) under a cell one after the other, `most` at most: what a roof's cell asks of each of those that could hold it.
+    fn solid_run(&mut self, s: Space, x: i32, y: i32, z: i32, most: i32) -> i32 {
+        (1..=most).take_while(|j| self.get(s, x, y - j, z) != 0).count() as i32
+    }
     /// The world point of a cell's centre (`x` may lie between cells).
     fn world(&self, s: Space, x: f64, y: f64, z: f64) -> DVec3;
     /// Whether the space is still there, and holds matter that moves (`holdsGranular`).
@@ -158,6 +162,8 @@ struct Edits {
     space: Space,
     column: (i32, i32),
     cells: Vec<IVec3>,
+    /// The first of them not collected yet.
+    from: usize,
     mark: usize,
 }
 
@@ -251,7 +257,7 @@ impl Relaxation {
     pub fn track(&mut self, s: Space, column: (i32, i32)) -> usize {
         let edits = &mut self.edits;
         *self.edited.entry((s, column)).or_insert_with(|| {
-            edits.push(Edits { space: s, column, cells: Vec::new(), mark: 0 });
+            edits.push(Edits { space: s, column, cells: Vec::new(), from: 0, mark: 0 });
             edits.len() - 1
         })
     }
@@ -366,15 +372,15 @@ impl Granular {
         let mut room = self.relaxation.budget.map_or(usize::MAX, |b| b.1);
         for i in 0..self.relaxation.edits.len() {
             let s = self.relaxation.edits[i].space;
-            let mut cells = std::mem::take(&mut self.relaxation.edits[i].cells);
-            self.relaxation.edits[i].mark = 0;
-            // (past the pass's budget, its last cells wait for the next pass)
-            if cells.len() > room {
-                self.relaxation.edits[i].cells = cells.split_off(room);
-            }
-            room -= cells.len();
+            // (past the pass's budget, its last cells wait for the next pass, where they are: moved to a list of their own at each pass, those of a
+            // long gallery cost more than the pass)
+            let e = &mut self.relaxation.edits[i];
+            let mut cells = std::mem::take(&mut e.cells);
+            let from = std::mem::take(&mut e.from);
+            let to = from + (cells.len() - from).min(room);
+            room -= to - from;
             if w.holds(s) {
-                for (k, c) in cells.iter().enumerate() {
+                for (k, c) in cells[from..to].iter().enumerate() {
                     for y in c.y - 1..=c.y + 1 {
                         for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
                             self.relaxation.mark(c.x + dx, y, c.z + dz);
@@ -387,10 +393,15 @@ impl Granular {
                 }
                 self.flush_marks(w, s);
             }
-            cells.clear();
-            if self.relaxation.edits[i].cells.is_empty() {
-                self.relaxation.edits[i].cells = cells;
+            let e = &mut self.relaxation.edits[i];
+            if to == cells.len() {
+                cells.clear();
+            } else if to > cells.len() / 2 {
+                cells.drain(..to);
+            } else {
+                e.from = to;
             }
+            (e.cells, e.mark) = (cells, e.from);
         }
     }
 
@@ -917,7 +928,7 @@ impl Granular {
                     dist[d] = NONE;
                     continue;
                 }
-                if c != 255 && !(1..=k.min(over)).all(|j| w.get(s, px, y - j, pz) != 0) {
+                if c != 255 && w.solid_run(s, px, y, pz, k.min(over)) < k.min(over) {
                     walking = true;
                     continue;
                 }

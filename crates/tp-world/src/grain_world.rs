@@ -411,6 +411,54 @@ impl GrainWorld for WorldGrains<'_> {
         }
     }
 
+    fn solid_run(&mut self, s: Space, x: i32, y: i32, z: i32, most: i32) -> i32 {
+        // (a column of the terrain: read brick by brick, a brick of one matter passed at once; a cell empty there asks what stands over it)
+        let (cx, cz) = (x >> 6, z >> 6);
+        let mut d = 1;
+        while d <= most {
+            let empty = 'terrain: {
+                if s.is_some() {
+                    break 'terrain true;
+                }
+                // (unknown, and all under it: held)
+                let Some(c) = self.w.terrain.columns.get(&(cx, cz)) else { return most };
+                let (v, lx, lz) = (&c.volume, x & 63, z & 63);
+                let mut ly = y - c.y_min_cm - d;
+                if ly < 0 {
+                    return most;
+                }
+                if ly >= v.dims.y {
+                    break 'terrain true;
+                }
+                let key = tp_voxel::BrickKey::from_voxel(lx, ly, lz);
+                match v.bricks.get(&key) {
+                    Some(b) => loop {
+                        if b.get((lx & 15) as usize, (ly & 15) as usize, (lz & 15) as usize) == 0 {
+                            break true;
+                        }
+                        d += 1;
+                        if d > most || ly & 15 == 0 {
+                            break false;
+                        }
+                        ly -= 1;
+                    },
+                    None if v.uniform_at(key) == 0 => true,
+                    None => {
+                        d += (ly & 15) + 1;
+                        false
+                    }
+                }
+            };
+            if empty {
+                if self.get(s, x, y - d, z) == 0 {
+                    return d - 1;
+                }
+                d += 1;
+            }
+        }
+        most
+    }
+
     fn matter(&mut self, s: Space, x: i32, y: i32, z: i32) -> u8 {
         match s {
             None => self.column_matter(x, y, z),
@@ -625,4 +673,52 @@ fn lay_on_body(o: &mut VoxelObject, mut p: DVec3, ms: &[u8]) -> usize {
         tops.insert((x, z), c);
     }
     laid
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Command, FIXED_DT, ModifyOp, ModifyShape, UndoMode};
+
+    /// The matter under a cell, read brick by brick, is what reading it cell by cell gives: in the ground dug, at its bricks' edges, under its columns, out of those
+    /// loaded, and where an object stands in the hole.
+    #[test]
+    fn matter_under_a_cell_is_counted_as_cell_by_cell() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes");
+        let loaded = tp_scene::load_scene("mountains", &tp_scene::FsAssetSource::new(dir)).unwrap();
+        let mut w = VoxelWorld::from_loaded_scene(&loaded);
+        let at = DVec3::from_array(loaded.description.camera.as_ref().unwrap().target);
+        w.focus = at;
+        (0..200).for_each(|_| drop(w.step(FIXED_DT)));
+        let g = DVec3::new(at.x, w.terrain.ground_height_m(at.x, at.z), at.z);
+        for k in 0..12 {
+            let a = g + DVec3::new(-1.3 + 0.21 * f64::from(k), -2.5 + 0.17 * f64::from(k % 5), -0.4 + 0.13 * f64::from(k % 3));
+            let shape = ModifyShape::Box { min: a.to_array(), max: (a + DVec3::new(0.11, 0.3, 1.1)).to_array() };
+            w.apply_command(Command::ModifyVolume { shape, op: ModifyOp::Remove, material: 0, only_materials: None, undo: UndoMode::None, targets: None });
+        }
+        let stone = w.palette.material_index("stone").unwrap();
+        w.apply_command(Command::AddBlock {
+            name: "post".into(),
+            origin: g + DVec3::new(-0.6, -2.4, -0.3),
+            rotation: glam::DQuat::IDENTITY,
+            dims_cm: [20, 60, 20],
+            material: stone,
+            mode: Mode::Static,
+            undo: UndoMode::None,
+        });
+        w.step(FIXED_DT);
+        let c = ((g - w.terrain.origin) * 100.0).floor().as_ivec3();
+        let mut host = WorldGrains::new(&mut w);
+        let (mut rng, mut seen) = (tp_math::Mulberry32::new(3), [0usize; 4]);
+        for i in 0..60_000 {
+            let mut r = |n: i32| (rng.next_f64() * f64::from(n)) as i32;
+            // (one in ten far off: unloaded columns)
+            let wide = if i % 10 == 0 { 40_000 } else { 320 };
+            let (x, y, z, most) = (c.x + r(wide) - wide / 2, c.y + 20 - r(400), c.z + r(wide) - wide / 2, 1 + r(96));
+            let want = (1..=most).take_while(|j| host.get(None, x, y - j, z) != 0).count() as i32;
+            assert_eq!(host.solid_run(None, x, y, z, most), want, "under {x}, {y}, {z}, {most} at most");
+            seen[if want == 0 { 0 } else if want < 16 { 1 } else if want < most { 2 } else { 3 }] += 1;
+        }
+        assert!(seen.iter().all(|n| *n > 100), "nothing under, a little, much, all asked: {seen:?}");
+    }
 }
