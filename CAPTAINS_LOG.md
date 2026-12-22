@@ -7308,4 +7308,9 @@ the whole branch in turn, twice; mean of a command, then the longest whole frame
 - A blast still takes one step its 126 ms: its columns made, its carving, its islands. More threads do not bring it under a frame; spreading it over steps on
   a counted budget would.
 - The core crates build for wasm32: rayon on the native targets alone, one after the other there.
-- Tests: `broad_cuts.rs` (a gallery, a blade and blasts against the same cells taken one at a time), the terrain's own, its oracles. No whole suite yet.
+- What comes loose is the same as before, piece by piece, for the gallery and the blasts. The blade's three pieces have the same cells but come to rest 1 mm to 24 cm apart: main made
+  80 columns the blade's box held and the blade never touched, with 15 bushes on them; they are not made any more.
+- A server and its client hold the same ground after each of the three, once what waited is sent and the scree has settled (some 25 s after a blast).
+- Tests: `broad_cuts.rs` (a gallery, a blade and blasts against the same cells taken one at a time), the terrain's own, its oracles. Whole suite with debug assertions: 858 passed,
+  2 failed, both on main too: `a_skirt_stays_down_behind_who_crouches` (6 times in 6), and on a loaded machine
+  `a_clients_character_goes_over_a_low_obstacle_as_its_server_has_it` (6 in 24 on main, 4 in 12 here; none in 12 when alone).
