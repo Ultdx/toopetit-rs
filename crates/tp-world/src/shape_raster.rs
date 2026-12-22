@@ -22,6 +22,9 @@ pub struct ShapeRaster<'a> {
     /// The volume's axes in the world, a cell long.
     axes: [DVec3; 3],
     kind: Kind,
+    /// The centre of the cell at the frame's corner.
+    first: DVec3,
+    rows: Rows,
     /// What the arithmetic may be wrong by at these places (m).
     slack: f64,
 }
@@ -31,6 +34,21 @@ enum Kind {
     Slabs { lo: DVec3, hi: DVec3 },
     /// Across `n` (a unit, or zero: a ball) no further than `t`, around it no further than `w`.
     Disc { center: DVec3, n: DVec3, w: f64, t: f64 },
+}
+
+/// What every row shares: they all go one way.
+enum Rows {
+    /// The way is not fit for the short cut (along the disc's face or its axis), or the shape has none.
+    Any,
+    Ball { inv: f64 },
+    Disc { un: f64, along: DVec3, inv: f64 },
+}
+
+/// The whole numbers `>= a` and `<= b`, `a` and `b` between -1 and the length of a row. (`ceil` is a call where the processor is not said.)
+fn whole_between(a: f64, b: f64, most: i32) -> Option<(i32, i32)> {
+    let up = a as i32 + i32::from(a > f64::from(a as i32));
+    let (a, b) = (if a <= 0.0 { 0 } else { up }, if b < 0.0 { return None } else { (b as i32).min(most) });
+    (a <= b).then_some((a, b))
 }
 
 /// Where `a s² + 2 b s + c ≤ 0`.
@@ -77,14 +95,28 @@ impl<'a> ShapeRaster<'a> {
                 t: half_thickness_m,
             },
         };
+        let axes = [DVec3::X, DVec3::Y, DVec3::Z].map(|a| rotation * a * VOXEL_SIZE_M);
+        let u = axes[0];
+        let rows = match kind {
+            Kind::Ball { .. } => Rows::Ball { inv: 1.0 / u.length_squared() },
+            Kind::Disc { n, .. } => {
+                let un = u.dot(n);
+                let along = u - n * un;
+                let a = along.length_squared();
+                if un.abs() > 1e-9 && a > 1e-12 { Rows::Disc { un, along, inv: 1.0 / a } } else { Rows::Any }
+            }
+            Kind::Slabs { .. } => Rows::Any,
+        };
         let (lo, hi) = crate::transactions::shape_world_aabb(shape);
         let far = origin.abs().max_element().max(lo.abs().max_element()).max(hi.abs().max_element());
         Self {
             shape,
             origin,
             rotation,
-            axes: [DVec3::X, DVec3::Y, DVec3::Z].map(|a| rotation * a * VOXEL_SIZE_M),
+            axes,
             kind,
+            first: origin + rotation * DVec3::splat(0.5 * VOXEL_SIZE_M),
+            rows,
             slack: 1e-8 + 1e-13 * far,
         }
     }
@@ -146,16 +178,49 @@ impl<'a> ShapeRaster<'a> {
         if !self.sound() {
             return ask(x0, x1);
         }
-        let (p, u) = (self.centre_of(IVec3::new(x0, y, z)), self.axes[0]);
-        let most = f64::from(x1 - x0);
-        let (a, b) = self.line(p, u, self.slack)?;
-        let (a, b) = (a.max(0.0).ceil(), b.min(most).floor());
-        if a > b {
-            return None;
-        }
-        // (the cells at both ends, sure when the shape a hair smaller holds them too)
-        let sure = self.line(p, u, -self.slack).is_some_and(|(s, e)| s <= a && b <= e);
-        let (a, b) = (x0 + a as i32, x0 + b as i32);
+        let p = self.first + self.axes[0] * f64::from(x0) + self.axes[1] * f64::from(y) + self.axes[2] * f64::from(z);
+        let (most, wide) = (f64::from(x1 - x0), self.slack);
+        // (the row in the shape a hair larger, then in it a hair smaller: a cell between the two is asked)
+        let ((a, b), sure) = match (&self.kind, &self.rows) {
+            (Kind::Ball { center, r }, Rows::Ball { inv }) => {
+                let d = p - *center;
+                let (m, dd) = (-d.dot(self.axes[0]) * inv, d.length_squared());
+                let half = |r: f64| {
+                    let h = m * m - (dd - r * r) * inv;
+                    (h >= 0.0 && r >= 0.0).then(|| h.sqrt())
+                };
+                let h = half(r + wide)?;
+                let (a, b) = whole_between((m - h).clamp(-1.0, most + 1.0), (m + h).clamp(-1.0, most + 1.0), x1 - x0)?;
+                ((a, b), half(r - wide).is_some_and(|h| m - h <= f64::from(a) && f64::from(b) <= m + h))
+            }
+            (Kind::Disc { center, n, w, t }, Rows::Disc { un, along, inv }) => {
+                let d = p - *center;
+                let dn = d.dot(*n);
+                let (mid, slab) = (-dn / un, t / un.abs());
+                let e = wide / un.abs();
+                if slab + e < 0.0 || mid + slab + e < 0.0 || mid - slab - e > most {
+                    return None;
+                }
+                let d = d - *n * dn;
+                let (m, dd) = (-d.dot(*along) * inv, d.length_squared());
+                let half = |w: f64| {
+                    let h = m * m - (dd - w * w) * inv;
+                    (h >= 0.0 && w >= 0.0).then(|| h.sqrt())
+                };
+                let h = half(w + wide)?;
+                let (from, to) = ((m - h).max(mid - slab - e), (m + h).min(mid + slab + e));
+                let (a, b) = whole_between(from.clamp(-1.0, most + 1.0), to.clamp(-1.0, most + 1.0), x1 - x0)?;
+                let (fa, fb) = (f64::from(a), f64::from(b));
+                ((a, b), mid - slab + e <= fa && fb <= mid + slab - e && half(w - wide).is_some_and(|h| m - h <= fa && fb <= m + h))
+            }
+            _ => {
+                let u = self.axes[0];
+                let (from, to) = self.line(p, u, wide)?;
+                let (a, b) = whole_between(from.clamp(-1.0, most + 1.0), to.clamp(-1.0, most + 1.0), x1 - x0)?;
+                ((a, b), self.line(p, u, -wide).is_some_and(|(s, e)| s <= f64::from(a) && f64::from(b) <= e))
+            }
+        };
+        let (a, b) = (x0 + a, x0 + b);
         if sure { Some((a, b)) } else { ask(a, b) }
     }
 

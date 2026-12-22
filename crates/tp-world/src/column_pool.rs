@@ -490,11 +490,6 @@ impl ColumnPool {
         self.carved.try_recv().ok()
     }
 
-    /// Block until one wall-brick crater carve batch arrives.
-    pub(crate) fn wait_carved(&mut self) -> Option<Carved> {
-        self.carved.recv().ok()
-    }
-
     /// Ask a worker thread for `snow_bricks(cx, cz, y_base, height)` at the current snow state (`chunk-pool.ts:160`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn ask_snow_bricks(

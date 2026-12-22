@@ -396,20 +396,38 @@ fn remove_from_brick(
         out.whole.push((out.cells.len(), at));
         return u64::from(vol.clear_whole(key));
     }
-    let from = out.cells.len();
+    let uniform = brick.is_none();
+    let (mut rows, mut n) = ([(0i32, 0i32, 0i32, 0i32); 256], 0);
     for y in lo.y..=hi.y {
         for z in lo.z..=hi.z {
-            let Some((a, b)) = (if whole { Some((lo.x, hi.x)) } else { raster.row(lo.x, hi.x, y, z) }) else { continue };
-            match brick {
-                None => out.cells.extend((a..=b).map(|x| IVec3::new(x, y, z))),
-                Some(v) => {
-                    let row = Brick::index(0, (y & 15) as usize, (z & 15) as usize);
-                    out.cells.extend((a..=b).filter(|x| allowed(v.cells[row + (x & 15) as usize])).map(|x| IVec3::new(x, y, z)));
-                }
+            if let Some((a, b)) = if whole { Some((lo.x, hi.x)) } else { raster.row(lo.x, hi.x, y, z) } {
+                rows[n] = (a, b, y, z);
+                n += 1;
             }
         }
     }
-    vol.clear_cells(&out.cells[from..]) as u64
+    if n == 0 {
+        return 0;
+    }
+    u64::from(vol.clear_in(key, |cells| {
+        let from = out.cells.len();
+        for &(a, b, y, z) in &rows[..n] {
+            let row = Brick::index(0, (y & 15) as usize, (z & 15) as usize) as i32 - at.x;
+            let part = &mut cells[(row + a) as usize..=(row + b) as usize];
+            if uniform {
+                part.fill(0);
+                out.cells.extend((a..=b).map(|x| IVec3::new(x, y, z)));
+            } else {
+                for (x, m) in (a..).zip(part) {
+                    if allowed(*m) {
+                        *m = 0;
+                        out.cells.push(IVec3::new(x, y, z));
+                    }
+                }
+            }
+        }
+        (out.cells.len() - from) as u32
+    }))
 }
 
 /// Apply a [`ModifyShape`] + [`ModifyOp`] to a single volume positioned at `(origin, rotation)`.

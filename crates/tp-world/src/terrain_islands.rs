@@ -10,7 +10,7 @@
 use std::rc::Rc;
 
 use glam::IVec3;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use tp_voxel::{BRICK_CELLS, BrickKey, NodeContent, SparseVolume};
 
 use crate::taken::{Run, Taken};
@@ -353,6 +353,54 @@ fn face_seeds() -> &'static [(usize, usize)] {
 }
 
 impl<'a, V: IslandView<'a>> Searches<'_, 'a, V> {
+    /// The edited bricks an edit's cells are in and those beside them, which the seeds all read, labelled side by side: half the search's
+    /// time after a long cut. What a brick's parts are depends on its cells alone.
+    fn label_ahead(&mut self, removed: &Taken) {
+        let (mut met, mut last) = (FxHashSet::default(), IVec3::MAX);
+        let mut list: Vec<(IVec3, Cells<'a>)> = Vec::new();
+        let mut near = |s: &mut Self, at: IVec3| {
+            for d in std::iter::once(IVec3::ZERO).chain(OFFSETS.map(IVec3::from_array)) {
+                if met.insert(at + d) {
+                    let cells = s.view.cells(at + d);
+                    if matches!(cells, Cells::Each(_)) && s.view.edited(at + d) {
+                        list.push((at + d, cells));
+                    }
+                }
+            }
+        };
+        for run in removed.runs() {
+            match run {
+                Run::Whole(o) => near(self, o >> 4),
+                Run::Cells(cells) => {
+                    for &c in cells {
+                        if c >> 4 != last {
+                            last = c >> 4;
+                            near(self, last);
+                        }
+                    }
+                }
+            }
+        }
+        // (a dig's few bricks: labelled as they are read)
+        if list.len() < 64 {
+            return;
+        }
+        // (rayon on the native targets only: the core crates build for wasm32)
+        #[cfg(not(target_arch = "wasm32"))]
+        let parts: Vec<Parts> = {
+            use rayon::prelude::*;
+            list.par_iter().with_min_len(16).map_init(Runs::default, |w, (_, cells)| Parts::of(cells, w)).collect()
+        };
+        #[cfg(target_arch = "wasm32")]
+        let parts: Vec<Parts> = {
+            let mut w = Runs::default();
+            list.iter().map(|(_, cells)| Parts::of(cells, &mut w)).collect()
+        };
+        for ((at, cells), parts) in list.into_iter().zip(parts) {
+            self.bricks.insert(at, Brick { cells, parts: Some(Rc::new(parts)) });
+        }
+    }
+
     /// A search started at the matter beside each of the `removed` cells.
     fn seed_cells(&mut self, removed: impl Iterator<Item = IVec3>, reached: &mut Option<(IVec3, u16)>) {
         // (the removed cells' brick and the last one read across a face)
@@ -430,6 +478,7 @@ pub fn terrain_islands<'a, V: IslandView<'a>>(view: &mut V, removed: &Taken) -> 
         runs: Runs::default(),
         held: false,
     };
+    s.label_ahead(removed);
     // (the last node reached kept aside: the removed cells come brick by brick)
     let mut reached = None;
     for run in removed.runs() {

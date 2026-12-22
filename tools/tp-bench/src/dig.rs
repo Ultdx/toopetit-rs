@@ -10,6 +10,9 @@
 //!
 //! `tp-bench dig [--cases=tunnel,shock,blade] [--cpu | --net] [--strokes=24] [--every=12] [--after=120] [--scale=1] [--csv=path]
 //! [--shots=folder] [--width=1280] [--height=720] [--rounds=1]`
+//!
+//! `--cpu --pool=N`: with the threads that make a game's columns (0: as many as a game has), which are there when it is drawn. What they
+//! bring, and when, changes from one run to the next: without them, two runs are the same.
 
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
@@ -255,11 +258,14 @@ fn step_parts(w: &VoxelWorld, islands_before: bool) -> [f64; 4] {
     [s.step_ms, islands, s.granular_ms, (s.step_ms - islands - s.granular_ms).max(0.0)]
 }
 
-/// The world alone: no card, no thread, the same at each run.
+/// The world alone: no card, no thread unless `--pool`, the same at each run.
 fn run_world(case: Case, loaded: &LoadedScene, args: &[String], after: usize) -> Report {
     let mut w = VoxelWorld::from_loaded_scene(loaded);
     (w.blast_loose, w.granular_flow, w.terrain.snow_on_edits) = (0.1, true, true);
     let at = DVec3::from_array(loaded.description.camera.as_ref().unwrap().target);
+    if let Some(n) = flag_value(args, "pool").and_then(|n| n.parse().ok()) {
+        w.terrain.start_pool(n);
+    }
     warm(&mut w, at);
     let script = Script::new(case, loaded, &w, args);
     let mut r = Report::new();

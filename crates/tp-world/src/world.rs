@@ -2299,43 +2299,50 @@ impl VoxelWorld {
             let side = crate::terrain_stream::COL_SIDE;
             let raster = crate::shape_raster::ShapeRaster::new(&shape, self.terrain.origin, DQuat::IDENTITY);
             let heights = [wlo.y, whi.y].map(|y| ((y - self.terrain.origin.y) / tp_voxel::VOXEL).floor() as i32);
+            let mut keys: Vec<(i32, i32)> = Vec::new();
             for cz in cz0..=cz1 {
                 for cx in cx0..=cx1 {
                     // (a blade's or a ball's box holds columns it never touches: not made, not copied, not marked)
                     let lo = IVec3::new(cx * side, heights[0], cz * side);
-                    if !raster.meets(lo, IVec3::new(lo.x + side - 1, heights[1], lo.z + side - 1)) {
-                        continue;
-                    }
-                    let col = self.terrain.ensure_column(cx, cz, self.tick);
-                    let origin = col.world_origin();
-                    let rev_after = col.revision.wrapping_add(1);
-                    // (the cells it takes: where the terrain's islands are looked for, `terrain_islands`)
-                    let mut taken = Taken::default();
-                    let n = apply_shape_to_volume(
-                        TargetVolume::Column(cx, cz),
-                        col.volume_mut(),
-                        origin,
-                        DQuat::IDENTITY,
-                        &shape,
-                        op,
-                        material,
-                        only_materials,
-                        record_deltas.then_some(&mut deltas),
-                        rev_after,
-                        (op == ModifyOp::Remove).then_some(&mut taken),
-                    );
-                    self.terrain_taken.append(taken, IVec3::new(cx * side, col.y_min_cm, cz * side));
-                    if n > 0 {
-                        report.cells_changed += n;
-                        report.columns_touched += 1;
-                        self.terrain.mark_written((cx, cz));
-                        if op == ModifyOp::Remove {
-                            self.support_regions.push(SupportRegion { support: RestsOn::Terrain, lo: wlo, hi: whi });
-                        }
+                    if raster.meets(lo, IVec3::new(lo.x + side - 1, heights[1], lo.z + side - 1)) {
+                        keys.push((cx, cz));
                     }
                 }
             }
-
+            self.terrain.ensure_columns(&keys, self.tick);
+            // (each column cut on its own, side by side; what they took is put together in their order)
+            let cut = |col: &mut crate::terrain_stream::TerrainColumn| {
+                let (origin, rev_after) = (col.world_origin(), col.revision.wrapping_add(1));
+                let mut deltas = Vec::new();
+                // (the cells it takes: where the terrain's islands are looked for, `terrain_islands`)
+                let mut taken = Taken::default();
+                let n = apply_shape_to_volume(
+                    TargetVolume::Column(col.cx, col.cz),
+                    col.volume_mut(),
+                    origin,
+                    DQuat::IDENTITY,
+                    &shape,
+                    op,
+                    material,
+                    only_materials,
+                    record_deltas.then_some(&mut deltas),
+                    rev_after,
+                    (op == ModifyOp::Remove).then_some(&mut taken),
+                );
+                (n, deltas, taken, col.y_min_cm)
+            };
+            for (&key, (n, parts, taken, base)) in keys.iter().zip(self.terrain.each_column(&keys, cut)) {
+                deltas.extend(parts);
+                self.terrain_taken.append(taken, IVec3::new(key.0 * side, base, key.1 * side));
+                if n > 0 {
+                    report.cells_changed += n;
+                    report.columns_touched += 1;
+                    self.terrain.mark_written(key);
+                    if op == ModifyOp::Remove {
+                        self.support_regions.push(SupportRegion { support: RestsOn::Terrain, lo: wlo, hi: whi });
+                    }
+                }
+            }
         }
 
         if record_deltas && !deltas.is_empty() {
@@ -2793,6 +2800,7 @@ impl VoxelWorld {
             // bricks are carved and emitted via `take_terrain_edits()`.
             let (cx0, cz0) = self.terrain.col_coords(center.x - reach, center.z - reach);
             let (cx1, cz1) = self.terrain.col_coords(center.x + reach, center.z + reach);
+            let mut missing = Vec::new();
             for cz in cz0..=cz1 {
                 for cx in cx0..=cx1 {
                     if !self.terrain.columns.contains_key(&(cx, cz)) {
@@ -2804,11 +2812,12 @@ impl VoxelWorld {
                             self.terrain.origin.y + 0.5
                         };
                         if center.y - reach <= top_est {
-                            let _ = self.terrain.ensure_column(cx, cz, self.tick);
+                            missing.push((cx, cz));
                         }
                     }
                 }
             }
+            self.terrain.ensure_columns(&missing, self.tick);
             let sphere = crate::terrain_stream::FitShape::Sphere {
                 centre: center,
                 radius: reach,

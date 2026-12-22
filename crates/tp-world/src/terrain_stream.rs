@@ -1944,8 +1944,8 @@ impl TerrainStream {
         let snow_ref = &self.snow;
         let snow_was = self.snow_was;
         let origin = self.origin;
-        let make = |job: &mut Option<TerrainChunkJob>,
-                    (cx, cz, shallow, copy): &(i32, i32, bool, Option<(Arc<ColumnCopy>, bool)>)| match copy {
+        let ground = |job: &mut Option<TerrainChunkJob>,
+                      (cx, cz, shallow, copy): &(i32, i32, bool, Option<(Arc<ColumnCopy>, bool)>)| match copy {
             Some((c, back)) => Self::column_from_copy(
                 c,
                 origin,
@@ -1968,8 +1968,15 @@ impl TerrainStream {
                 tick,
             ),
         };
+        // (its plants with it, as the column threads make them: placed in the step, a hundred columns' took a tenth of a second)
+        let grows = gen_cfg.is_some_and(|c| c.spec.scatter.as_deref().is_some_and(|s| !s.is_empty()));
+        type Built = (TerrainColumn, Option<Vec<ScatterInstance>>);
+        let make = |job: &mut Option<TerrainChunkJob>, ask: &(i32, i32, bool, Option<(Arc<ColumnCopy>, bool)>)| -> Built {
+            let col = ground(job, ask);
+            (col, job.as_mut().filter(|_| grows).map(|j| j.instances(ask.0, ask.1, None)))
+        };
         #[cfg(not(target_arch = "wasm32"))]
-        let built: Vec<TerrainColumn> = if asks.len() <= 1 {
+        let built: Vec<Built> = if asks.len() <= 1 {
             let mut job = self.sync_job.take().or_else(|| {
                 gen_cfg.map(|c| Self::new_job(c, palette_ref, parts, snow_ref, snow_was, oracle_craters_ref))
             });
@@ -1989,7 +1996,7 @@ impl TerrainStream {
                 .collect()
         };
         #[cfg(target_arch = "wasm32")]
-        let built: Vec<TerrainColumn> = {
+        let built: Vec<Built> = {
             let mut job = self.sync_job.take().or_else(|| {
                 gen_cfg.map(|c| Self::new_job(c, palette_ref, parts, snow_ref, snow_was, oracle_craters_ref))
             });
@@ -2003,8 +2010,12 @@ impl TerrainStream {
         let n_legacy = self.craters.len();
         let n_oracle = self.crater_field.len();
         let mut count = 0;
-        for col in built {
-            count += self.integrate(col, n_legacy, n_oracle, tick) as usize;
+        for (col, plants) in built {
+            let key = (col.cx, col.cz);
+            if self.integrate(col, n_legacy, n_oracle, tick) {
+                count += 1;
+                self.placed.extend(plants.map(|list| (key, list)));
+            }
         }
         count
     }
@@ -2052,6 +2063,33 @@ impl TerrainStream {
         let col = self.columns.get_mut(&key).unwrap();
         col.last_touch_tick = tick;
         col
+    }
+
+    /// [`Self::ensure_column`] of each of `keys`, those missing made side by side: a blast at the edge of what is loaded made a hundred
+    /// of them one after the other, half its time.
+    pub fn ensure_columns(&mut self, keys: &[(i32, i32)], tick: u64) {
+        let missing: Vec<(i32, i32, bool)> = keys.iter().filter(|k| !self.columns.contains_key(k)).map(|k| (k.0, k.1, false)).collect();
+        if missing.len() > 3 && self.gen_cfg.is_some() {
+            self.build_now(&missing, tick);
+        }
+        for &(cx, cz, _) in &missing {
+            self.ensure_column(cx, cz, tick);
+        }
+    }
+
+    /// `f` over the loaded columns `keys`, on several threads when there are several; what it answers in the order of `keys`.
+    pub(crate) fn each_column<R: Send>(&mut self, keys: &[(i32, i32)], f: impl Fn(&mut TerrainColumn) -> R + Sync) -> Vec<R> {
+        let rank: FxHashMap<(i32, i32), usize> = keys.iter().enumerate().map(|(i, &k)| (k, i)).collect();
+        let mut cols: Vec<(usize, &mut TerrainColumn)> = self.columns.iter_mut().filter_map(|(k, c)| rank.get(k).map(|&i| (i, c))).collect();
+        cols.sort_unstable_by_key(|c| c.0);
+        assert_eq!(cols.len(), keys.len(), "every column asked for is loaded, once");
+        // (rayon on the native targets only: the core crates build for wasm32)
+        #[cfg(not(target_arch = "wasm32"))]
+        if cols.len() > 3 {
+            use rayon::prelude::*;
+            return cols.into_par_iter().with_max_len(1).map(|(_, c)| f(c)).collect();
+        }
+        cols.into_iter().map(|(_, c)| f(c)).collect()
     }
 
     /// Unload a single column (`terrain.ts:unload`), keeping its edits, its generated copy and its render backlog, recording it in `left`
@@ -2167,12 +2205,9 @@ impl TerrainStream {
 
     /// Carve a newly added oracle crater `crater_index` into all touched loaded columns (and deepen any
     /// touched shallow column in place first).
-    /// - When `use_pool` is true and a [`ColumnPool`] is active, wall bricks go to worker threads in
-    ///   batches of `CARVE_BATCH = 256` with `brick_sum` verification (`craterStepPool`), carving all
-    ///   columns of the blast side-by-side.
-    /// - When `use_pool` is true without a pool on native, wall-brick batches run in parallel via `rayon`
-    ///   using the exact same `carve_bricks` + checksum + face-scan pipeline.
-    /// - When `use_pool` is false (or on `wasm32`), carves locally via `crater_here`.
+    /// - When `use_pool` is true, the columns are carved side by side via `rayon`, each through the batched pipeline
+    ///   (`craterStepPool`: `carve_bricks`, `brick_sum` verification, face scan).
+    /// - When `use_pool` is false, one after the other via `crater_here`: the same cells.
     /// Returns `(total_removed_cells, per_column_surface_seeds)`.
     #[allow(clippy::too_many_arguments)]
     pub fn carve_oracle_blast(
@@ -2237,81 +2272,40 @@ impl TerrainStream {
             }
         }
 
+        // (each column on its own, side by side: its walls carved, its bricks written, its surface looked at. By rayon and not by the
+        // threads that make the columns: a blast waited there behind the columns asked before it)
+        let (craters, palette) = (&self.crater_field, &*self.palette);
+        let carve = |job: &mut CraterJob, col: &mut TerrainColumn| {
+            if !use_pool {
+                job.crater_here(col, craters, palette, f64::INFINITY);
+                return;
+            }
+            let mut tasks: Vec<(u64, tp_scene::CarveTask)> = Vec::new();
+            job.crater_step_with(col, craters, palette, f64::INFINITY, |batch, task| tasks.push((batch, task)));
+            for (batch, task) in tasks {
+                job.deliver_batch(batch, Some(tp_scene::carve_bricks(task, palette)));
+            }
+            job.crater_step_with(col, craters, palette, f64::INFINITY, |_, _| {});
+            debug_assert!(job.done, "column {:?} carved whole", job.col_key);
+        };
+        let rank: FxHashMap<(i32, i32), usize> = jobs.iter().enumerate().map(|(i, j)| (j.1.col_key, i)).collect();
+        let mut cols: Vec<(usize, &mut TerrainColumn)> = self.columns.iter_mut().filter_map(|(k, c)| rank.get(k).map(|&i| (i, c))).collect();
+        cols.sort_unstable_by_key(|c| c.0);
+        debug_assert_eq!(jobs.len(), cols.len(), "each job its column, loaded");
+        // (rayon on the native targets only: the core crates build for wasm32)
         #[cfg(not(target_arch = "wasm32"))]
-        if use_pool && self.pool.is_some() {
-            // Pass 0: dispatch all wall-brick batches across ALL columns side-by-side to ColumnPool workers.
-            let mut in_flight_total = 0usize;
-            for (job_id, job) in &mut jobs {
-                let col = self.columns.get_mut(&job.col_key).unwrap();
-                let pool = self.pool.as_mut().unwrap();
-                job.crater_step_with(col, &self.crater_field, &self.palette, f64::INFINITY, |batch_id, task| {
-                    if pool.ask_carve(*job_id, batch_id, task) {
-                        in_flight_total += 1;
-                    }
-                });
-            }
-            // Wait for all worker batches to return and route each to its column job.
-            let job_idx_by_id: FxHashMap<u64, usize> =
-                jobs.iter().enumerate().map(|(i, (id, _))| (*id, i)).collect();
-            while in_flight_total > 0 {
-                let Some(reply) = self.pool.as_mut().unwrap().wait_carved() else {
-                    break;
-                };
-                if let Some(&idx) = job_idx_by_id.get(&reply.job_id) {
-                    jobs[idx].1.deliver_batch(reply.batch_id, reply.result);
-                    in_flight_total -= 1;
-                } else {
-                    self.pending_carve_replies.push_back(reply);
-                }
-            }
-            // Finalize every column job (swap bricks, retry modified, empty INSIDE, scan faces).
-            for (_, job) in &mut jobs {
-                let col = self.columns.get_mut(&job.col_key).unwrap();
-                job.crater_step_with(col, &self.crater_field, &self.palette, f64::INFINITY, |_, _| {});
-            }
-        } else if use_pool {
-            // Synchronous native without ColumnPool: collect all CARVE_BATCH tasks across all columns
-            // and carve them in parallel with rayon using the exact same `carve_bricks` pipeline!
-            use rayon::prelude::*;
-            let mut tasks: Vec<(usize, u64, tp_scene::CarveTask)> = Vec::new();
-            for (idx, (_, job)) in jobs.iter_mut().enumerate() {
-                let col = self.columns.get_mut(&job.col_key).unwrap();
-                job.crater_step_with(col, &self.crater_field, &self.palette, f64::INFINITY, |batch_id, task| {
-                    tasks.push((idx, batch_id, task));
-                });
-            }
-            let palette_ref = &*self.palette;
-            let results: Vec<(usize, u64, tp_scene::CarveResult)> = if tasks.len() <= 1 {
-                tasks
-                    .into_iter()
-                    .map(|(idx, bid, t)| (idx, bid, tp_scene::carve_bricks(t, palette_ref)))
-                    .collect()
-            } else {
-                tasks
-                    .into_par_iter()
-                    .map(|(idx, bid, t)| (idx, bid, tp_scene::carve_bricks(t, palette_ref)))
-                    .collect()
-            };
-            for (idx, bid, res) in results {
-                jobs[idx].1.deliver_batch(bid, Some(res));
-            }
-            for (_, job) in &mut jobs {
-                let col = self.columns.get_mut(&job.col_key).unwrap();
-                job.crater_step_with(col, &self.crater_field, &self.palette, f64::INFINITY, |_, _| {});
+        let side_by_side = use_pool && jobs.len() > 3;
+        #[cfg(target_arch = "wasm32")]
+        let side_by_side = false;
+        if side_by_side {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                use rayon::prelude::*;
+                jobs.par_iter_mut().zip(cols).with_max_len(1).for_each(|((_, job), (_, col))| carve(job, col));
             }
         } else {
-            for (_, job) in &mut jobs {
-                let col = self.columns.get_mut(&job.col_key).unwrap();
-                job.crater_here(col, &self.crater_field, &self.palette, f64::INFINITY);
-            }
-        }
-
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = use_pool;
-            for (_, job) in &mut jobs {
-                let col = self.columns.get_mut(&job.col_key).unwrap();
-                job.crater_here(col, &self.crater_field, &self.palette, f64::INFINITY);
+            for ((_, job), (_, col)) in jobs.iter_mut().zip(cols) {
+                carve(job, col);
             }
         }
 
@@ -2550,14 +2544,18 @@ impl TerrainStream {
         let (cx0, cz0) = self.col_coords(lo.x, lo.z);
         let (cx1, cz1) = self.col_coords(hi.x, hi.z);
 
-        let mut plans: Vec<((i32, i32), i32, i32)> = Vec::new();
+        let mut met: Vec<((i32, i32), (f64, f64))> = Vec::new();
         for cz in cz0..=cz1 {
             for cx in cx0..=cx1 {
                 let x0 = self.origin.x + cx as f64 * COL_SIZE_M;
                 let z0 = self.origin.z + cz as f64 * COL_SIZE_M;
-                let Some((y_lo, y_hi)) = shape.reach(x0, x0 + COL_SIZE_M, z0, z0 + COL_SIZE_M) else {
-                    continue;
-                };
+                met.extend(shape.reach(x0, x0 + COL_SIZE_M, z0, z0 + COL_SIZE_M).map(|y| ((cx, cz), y)));
+            }
+        }
+        self.ensure_columns(&met.iter().map(|m| m.0).collect::<Vec<_>>(), tick);
+        let mut plans: Vec<((i32, i32), i32, i32)> = Vec::new();
+        {
+            for ((cx, cz), (y_lo, y_hi)) in met {
                 let col = self.ensure_column(cx, cz, tick);
                 let base = col.y_min_cm;
                 let ny = col.volume.dims.y;

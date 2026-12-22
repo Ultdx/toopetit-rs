@@ -552,6 +552,20 @@ impl SparseVolume {
 
     /// Cells `run`, all in brick `key` and inside, set to air (see [`Self::clear_cells`]).
     fn clear_run(&mut self, key: BrickKey, run: &[IVec3]) -> usize {
+        self.clear_in(key, |cells| {
+            let mut k = 0u32;
+            for c in run {
+                let cell = &mut cells[Brick::index((c.x & 15) as usize, (c.y & 15) as usize, (c.z & 15) as usize)];
+                k += u32::from(*cell != 0);
+                *cell = 0;
+            }
+            k
+        }) as usize
+    }
+
+    /// Cells of brick `key` set to air by `take`, which answers how many held matter: the volume left as [`Self::clear_cells`] leaves it.
+    /// A uniform brick is detailed first: `take` must then take one of its cells.
+    pub fn clear_in(&mut self, key: BrickKey, take: impl FnOnce(&mut [u8; BRICK_CELLS]) -> u32) -> u32 {
         if !self.bricks.contains_key(&key) {
             let u = self.uniform_at(key);
             if u == 0 {
@@ -561,14 +575,7 @@ impl SparseVolume {
         }
         let before = self.brick_count(key);
         let Some(b) = self.bricks.get_mut(&key) else { return 0 };
-        let mut k = 0u32;
-        for c in run {
-            let idx = Brick::index((c.x & 15) as usize, (c.y & 15) as usize, (c.z & 15) as usize);
-            if b.cells[idx] != 0 {
-                b.cells[idx] = 0;
-                k += 1;
-            }
-        }
+        let k = take(&mut b.cells);
         if k == 0 {
             return 0;
         }
@@ -588,7 +595,7 @@ impl SparseVolume {
                 d.bump(key);
             }
         }
-        k as usize
+        k
     }
 
     /// Uniform brick `key` emptied, the volume left as [`Self::clear_cells`] of its 4096 cells leaves it. The cells that held matter.

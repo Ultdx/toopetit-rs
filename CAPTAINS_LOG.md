@@ -7284,3 +7284,28 @@ A shader edited now rebuilds `tp-game` (not `tp-render`). Test: `shaders_not_tho
 **The language chosen in Steam for the game** (`tp_net::steam::game_language`, `tp_game::steam_language`, `GameContext::steam_language`): Steam's
 own code as it gives it (`"french"`, `"schinese"`…), none without Steam or with an empty one; each game maps it to its own. It takes the one
 client of the process, which the networking uses after. Without the `steam` feature: `tp_game::steam_language` is `None`, `tp_net::steam` absent.
+
+## Large cuts and blasts
+
+A gallery dug 1.2 m at a time, twelve blasts of 2.5 to 4 m in a row and a blade 12 m wide drawn through a forest (`tp-bench dig`, `--cpu` without a card), the
+ground after each compared cell by cell with that of before (a digest of every column: the same in all three). Measured on a calm machine, main, the first change,
+the whole branch in turn, twice; mean of a command, then the longest whole frame, ms:
+
+| | main | cuts by spans and whole bricks | and columns side by side |
+| --- | --- | --- | --- |
+| gallery | 58 / 161 | 18.5 / 97 | **8.5 / 92** |
+| blasts | 202 / 458 | 203 / 380 | **126 / 275** |
+| blade | 881 / 1206 | 70 / 169 | **46 / 138** |
+
+- A cut is convex: each row of cells is one span, told once for the row (`shape_raster.rs`). A brick wholly inside is dropped as a brick, its cells never listed
+  (`Taken`: whole bricks, then the cells of the others), and what reads the cells taken (islands, water, loose matter, undo) reads them as runs.
+- The columns a cut meets are cut side by side (`TerrainStream::each_column`), the edited bricks beside it labelled so before the islands' search reads them.
+- A blast's columns are made, carved, written and looked at each on its own by rayon. They went through the threads that make the columns, behind what was
+  asked there before.
+- Compared on a solid block, from cells of 1 cm down to 1 mm (`tp-bench fine`; the surface 100 times larger, the volume 1000): cell by cell costs a ball of 40 cm
+  970 times more, spans and whole bricks 160, nested blocks of 16, 64 and 256 cells 110 (a prototype: another format for the physics, the image, the
+  network and the saves). A cut kept as its shape and made into bricks when read weighs some 60 bytes at any size, 16 to 58 microseconds a brick.
+- A blast still takes one step its 126 ms: its columns made, its carving, its islands. More threads do not bring it under a frame; spreading it over steps on
+  a counted budget would.
+- The core crates build for wasm32: rayon on the native targets alone, one after the other there.
+- Tests: `broad_cuts.rs` (a gallery, a blade and blasts against the same cells taken one at a time), the terrain's own, its oracles. No whole suite yet.
