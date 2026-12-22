@@ -6,6 +6,9 @@
 //! A friend is invited ([`friends`], [`invite`]), or joins a host from its friends' list (the host's rich presence says how): no lobby, the
 //! host's Steam id is all a client needs; [`invited`] gives it to the game that runs, the command line to the one Steam starts.
 //!
+//! The language the player chose in Steam for the game ([`game_language`]) is Steam's own code (`"english"`, `"french"`, `"schinese"`…): each
+//! game maps it to its own.
+//!
 //! At run time Steam's client must be running and logged in, and the game's app id known (`steam_appid.txt` in the working folder, or
 //! 480, Steam's own example's, for development); `steam_api64.dll` (`libsteam_api.so`, `libsteam_api.dylib`) next to the executable.
 
@@ -116,6 +119,20 @@ pub fn invited() -> Option<String> {
     let hub = hub(None).ok()?;
     hub.client.run_callbacks();
     hub.state.lock().unwrap().invited.take()
+}
+
+/// The language the player chose in Steam for this game, Steam's own code as it gives it (`ISteamApps::GetCurrentGameLanguage`: `"english"`,
+/// `"french"`, `"schinese"`…). `None`: Steam not running, its client not opened, or no language told. Opens Steam as [`start`] does if nothing
+/// has yet (the one client of the process, which its networking uses after): Steam not running then, it stays closed to this run, as it does
+/// for the other Steam functions.
+pub fn game_language() -> Option<String> {
+    told(hub(None).ok()?.client.apps().current_game_language())
+}
+
+/// A language Steam tells: none if empty.
+fn told(language: String) -> Option<String> {
+    let language = language.trim();
+    (!language.is_empty()).then(|| language.to_string())
 }
 
 fn hub(app: Option<u32>) -> Result<Arc<Hub>, String> {
@@ -374,5 +391,27 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         println!("a session with oneself: {}", if got.is_some() { "frames came through" } else { "nothing came (expected: Steam has no loopback)" });
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::{game_language, told};
+
+    #[test]
+    fn a_language_steam_tells_is_given_as_it_is_and_none_when_empty() {
+        assert_eq!(told("french".into()).as_deref(), Some("french"));
+        assert_eq!(told("schinese".into()).as_deref(), Some("schinese"));
+        assert_eq!(told(String::new()), None);
+        assert_eq!(told("  ".into()), None);
+    }
+
+    #[test]
+    #[ignore = "opens the Steam client of this computer, if it runs"]
+    fn the_game_language_never_fails() {
+        // (Steam not running: none; running: its code, never empty)
+        if let Some(l) = game_language() {
+            assert!(!l.is_empty());
+        }
     }
 }

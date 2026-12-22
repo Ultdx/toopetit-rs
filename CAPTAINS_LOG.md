@@ -7280,3 +7280,7 @@ the card was lost in the first frames ("Parent device is lost", nothing told bef
 one after the other, then confirmed with one program: without that folder it ran, with it the card was lost. `tp-game`'s `build.rs` stamps the
 engine's shaders (names and text, the lines' ends aside), `tp_game::run` compares those it reads with them at the start and tells it on stderr.
 A shader edited now rebuilds `tp-game` (not `tp-render`). Test: `shaders_not_those_it_was_built_with_are_told`.
+
+**The language chosen in Steam for the game** (`tp_net::steam::game_language`, `tp_game::steam_language`, `GameContext::steam_language`): Steam's
+own code as it gives it (`"french"`, `"schinese"`…), none without Steam or with an empty one; each game maps it to its own. It takes the one
+client of the process, which the networking uses after. Without the `steam` feature: `tp_game::steam_language` is `None`, `tp_net::steam` absent.

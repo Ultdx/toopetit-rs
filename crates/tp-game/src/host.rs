@@ -474,6 +474,10 @@ impl GameContext<'_> {
     pub fn steam_friends(&self) -> Result<Vec<SteamFriend>, String> {
         steam_friends()
     }
+    /// The language the player chose in Steam for this game ([`steam_language`]).
+    pub fn steam_language(&self) -> Option<String> {
+        steam_language()
+    }
     /// Steam friend `id` invited to the game hosted here.
     pub fn steam_invite(&self, id: u64) -> Result<(), String> {
         steam_invite(id)
@@ -1595,6 +1599,9 @@ mod steam {
     pub fn steam_invited() -> Option<String> {
         tp_net::steam::invited()
     }
+    pub fn steam_language() -> Option<String> {
+        tp_net::steam::game_language()
+    }
 }
 
 #[cfg(not(feature = "steam"))]
@@ -1615,8 +1622,18 @@ mod steam {
     pub fn steam_invited() -> Option<String> {
         None
     }
+    pub fn steam_language() -> Option<String> {
+        None
+    }
 }
 use steam::{steam_friends, steam_invite, steam_invited, steam_start};
+
+/// The language the player chose in Steam for this game, Steam's own code (`"english"`, `"french"`, `"schinese"`…: each game maps it to its
+/// own); `None` without Steam running, or a game built without the `steam` feature. Never fails; may be asked before [`run`] (it opens Steam's
+/// client, which the game's networking takes after: `tp_net::steam::game_language`).
+pub fn steam_language() -> Option<String> {
+    steam::steam_language()
+}
 
 /// The server of the world played here: QUIC on `bind` (`0.0.0.0:7777` by default), Steam's P2P with `steam`.
 fn host(scene: &str, bind: Option<&str>, steam: bool, nickname: &str, spawn: (DVec3, f64)) -> Result<tp_net::NetServer, String> {
