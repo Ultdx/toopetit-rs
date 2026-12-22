@@ -2,13 +2,15 @@
 //!
 //! - `tunnel` (`mountains`): a gallery 2.4 m wide bored through rock, half a metre a stroke, the eye behind the face;
 //! - `shock` (`mountains`): blasts of 2.5 m side by side, one every quarter of a second;
+//! - `slices` (`mountains`): a gallery 2 m wide and 2.5 m high cut 10 cm at a time, as a game digs it, every 8 steps: six boxes under one another make its arch,
+//!   of the ground's matters only;
 //! - `blade` (`test-forest`): a disc 8 m wide and 12 cm thick swung upright through the trees and the ground, 6 m further each time.
 //!
 //! What each costs, by part: the command, the world's step (its islands, its grains), what is handed to the renderer, the frame and the
 //! card; the longest of each; the memory. `--cpu`: the world alone, on this thread, its matter hashed at the end (two programs that cut
 //! alike print the same digest). `--net`: a server and one client in memory, the bytes sent and the longest backlog.
 //!
-//! `tp-bench dig [--cases=tunnel,shock,blade] [--cpu | --net] [--strokes=24] [--every=12] [--after=120] [--scale=1] [--csv=path]
+//! `tp-bench dig [--cases=tunnel,slices,shock,blade] [--cpu | --net] [--strokes=24] [--every=12] [--after=120] [--scale=1] [--csv=path]
 //! [--shots=folder] [--width=1280] [--height=720] [--rounds=1]`
 //!
 //! `--cpu --pool=N`: with the threads that make a game's columns (0: as many as a game has), which are there when it is drawn. What they
@@ -31,6 +33,7 @@ use crate::{flag_value, has_flag};
 #[derive(Clone, Copy, PartialEq)]
 enum Case {
     Tunnel,
+    Slices,
     Shock,
     Blade,
 }
@@ -39,6 +42,7 @@ impl Case {
     fn of(name: &str) -> Option<Self> {
         Some(match name {
             "tunnel" => Self::Tunnel,
+            "slices" => Self::Slices,
             "shock" => Self::Shock,
             "blade" => Self::Blade,
             _ => return None,
@@ -48,6 +52,7 @@ impl Case {
     fn name(self) -> &'static str {
         match self {
             Self::Tunnel => "tunnel",
+            Self::Slices => "slices",
             Self::Shock => "shock",
             Self::Blade => "blade",
         }
@@ -55,7 +60,7 @@ impl Case {
 
     fn scene(self) -> &'static str {
         match self {
-            Self::Tunnel | Self::Shock => "mountains",
+            Self::Tunnel | Self::Slices | Self::Shock => "mountains",
             Self::Blade => "test-forest",
         }
     }
@@ -64,6 +69,7 @@ impl Case {
     fn pace(self) -> (usize, usize) {
         match self {
             Self::Tunnel => (24, 12),
+            Self::Slices => (40, 8),
             Self::Shock => (6, 15),
             Self::Blade => (8, 20),
         }
@@ -95,8 +101,39 @@ impl Script {
             every: number("every").unwrap_or(every).max(1),
             scale: flag_value(args, "scale").and_then(|s| s.parse().ok()).unwrap_or(1.0),
             start,
-            way: if case == Case::Tunnel { (flat - DVec3::Y * 0.3).normalize() } else { flat },
+            way: match case {
+                Case::Tunnel => (flat - DVec3::Y * 0.3).normalize(),
+                // (along the grid, as the boxes are)
+                Case::Slices if flat.x.abs() > flat.z.abs() => DVec3::X * flat.x.signum(),
+                Case::Slices => DVec3::Z * flat.z.signum(),
+                _ => flat,
+            },
         }
+    }
+
+    /// What stroke `k` asks for.
+    fn commands(&self, w: &VoxelWorld, k: usize) -> Vec<Command> {
+        if self.case != Case::Slices {
+            return vec![self.command(w, k)];
+        }
+        // (bottom, top and half-width, cm; its floor 3 m under the ground where it starts)
+        const ARCH: [(i32, i32, i32); 6] = [(0, 190, 100), (190, 210, 94), (210, 225, 83), (225, 237, 69), (237, 245, 50), (245, 250, 30)];
+        let ground: Vec<u8> = (1..w.palette.materials().len().min(256)).map(|m| m as u8).collect();
+        let at = self.start - DVec3::Y * 3.0 + self.way * (k as f64 * 0.1);
+        let side = self.way.cross(DVec3::Y);
+        ARCH.map(|(low, high, half)| {
+            let a = at + DVec3::Y * (f64::from(low) * 0.01) - side * (f64::from(half) * 0.01);
+            let b = at + DVec3::Y * (f64::from(high) * 0.01) + side * (f64::from(half) * 0.01) + self.way * 0.1;
+            Command::ModifyVolume {
+                shape: ModifyShape::Box { min: a.min(b).to_array(), max: a.max(b).to_array() },
+                op: ModifyOp::Remove,
+                material: 0,
+                only_materials: Some(ground.clone()),
+                undo: UndoMode::None,
+                targets: None,
+            }
+        })
+        .into()
     }
 
     fn command(&self, w: &VoxelWorld, k: usize) -> Command {
@@ -110,6 +147,7 @@ impl Script {
         };
         let s = self.scale;
         match self.case {
+            Case::Slices => unreachable!("several boxes: `commands`"),
             Case::Tunnel => cut(self.start + DVec3::Y * 0.8 + self.way * (k as f64 * 0.5), self.way, 1.2 * s, 0.275),
             Case::Shock => {
                 let a = k as f64 * std::f64::consts::TAU / self.strokes as f64;
@@ -131,6 +169,10 @@ impl Script {
     fn eye(&self, w: &VoxelWorld, done: f64) -> (DVec3, DVec3) {
         let side = self.way.cross(DVec3::Y).normalize();
         match self.case {
+            Case::Slices => {
+                let face = self.start - DVec3::Y * 1.6 + self.way * (done * 0.1);
+                (face - self.way * 2.6, face)
+            }
             Case::Tunnel => {
                 let face = self.start + DVec3::Y * 0.8 + self.way * (done * 0.5);
                 (face - self.way * 2.6 + DVec3::Y * 0.3, face)
@@ -275,10 +317,11 @@ fn run_world(case: Case, loaded: &LoadedScene, args: &[String], after: usize) ->
         let stroke = f % script.every == 0 && f / script.every < script.strokes;
         let t = Instant::now();
         if stroke {
-            let c = script.command(&w, f / script.every);
-            let (cells, objects) = removed(&w.apply_command(c));
-            r.cells += cells;
-            r.objects += objects;
+            for c in script.commands(&w, f / script.every) {
+                let (cells, objects) = removed(&w.apply_command(c));
+                r.cells += cells;
+                r.objects += objects;
+            }
         }
         let command = t.elapsed().as_secs_f64() * 1e3;
         w.step(FIXED_DT);
@@ -331,10 +374,11 @@ fn run_drawn(case: Case, loaded: &LoadedScene, args: &[String], after: usize, ct
         let stroke = k.is_some_and(|k| k % script.every == 0 && k / script.every < script.strokes);
         let t = Instant::now();
         if stroke {
-            let c = script.command(&w, k.unwrap() / script.every);
-            let (cells, objects) = removed(&w.apply_command(c));
-            r.cells += cells;
-            r.objects += objects;
+            for c in script.commands(&w, k.unwrap() / script.every) {
+                let (cells, objects) = removed(&w.apply_command(c));
+                r.cells += cells;
+                r.objects += objects;
+            }
         }
         let command = t.elapsed().as_secs_f64() * 1e3;
         sync.before_step(&w);
@@ -409,8 +453,9 @@ fn run_net(case: Case, loaded: &LoadedScene, args: &[String], after: usize) {
         server.receive(&mut world);
         let k = f.checked_sub(quiet);
         if let Some(k) = k.filter(|k| k % script.every == 0 && k / script.every < script.strokes) {
-            let c = script.command(&world, k / script.every);
-            world.apply_command(c);
+            for c in script.commands(&world, k / script.every) {
+                world.apply_command(c);
+            }
         }
         server.before_step(&mut world);
         world.step(FIXED_DT);
@@ -465,7 +510,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let dir = flag_value(args, "scenes-dir").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes")));
     let number = |name: &str, d: usize| flag_value(args, name).and_then(|s| s.parse().ok()).unwrap_or(d);
     let after = number("after", 120);
-    let cases: Vec<Case> = match flag_value(args, "cases").unwrap_or("tunnel,shock,blade").split(',').map(Case::of).collect() {
+    let cases: Vec<Case> = match flag_value(args, "cases").unwrap_or("tunnel,slices,shock,blade").split(',').map(Case::of).collect() {
         Some(c) => c,
         None => {
             eprintln!("dig: --cases among tunnel, shock, blade");
