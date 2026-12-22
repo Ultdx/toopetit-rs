@@ -783,6 +783,8 @@ fn wake_surface(taken: &Taken, mut emit: impl FnMut(IVec3)) {
             m & !(left & right & under & over & before & after)
         }))
     };
+    // (a brick's edge told once: a box's cells go through its bricks a row at a time, sixteen cells at most)
+    let mut edges: Vec<Option<[u16; 256]>> = vec![None; rows.len()];
     for run in taken.runs() {
         match run {
             Run::Whole(o) => {
@@ -798,13 +800,21 @@ fn wake_surface(taken: &Taken, mut emit: impl FnMut(IVec3)) {
                 }
             }
             Run::Cells(cells) => {
-                let mut last = (IVec3::MAX, None);
+                let mut last = (IVec3::MAX, NONE);
+                let mut whole = None;
                 for &c in cells {
                     let b = c >> 4;
                     if last.0 != b {
-                        last = (b, edge(b));
+                        last = (b, index[&b]);
+                        // (cells of a brick taken whole too, laid again between the two)
+                        if last.1 == WHOLE {
+                            whole = edge(b);
+                        } else if edges[last.1 as usize].is_none() {
+                            edges[last.1 as usize] = edge(b);
+                        }
                     }
-                    if last.1.is_some_and(|e| e[((c.y & 15) + 16 * (c.z & 15)) as usize] >> (c.x & 15) & 1 != 0) {
+                    let e = if last.1 == WHOLE { &whole } else { &edges[last.1 as usize] };
+                    if e.as_ref().is_some_and(|e| e[((c.y & 15) + 16 * (c.z & 15)) as usize] >> (c.x & 15) & 1 != 0) {
                         emit(c);
                     }
                 }
