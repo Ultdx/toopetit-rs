@@ -248,3 +248,54 @@ fn a_piece_never_lies_on_the_air_in_its_boxes() {
     println!("the hoop ends {lo:.2} m over the ground, {:?}", w.objects[id].mode);
     assert!(lo < 0.3 && awake(&w) == 0, "{lo:.2} m over the ground");
 }
+
+/// Loose matter poured on a trunk that lies as it fell, at any slant: what stays on it is laid once, and nothing is written any more. (Settled by the trunk's
+/// cells and falling by the world's, it was written at each step from 30 degrees on.)
+#[test]
+fn what_is_poured_on_a_lying_trunk_comes_to_rest() {
+    let mut endless = Vec::new();
+    for (tilt, turn) in [(0.0, 0.0), (7.0, 20.0), (13.0, 45.0), (17.0, 10.0), (30.0, 0.0), (45.0, 25.0), (64.0, 70.0), (90.0, 0.0), (90.0, 33.0), (135.0, 15.0), (180.0, 0.0)] {
+        let mut w = VoxelWorld::new_empty(Palette::new());
+        w.terrain.active_radius_cols = 8;
+        w.terrain.preload_around(DVec3::ZERO, 0, 400);
+        w.granular_flow = true;
+        let [wood, sand] = ["wood", "sand"].map(|m| w.palette.material_index(m).unwrap());
+        let mut v = SparseVolume::new([40, 200, 40].into());
+        for z in 0..40 {
+            for y in 0..200 {
+                for x in 0..40 {
+                    // (a bark of ridges, as a tree's)
+                    if (x / 3 + z / 3) % 2 == 0 || (4..36).contains(&x) && (4..36).contains(&z) {
+                        v.set(x, y, z, wood);
+                    }
+                }
+            }
+        }
+        let spin = DQuat::from_rotation_y(f64::to_radians(turn)) * DQuat::from_rotation_z(f64::to_radians(tilt));
+        let middle = DVec3::new(0.31, w.terrain.ground_height_m(0.31, 0.47) + 1.1, 0.47);
+        let id = w.add_object("trunk", Mode::Static, v, middle - spin * DVec3::new(0.2, 1.0, 0.2), spin);
+        w.objects[id].rests_on = Some(RestsOn::Terrain);
+        w.refresh_statics();
+        for k in 0..12 {
+            let at = middle + DVec3::new(f64::from(k % 4) * 0.13 - 0.2, 1.3 + f64::from(k) * 0.05, f64::from(k % 3) * 0.13 - 0.13);
+            w.granular.spawn_grain(at, DVec3::ZERO, w.tick, sand, 20, 0);
+        }
+        for _ in 0..60 * 10 {
+            w.step(FIXED_DT);
+        }
+        let mut writes = 0;
+        let (mut trunk, mut columns) = (w.objects[id].volume.revision, w.terrain.columns.values().map(|c| c.revision).sum::<u64>());
+        for _ in 0..120 {
+            w.step(FIXED_DT);
+            let now = (w.objects[id].volume.revision, w.terrain.columns.values().map(|c| c.revision).sum::<u64>());
+            writes += usize::from(now != (trunk, columns));
+            (trunk, columns) = now;
+        }
+        let laid = w.objects[id].volume.entries().iter().filter(|e| e.3 == sand).count();
+        println!("{tilt:>4} degrees: {laid} cells on the trunk, {} grains in flight, written in {writes} steps of 120", w.granular.grains.len());
+        if writes > 0 || !w.granular.grains.is_empty() {
+            endless.push((tilt, turn));
+        }
+    }
+    assert!(endless.is_empty(), "written without end at {endless:?} (degrees, its lean and its turn)");
+}

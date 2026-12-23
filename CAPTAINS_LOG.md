@@ -7395,7 +7395,9 @@ blows through the plants of `test-plants`, 12 m around, fifteen seconds after th
   game's to set. The relief's top under a moving body is read once a column (`pin_tops`), not at each step.
 - **Shown late.** A cut tree waited 30 images for its pieces, 3 s at ten a second: it waits 0.3 s now, whatever the pace
   (`SwapWaits`), and is shown then in large cells if its fine ones are not there. The test of it, told by its images, sets longer waits.
+- **Loose matter on a trunk that lies.** It settled by the trunk's cells and fell by the world's: from 30 degrees of lean on, what settling took off came down where it was,
+  written at each step without end. On an object that leans more than 14 degrees, what is laid stays (`GrainWorld::upright`).
 - Left: a piece rests on its boxes, coarser than its matter; and a blow through a wood still costs one step of 30 to 70 ms.
 - Tests, counts alone: `cut_trees_rest.rs` (a bough and its leaves are one body, nothing of it stays; a grove cut six times, 24 bodies at the last blow, none awake 20 s
-  later, 48 boxes a body at most; a piece under the game's size; one saved in its fall; a trunk let go in the ground). Changed: a sawn plank's half is at rest when it is cut again; and what is left of the lab's cushion is told by its middle (39 cm through the 4 cm floor at step 80 before
+  later, 48 boxes a body at most; a piece under the game's size; one saved in its fall; a trunk let go in the ground; sand poured on a trunk at eleven leans, no write left 10 s later). Changed: a sawn plank's half is at rest when it is cut again; and what is left of the lab's cushion is told by its middle (39 cm through the 4 cm floor at step 80 before
   this work as after it, where it stops is chance); a burnt crown leaves some fifty pieces, all on the ground, where it left under forty, half of them held up by a scrap.

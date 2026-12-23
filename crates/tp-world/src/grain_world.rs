@@ -17,6 +17,8 @@ use crate::world::{DEPOSIT_COLUMNS, VoxelWorld};
 /// The side of a column (m), and of a cell of the static objects' index.
 const COLUMN_M: f64 = 0.64;
 const INDEX_M: f64 = 0.5;
+/// The cosine of the most an object may lean for its loose matter to settle in it: a grain slides one cell down in four of the way at least, 14 degrees.
+const UPRIGHT: f64 = 0.97;
 /// What an object grows past the cell laid on it (`place`: margin for what comes next), and the most it may be (a brick's key: 10 bits).
 const GROWTH: i32 = 32;
 const MOST: i32 = 16_384;
@@ -485,6 +487,10 @@ impl GrainWorld for WorldGrains<'_> {
             Some(o) => o.position + to_local(o.rotation, l),
             None => self.w.terrain.origin + l,
         }
+    }
+
+    fn upright(&self, s: Space) -> bool {
+        s.and_then(|id| self.w.objects.get(id)).is_none_or(|o| (o.rotation * DVec3::Y).y > UPRIGHT)
     }
 
     fn rests(&self, s: Space) -> bool {

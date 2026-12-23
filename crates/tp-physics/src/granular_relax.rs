@@ -61,6 +61,11 @@ pub trait GrainWorld {
     fn holds(&mut self, _s: Space) -> bool {
         true
     }
+    /// Whether the space's own down is the world's, or near it: matter settles by the space's cells, and flies by the world's. In one that leans, what settling
+    /// took off fell back where it was, without end. There, what is laid stays.
+    fn upright(&self, _s: Space) -> bool {
+        true
+    }
     /// Whether the space is an object resting on a support: it never crumbles (`restsOn`).
     fn rests(&self, _s: Space) -> bool {
         false
@@ -379,7 +384,7 @@ impl Granular {
             let from = std::mem::take(&mut e.from);
             let to = from + (cells.len() - from).min(room);
             room -= to - from;
-            if w.holds(s) {
+            if w.holds(s) && w.upright(s) {
                 for (k, c) in cells[from..to].iter().enumerate() {
                     for y in c.y - 1..=c.y + 1 {
                         for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
