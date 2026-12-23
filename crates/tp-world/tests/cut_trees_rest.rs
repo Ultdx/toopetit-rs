@@ -214,28 +214,33 @@ fn a_piece_saved_in_its_fall_rests_once_loaded() {
 /// leaves on anything. (About a stump: leaves up to 9 cm from it, all of them to the side, were taken for what lies on it.)
 #[test]
 fn a_piece_never_lies_on_the_air_in_its_boxes() {
-    let ends: Vec<(f64, f64, f64, usize)> = [(0.25, 0.03), (0.0, 0.40), (0.0, 0.43), (0.0, 0.46)].into_iter().map(|(off, r)| hoop_over(off, r)).collect();
-    for &(off, r, lo, awake) in &ends {
-        println!("a post of {r} m, {off} m from its middle: the hoop ends {lo:.2} m over the ground, {awake} awake");
+    let mut wrong = 0;
+    // (the last ones flare at 70 degrees: a hoop lies on those where they are as wide as it is, not above, its rim beside them)
+    for (off, r, foot) in [(0.25, 0.03, 0.0), (0.0, 0.40, 0.0), (0.0, 0.43, 0.0), (0.0, 0.46, 0.0), (0.0, 0.47, 0.0), (0.0, 0.475, 0.0), (0.0, 0.30, 0.36), (0.03, 0.33, 0.36), (0.0, 0.35, 0.3), (0.06, 0.2, 0.36)] {
+        let (lo, awake) = hoop_over(off, r, foot);
+        let there = if foot > 0.0 { 1.1 - (0.5 - r) / foot + 0.05 } else { 0.3 };
+        println!("a post of {r} m, {foot} wider a metre, {off} m from its middle: the hoop ends {lo:.2} m over the ground ({there:.2} at the most), {awake} awake");
+        wrong += usize::from(lo > there || awake > 0);
     }
-    assert!(ends.iter().all(|e| e.2 < 0.3 && e.3 == 0), "{ends:?}");
+    assert_eq!(wrong, 0);
 }
 
-/// A hoop over a post of radius `r`, `off` from its middle: both, how high over the ground the hoop ends (its lowest), and the bodies still awake.
-fn hoop_over(off: f64, r: f64) -> (f64, f64, f64, usize) {
+/// A hoop over a post of radius `r` at its top, wider by `foot` for each metre down, `off` from its middle: how high over the ground the hoop ends (its lowest),
+/// and the bodies still awake.
+fn hoop_over(off: f64, r: f64, foot: f64) -> (f64, usize) {
     let mut w = VoxelWorld::new_empty(Palette::new());
     w.terrain.active_radius_cols = 8;
     w.terrain.preload_around(DVec3::ZERO, 0, 400);
     let (wood, leaf) = (w.palette.material_index("wood").unwrap(), w.palette.material_index("foliage").unwrap());
     let ground = w.terrain.ground_height_m(0.0, 0.0);
-    let side = (200.0 * r).round() as i32;
+    let wide = r + 1.2 * foot;
+    let side = (200.0 * wide).round() as i32;
     let mut post = SparseVolume::new([side, 120, side].into());
     for (x, z) in (0..side * side).map(|i| (i % side, i / side)) {
-        if (f64::from(2 * x + 1 - side)).hypot(f64::from(2 * z + 1 - side)) <= f64::from(side) {
-            (0..120).for_each(|y| post.set(x, y, z, wood));
-        }
+        let from = (f64::from(2 * x + 1 - side)).hypot(f64::from(2 * z + 1 - side)) * 0.005;
+        (0..120).filter(|y| from <= r + foot * (1.2 - 0.01 * f64::from(*y))).for_each(|y| post.set(x, y, z, wood));
     }
-    let post = w.add_object("post", Mode::Static, post, DVec3::new(-r, ground - 0.1, -r), DQuat::IDENTITY);
+    let post = w.add_object("post", Mode::Static, post, DVec3::new(-wide, ground - 0.1, -wide), DQuat::IDENTITY);
     w.objects[post].rests_on = Some(RestsOn::Terrain);
     // (a hoop 1.2 m wide, a leaf in four, 50 cm from its middle to its rim)
     let mut v = SparseVolume::new([120, 60, 120].into());
@@ -258,7 +263,7 @@ fn hoop_over(off: f64, r: f64) -> (f64, f64, f64, usize) {
         w.step(FIXED_DT);
     }
     let lo = w.objects[id].world_aabb().0.y - ground;
-    (off, r, lo, awake(&w))
+    (lo, awake(&w))
 }
 
 /// Loose matter poured on a trunk that lies as it fell, at any slant: what stays on it is laid once, and nothing is written any more. (Settled by the trunk's

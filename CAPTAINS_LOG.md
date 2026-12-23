@@ -7386,7 +7386,8 @@ blows through the plants of `test-plants`, 12 m around, fifteen seconds after th
 - **Boxes, then.** Fewer bodies, each of up to 574 boxes, cost a game as much as many small ones (24 ms a step for 46 bodies of 4,730 boxes). `piece_boxes.rs`: what a cut left has
   24 boxes at most about its wood, 48 where it has no leaves, 6 where it is leaves alone; its leaves weigh and hold nothing. Boxes are joined two by two, the two whose common
   box adds the least room first: gathered by the cubes of a grid, a slanted bough's stood 40 cm out of its wood, where a ray met them.
-  A piece that would lie on a corner of its boxes takes eight times as many and falls on (`told_finer`): what lies there is matter over the contact, along its normal, 4 cm at the most.
+  A piece that would lie on a corner of its boxes takes eight times as many and falls on (`told_finer`): what lies there is matter over the contact, along its normal, 4 cm at the most, and no more than a cell or two aside
+  (at the rim of a post the normal leans: a hoop 2.5 cm beside it hung there).
   Matter within 9 cm any way was enough: a bough of 31,000 cells hung 19 cm over the ground, 4 cm beside a ledge. And it touches by its matter from then on, the outermost cells each way
   by cubes of 16 (`piece_boxes::matter_points`): by the corners of its new boxes a hoop still hung about a stump 4 cm from its rim.
 - **Crumbs.** `VoxelWorld::least_piece`: under that many cells what a cut frees is grains (0: 64 cells, as before). A game that fells trees sets some hundreds.

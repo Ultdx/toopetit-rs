@@ -701,16 +701,18 @@ impl VoxelWorld {
                 let n = 2 * r + 1;
                 (0..n * n * n).map(|i| at + IVec3::new(i % n, i / n % n, i / (n * n)) - r).filter(|p| o.volume.get(p.x, p.y, p.z) != 0).min_by_key(|p| (*p - at).length_squared())
             };
-            // (over the contact, along its normal: its matter that lies there, 4 cm at the most)
+            // (over the contact, along its normal: its matter that lies there, 4 cm at the most, and no more than a cell or two aside where that leans: at the
+            // rim of a post, or on a steep face, it is beside it)
             let up = o.rotation.conjugate() * c.normal;
+            let most = (1.5 / c.normal.with_y(0.0).length().max(1e-6)).min(4.0) as i32;
             let over = || {
-                (0..=4).map(|k| (at.as_dvec3() + up * f64::from(k)).round().as_ivec3()).find_map(|m| {
+                (0..=most).map(|k| (at.as_dvec3() + up * f64::from(k)).round().as_ivec3()).find_map(|m| {
                     (0..27).map(|i| m + IVec3::new(i % 3, i / 3 % 3, i / 9) - 1).find(|p| o.volume.get(p.x, p.y, p.z) != 0)
                 })
             };
             // (a corner of its boxes, its matter to the side of it or higher: nothing lies there. A bough 4 cm beside a ledge hung 19 cm over the ground on one.
-            // Told by its matter already: what is within 9 cm, or it would never rest)
-            let Some(cell) = over().or_else(|| if o.many_boxes { near(9) } else { None }) else {
+            // Told by its matter already: what touches there, whatever way it lies)
+            let Some(cell) = over().or_else(|| if o.many_boxes { near(2) } else { None }) else {
                 bare = true;
                 continue;
             };
