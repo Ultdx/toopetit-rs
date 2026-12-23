@@ -234,7 +234,7 @@ fn digest(w: &VoxelWorld) -> (u64, u64) {
 }
 
 /// Every column around the focus there and the world still, before the first stroke.
-fn warm(w: &mut VoxelWorld, at: DVec3) {
+pub(crate) fn warm(w: &mut VoxelWorld, at: DVec3) {
     w.focus = at;
     let (mut last, mut still) = (usize::MAX, 0);
     for _ in 0..1200 {

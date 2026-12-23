@@ -9,6 +9,7 @@
 //!   tp-bench collapse   [--steps=300]
 //!   tp-bench crash
 //!   tp-bench dig        [--cases=tunnel,shock,blade] [--cpu | --net] [--strokes=24] [--every=12] [--scale=1] [--csv=path] [--shots=folder]
+//!   tp-bench fell       [--blows=4] [--every=240] [--seconds=40] [--list=12]   (what a forest cut again and again leaves awake)
 //!   tp-bench fine       [--sizes=1,2,4,10]
 //!   tp-bench water
 //!   tp-bench load       [--load=half|full|both] [--steps=240]
@@ -26,6 +27,7 @@ mod collapse;
 mod column;
 mod crash;
 mod dig;
+mod fell;
 mod fine;
 mod gen_parity;
 mod given;
@@ -64,6 +66,7 @@ fn main() -> ExitCode {
         "collapse" => collapse::run(rest),
         "crash" => crash::run(rest),
         "dig" => dig::run(rest),
+        "fell" => fell::run(rest),
         "fine" => fine::run(rest),
         "water" => water::run(rest),
         "stream" => stream::run(rest),
