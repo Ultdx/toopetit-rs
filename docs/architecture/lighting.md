@@ -200,11 +200,13 @@ per 1080 lines of image height.
 
 - On the sea the twelve waves still displace the same vertices. Their optical normals use a finite crest
   length and two irregular bands. A wave seen at fraction f contributes f² of its slope variance. The
-  remaining 1 − f² widens the solar glint. A short optical roller appears within 6 m of shore on both
-  exposed and sheltered shores. It travels towards land and is weaker on the sheltered side.
-  The crest contributes to the local foam set by `water.sea.foam`.
+  remaining 1 − f² widens the solar glint. A short optical roller appears within 6 m of a shore that
+  faces the swell, where the swell reaches it: land 4 to 34 m up its way shelters what is behind, so a
+  closed cove has none. It goes the way of the swell, its crests bent a little, and its foam thins out
+  behind it. The crest contributes to the local foam set by `water.sea.foam`.
   This roller adds no displacement to the physical wave or the mesh. Its phase is
-  1.68 times the coastal distance in metres plus the fifth wave clock. Breakup changes
+  1.68 times the distance against the swell in metres plus the fifth wave clock: told by the distance to
+  land, its crests were rings, closing on both banks of a cove from its middle. Breakup changes
   strength only. The roller requires the local shore distance field and a nonzero gradient.
 - The sea keeps its close optical filter within 60 m. Between 60 and 160 m
   the fragment pass approaches a full projected pixel where the cross-view

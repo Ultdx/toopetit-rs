@@ -7502,3 +7502,10 @@ width, with a clear hole in its middle, the eye's own place in first person.
 - **Checked** on the card (`a_body_pushes_the_leaves_aside`): 3.7 % of the image changed with the body in the middle of a bush, 2.2 % with it beside the bush, 0.03 % once gone
   and the leaves back. On the processor: the way is the one walked, and turns without a jump.
 - **Left as it is**: the shadow of the bush does not open.
+
+## The shore's rollers go with the swell
+
+The short breaking rollers of a shore were told by the distance to land. In a cove they were rings, closing on both banks from its middle.
+
+- **Now** they are told along the swell, their crests bent a little, on a shore that faces it. Land 4, 9, 18 or 34 m up the swell's way shelters what is behind it: a closed cove has none.
+- **Checked** on two banks as far from the water: their crests go the same way, 0.1 to 0.3 m in a twelfth of a second, and still do once the wave clock has come round.

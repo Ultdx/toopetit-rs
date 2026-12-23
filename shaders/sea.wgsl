@@ -659,22 +659,37 @@ fn rollerIncidence(gradient: vec2f, turn: vec2f) -> f32 {
 }
 // The distance field increases offshore. The positive clock therefore
 // moves the crest inland, on either bank, independently of the wind.
-fn rollerPhase(distanceToLand: f32, clock: f32) -> f32 {
-  return 1.68 * distanceToLand + clock;
+// Against the swell, in metres: a crest goes the way the swell does, whatever shore is near.
+fn rollerPhase(against: f32, clock: f32) -> f32 {
+  return 1.68 * against + clock;
 }
-// A short local roller, weaker in the lee of a shore. Its optical slope
+// How open the water at p is to the swell coming along `heading`: land met on its way shelters what is behind it, a closed cove all of itself.
+fn openToSwell(p: vec2f, heading: vec2f) -> f32 {
+  var open = 1.0;
+  for (var k = 0; k < 4; k++) {
+    let up = array<f32, 4>(4.0, 9.0, 18.0, 34.0)[k];
+    open = min(open, smoothstep(0.3, 3.0, shoreAt(p - heading * up).x));
+  }
+  return open;
+}
+// A short local roller, on a shore that faces the swell and that the swell reaches. Its optical slope
 // and foam share the same broken crest, with no change to depth.
 fn shoreRoll(p: vec2f, shore: vec3f, foot: f32, wind: f32) -> vec3f {
+  let heading = vec2f(0.9553365 * P.seaWind.x - 0.2955202 * P.seaWind.y, 0.2955202 * P.seaWind.x + 0.9553365 * P.seaWind.y);
   let reach = smoothstep(0.12, 0.85, shore.x) * (1.0 - smoothstep(2.5, 6.0, shore.x));
-  let exposed = smoothstep(0.0, 0.65, rollerIncidence(shore.yz, P.seaWind.xy));
-  let amount = reach * mix(0.52, 1.0, exposed) * smoothstep(0.1, 0.7, length(shore.yz)) * (1.0 - smoothstep(0.18, 0.7, foot)) * min(1.0, wind * 1.8);
+  let exposed = smoothstep(0.1, 0.7, rollerIncidence(shore.yz, P.seaWind.xy));
+  var amount = reach * exposed * (1.0 - smoothstep(0.18, 0.7, foot)) * min(1.0, wind * 1.8);
   if (amount <= 0.0) { return vec3f(0.0); }
+  amount *= openToSwell(p, heading);
   let breakup = snoise(p * 0.29 + V.drift[4].zw).x;
-  let phase = rollerPhase(shore.x, V.waves[1].x);
+  // (carried by the swell, its crests bent a little; by the distance to land alone, they were rings closing on a cove's edge)
+  let phase = rollerPhase(-dot(heading, p) + 0.9 * snoise(p * 0.07).x, V.waves[1].x);
   let wave = 0.5 + 0.5 * sin(phase);
-  let strength = amount * mix(0.22, 1.0, smoothstep(-0.45, 0.33, breakup + 0.18));
-  let normal = shore.yz / max(1.0, length(shore.yz));
-  return vec3f(0.16 * strength * wave * wave * cos(phase) * normal, strength * smoothstep(0.72, 0.99, wave));
+  let strength = amount * mix(0.12, 1.0, smoothstep(-0.45, 0.33, breakup + 0.1));
+  // (white as it breaks, then its foam thins out behind it)
+  let since = fract((phase - 1.5707963) / 6.2831853);
+  let foam = max(1.0 - smoothstep(0.0, 0.5, since), smoothstep(0.93, 1.0, since));
+  return vec3f(-0.16 * strength * wave * wave * cos(phase) * heading, strength * foam);
 }
 // Extra path in metres and its derivative with respect to distance from
 // land. As in tp_physics::sea_wave_varied, both vanish at the outer edge.

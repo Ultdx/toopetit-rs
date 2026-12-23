@@ -1072,7 +1072,7 @@ mod tests {
     }
 
     #[test]
-    fn the_breaking_crest_travels_inland_on_opposite_banks_even_after_clock_wrap() {
+    fn the_breaking_crest_goes_with_the_swell_on_either_bank_even_after_clock_wrap() {
         let mut view = [0.0; VIEW_FLOATS];
         let mut prior = None;
         for i in 0..=24 {
@@ -1080,20 +1080,21 @@ mod tests {
             water_clock(&mut view, t, SurfaceWind::at(None, t));
             let clock = view[32];
             let phase = |d: f32| scalar("rollerPhase", &format!(
-                "const distanceToLand = {d:?}; const clock = {clock:?};"
+                "const against = {d:?}; const clock = {clock:?};"
             ));
             let p = phase(3.0);
             let k = phase(4.0) - p;
             if let Some(prev) = prior {
                 let delta = (p - prev + std::f32::consts::TAU) % std::f32::consts::TAU;
-                for normal in [-1.0, 1.0] {
-                    let travel = -normal * delta / k;
-                    assert!(travel * normal < -0.1 && travel * normal > -0.3);
-                }
+                // (metres along the swell in a twelfth of a second)
+                let travel = delta / k;
+                assert!((0.1..0.3).contains(&travel), "{travel}");
             }
             prior = Some(p);
         }
-        assert!(SEA.contains("let phase = rollerPhase(shore.x, V.waves[1].x);"));
+        // (its phase told along the swell, never by the distance to land: two banks as far from the water had one crest each, going apart from the middle)
+        assert!(SEA.contains("let phase = rollerPhase(-dot(heading, p) + ") && !SEA.contains("rollerPhase(shore.x"));
+        assert!(SEA.contains("let exposed = smoothstep(0.1, 0.7, rollerIncidence(shore.yz, P.seaWind.xy));") && SEA.contains("amount *= openToSwell(p, heading);"));
     }
 
     #[test]
