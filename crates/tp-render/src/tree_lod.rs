@@ -2959,8 +2959,8 @@ impl RenderTreeLod {
                     let known_arg = known_entry
                         .as_ref()
                         .map(|k| (k.words.as_slice(), k.packed.as_deref()));
-                    if !atlas.try_stage_brick(device, queue, row, brick, known_arg) && (self.near_retention > 0 || atlas.automatic.is_some()) {
-                        // Other uploads can consume a page after admission.
+                    if !atlas.try_stage_brick(device, queue, row, brick, known_arg) {
+                        // Other uploads can consume a page after admission, or the card has no more room: its row would show another brick's cells.
                         // Keep the last complete parent until the retry succeeds.
                         if fresh {
                             self.tree_rows.remove(&id);
@@ -3851,6 +3851,38 @@ mod live_rows;
 mod tests {
     use super::*;
     use crate::terrain_gen::GpuGeneratedNodes;
+
+    /// The card's store of cells full, no more of it to be had: the bricks with no room wait for some, those that had one keep theirs. (Given a row all the same, they showed the
+    /// cells of others, unless the memory was the engine's own to share out.)
+    #[test]
+    fn a_brick_the_card_has_no_room_for_waits() {
+        let Some(ctx) = crate::GpuContext::for_tests() else { return };
+        let (device, queue) = (&*ctx.device, &*ctx.queue);
+        let mut atlas = BrickAtlas::new(device);
+        atlas.limit(None, Some(0), device);
+        let room = atlas.cell_occupancy().1 as usize / (tp_voxel::BRICK_CELLS + 1);
+        let mut lod = RenderTreeLod::new(device);
+        // (a brick of more matters than a short form holds: its cells whole)
+        let whole = |k: usize| Box::new(std::array::from_fn(|i| 1 + ((i * 7 + k) % 251) as u8));
+        let ids: Vec<usize> = (0..room + 64).map(|_| lod.store.alloc(1)).collect();
+        for (k, &id) in ids.iter().enumerate() {
+            lod.store.kind[id] = -1;
+            lod.store.put_cells(id, Some(whole(k)));
+            lod.store.modified.insert(id);
+        }
+        lod.sync_nodes(device, queue, &mut atlas, 0, true);
+        let shown = ids.iter().filter(|id| lod.tree_rows.contains_key(*id)).count();
+        let waits = ids.iter().filter(|id| lod.store.modified.contains(*id)).count();
+        println!("room for {room} bricks or so: {shown} shown, {waits} waiting, {} MB held", atlas.cell_occupancy().0 >> 20);
+        assert!(waits >= 40 && shown + waits == ids.len(), "{shown} shown, {waits} waiting of {}", ids.len());
+        assert_eq!(atlas.cell_occupancy().0, shown * tp_voxel::BRICK_CELLS, "each brick shown has cells of its own");
+        // (some leave: as many of those that waited come)
+        for id in ids.iter().filter(|id| lod.tree_rows.contains_key(*id)).take(16).copied().collect::<Vec<_>>() {
+            lod.store.release(id);
+        }
+        lod.sync_nodes(device, queue, &mut atlas, 1, true);
+        assert_eq!(ids.iter().filter(|id| lod.store.modified.contains(*id)).count(), waits - 16);
+    }
 
     #[test]
     #[ignore = "headless GPU diagnostic with TP_CANOPY_MASK=all"]

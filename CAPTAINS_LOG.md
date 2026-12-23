@@ -7594,3 +7594,5 @@ An audit's list of what is seen in a game, each looked at first, then a test tha
   takes along. A plant's boughs let it through as they are.
 - **A hand twice as strong.** The pull of what is held was applied by the world's step, then by the physics': twice `max_force`. Once now: a game that was tuned on it may want twice the force.
 - **A great fall one goes through.** Past 6,000 grains in the air, what a fracture leaves is laid at once, and the columns it was written in were not told (invariant 12): bodies went through it.
+- **A full graphics memory.** A brick the card has no room for was given a row all the same and showed another's cells, unless the engine shared the memory out by itself. It waits, its parent
+  drawn, and comes when others leave. The memory is no longer sent whole to the card each time it cannot grow.

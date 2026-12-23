@@ -952,13 +952,13 @@ impl BrickAtlas {
     }
 
     fn grow_data(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
-        self.flush(device, queue);
         let old_units = self.units.capacity();
         let max_units = ((self.max_data_bytes as usize) / UNIT_BYTES) & !7;
         let target_units = (old_units * 2).min(max_units);
         if target_units <= old_units {
             return false;
         }
+        self.flush(device, queue);
         let add_units = target_units - old_units;
         let new_bytes = (target_units * UNIT_BYTES) as u64;
         let new_buf = device.create_buffer(&wgpu::BufferDescriptor {
