@@ -12,12 +12,24 @@ const SWINGS: f64 = 1.3;
 const DAMPED: f64 = 0.3;
 /// A character gone farther than this in a frame was put elsewhere (m).
 const LEAP: f64 = 3.0;
-/// How far the leaves about it are still moved (m).
+/// How far the leaves about it are still moved (m), and how far those at its side go; those it pushed before, on their way back.
 const REACH: f64 = 0.75;
+const ASIDE: f64 = 0.06;
+const BEHIND: f64 = 0.6;
+/// A character's way follows its steps, so many radians a second at most: turned at once, the leaves at its sides would jump from the one to the other.
+const TURNS: f64 = 3.0;
+
+/// What follows a character: where what it pushed is, how fast it comes back, and the character's way (radians).
+struct Behind {
+    at: DVec3,
+    speed: DVec3,
+    way: f64,
+    feet: DVec3,
+}
 
 #[derive(Default)]
 pub struct Partings {
-    behind: HashMap<String, (DVec3, DVec3)>,
+    behind: HashMap<String, Behind>,
     /// The shakes a game gave (`GameContext::shake_plants`): where, how far, how hard, since when (s).
     shakes: Vec<(DVec3, f64, f64, f64)>,
 }
@@ -44,7 +56,7 @@ impl Partings {
             .iter()
             .map(|&(at, reach, strength, t)| {
                 let swing = (2.0 * std::f64::consts::PI * SHAKE_SWINGS * t).sin().abs() * (-SHAKE_FADES * t).exp();
-                Parting { feet: (at - DVec3::Y * reach * 0.5).to_array(), height: reach, radius: 0.05, reach, push: strength * swing }
+                Parting { feet: (at - DVec3::Y * reach * 0.5).to_array(), height: reach, aside: 0.05, reach, push: strength * swing, way: None }
             })
             .collect()
     }
@@ -55,8 +67,16 @@ impl Partings {
         let mut there = HashMap::with_capacity(self.behind.len());
         for a in world.model_actors.list.iter().filter(|a| !a.ragdoll && a.riding.is_none()) {
             let feet = DVec3::from_array(a.p);
-            let (height, radius) = a.capsule.map_or((1.75, 0.25), |c| (c[0], c[1]));
-            let (mut at, mut speed) = self.behind.remove(&a.id).filter(|(at, _)| at.distance(feet) < LEAP).unwrap_or((feet, DVec3::ZERO));
+            let height = a.capsule.map_or(1.75, |c| c[0]);
+            let there_yet = self.behind.remove(&a.id).filter(|b| b.at.distance(feet) < LEAP);
+            let Behind { mut at, mut speed, mut way, feet: before } = there_yet.unwrap_or(Behind { at: feet, speed: DVec3::ZERO, way: a.yaw.to_radians(), feet });
+            // (the way it goes, a third of a metre a second and more; the last one while it stands. A way and the opposite one part the leaves alike)
+            let gone = (feet - before).with_y(0.0);
+            if gone.length() > 0.3 * dt && dt > 0.0 {
+                let half = std::f64::consts::FRAC_PI_2;
+                let turn = (gone.x.atan2(gone.z) - way + half).rem_euclid(2.0 * half) - half;
+                way += turn.clamp(-TURNS * dt, TURNS * dt);
+            }
             let w = 2.0 * std::f64::consts::PI * SWINGS;
             // (in steps the spring holds at, however long the frame was)
             let n = (dt / 0.008).ceil().clamp(1.0, 12.0);
@@ -65,12 +85,12 @@ impl Partings {
                 speed += ((feet - at) * (w * w) - speed * (2.0 * DAMPED * w)) * h;
                 at += speed * h;
             }
-            let body = Parting { feet: feet.to_array(), height, radius: radius + 0.06, reach: REACH, push: 1.0 };
+            let body = Parting { feet: feet.to_array(), height, aside: ASIDE, reach: REACH, push: 1.0, way: Some(way) };
             out.push(body);
             if at.with_y(0.0).distance(feet.with_y(0.0)) > 0.04 {
-                out.push(Parting { feet: at.with_y(feet.y).to_array(), radius, push: 0.6, ..body });
+                out.push(Parting { feet: at.with_y(feet.y).to_array(), push: BEHIND, ..body });
             }
-            there.insert(a.id.clone(), (at, speed));
+            there.insert(a.id.clone(), Behind { at, speed, way, feet });
         }
         self.behind = there;
         out
@@ -101,6 +121,30 @@ mod tests {
         let still: Vec<f64> = (0..240).map(|_| go(3.0).unwrap_or(0.0)).collect();
         assert!(still.iter().any(|&d| d > 0.04), "it swings past it");
         assert!(still[180..].iter().all(|&d| d == 0.0), "and stops");
+    }
+
+    /// Its leaves go to the sides of the way it walks, which turns with it, a little at a time, and stays when it stops.
+    #[test]
+    fn a_characters_way_is_the_one_it_walks() {
+        let source = FsAssetSource::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
+        let mut world = VoxelWorld::from_loaded_scene(&load_scene("test-shore", &source).unwrap());
+        let mut partings = Partings::default();
+        let mut go = |x: f64, z: f64, n: usize| -> Vec<f64> {
+            (0..n)
+                .map(|_| {
+                    let p = &mut world.model_actors.list[0].p;
+                    (p[0], p[2]) = (p[0] + x / 60.0, p[2] + z / 60.0);
+                    partings.of(&world, 1.0 / 60.0)[0].way.expect("its way")
+                })
+                .collect()
+        };
+        let off = |way: f64, x: f64, z: f64| (way.sin() * z - way.cos() * x).abs() / x.hypot(z);
+        let along = *go(1.5, 0.0, 90).last().unwrap();
+        assert!(off(along, 1.0, 0.0) < 1e-6, "{along}");
+        let turned = go(0.0, 1.5, 90);
+        assert!(turned.windows(2).all(|w| (w[1] - w[0]).abs() <= TURNS / 60.0 + 1e-9) && off(*turned.last().unwrap(), 0.0, 1.0) < 1e-6, "{turned:?}");
+        // (back the way it came: the same sides; then it stands)
+        assert!(go(0.0, -1.5, 30).iter().chain(&go(0.0, 0.0, 30)).all(|w| off(*w, 0.0, 1.0) < 1e-6));
     }
 }
 

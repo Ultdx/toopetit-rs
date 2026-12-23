@@ -3904,7 +3904,7 @@ mod tests {
         (cam.eye, cam.yaw, cam.pitch) = ([at[0], ground + 1.7, at[1] + 2.6], 0.0, -0.35);
         renderer.warm_up(&ctx, &cam, target.width, target.height, 16).expect("warm_up");
         let mut draw = |push: f64, x: f64, name: &str| {
-            let body = crate::partings::Parting { feet: [at[0] + x, ground, at[1]], height: 1.75, radius: 0.28, reach: 0.9, push };
+            let body = crate::partings::Parting { feet: [at[0] + x, ground, at[1]], height: 1.75, aside: 0.08, reach: 0.75, push, way: Some(0.0) };
             renderer.set_partings(vec![body]);
             // (until the land is whole: what changes is the bush's)
             for f in 0..if name == "still.png" { 240 } else { 12 } {

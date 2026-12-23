@@ -7491,3 +7491,14 @@ In a meadow, grass in patches wider than what is between them, a crater of 2 m t
 - **Nothing waits for what is no more.** A plant with nothing in its place no longer holds back those about it, nor waits for them but where one waits for its own tree. In one group, the
   meadow left when its last patch was ready.
 - **An edited brick once for all.** The finest ones are the column's as it is, whatever plants left them; those over them are asked for together, a level once all are done with the one under it.
+
+## Leaves pushed to the sides of who walks through them
+
+A character in a bush moved every leaf within 75 cm away from its axis, ahead and behind too, by up to its own width: a round wall of leaves pressed to 59 % of their
+width, with a clear hole in its middle, the eye's own place in first person.
+
+- **Now** a leaf goes left or right of the way the character walks, on the side where it is already, by 6 cm at most, nothing in the first centimetres over the ground,
+  less with the distance. The way turns with the steps, 3 radians a second at most, and stays when they stop. The swing after it has gone is as before.
+- **Checked** on the card (`a_body_pushes_the_leaves_aside`): 3.7 % of the image changed with the body in the middle of a bush, 2.2 % with it beside the bush, 0.03 % once gone
+  and the leaves back. On the processor: the way is the one walked, and turns without a jump.
+- **Left as it is**: the shadow of the bush does not open.

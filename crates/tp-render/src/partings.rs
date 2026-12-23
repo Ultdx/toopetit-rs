@@ -13,11 +13,13 @@ pub struct Parting {
     /// Its feet (world, m).
     pub feet: [f64; 3],
     pub height: f64,
-    /// How wide the place it keeps free is, and how far from its middle leaves are still moved (radii, m).
-    pub radius: f64,
+    /// How far it pushes the leaves nearest to it, and how far from its middle leaves are still moved (m).
+    pub aside: f64,
     pub reach: f64,
-    /// How much it pushes: 1 all of its width, 0 not at all.
+    /// How much it pushes: 1 all of `aside`, 0 not at all.
     pub push: f64,
+    /// Its way (radians: 0 along +z, a quarter turn along +x): its leaves go to the left or to the right of it, none forward nor back. None: out from its middle.
+    pub way: Option<f64>,
 }
 
 impl Parting {
@@ -31,7 +33,7 @@ impl Parting {
 /// Those an image counts, seen from `eye`: the nearest first.
 pub(crate) fn seen(all: &[Parting], eye: [f64; 3]) -> Vec<Parting> {
     let far = |p: &Parting| (0..3).map(|k| (p.feet[k] - eye[k]).powi(2)).sum::<f64>();
-    let mut near: Vec<Parting> = all.iter().copied().filter(|p| p.push > 0.02 && p.reach > p.radius + 0.05 && far(p) < SEEN_TO * SEEN_TO).collect();
+    let mut near: Vec<Parting> = all.iter().copied().filter(|p| p.push > 0.02 && p.reach > 2.0 * p.aside && far(p) < SEEN_TO * SEEN_TO).collect();
     near.sort_by(|a, b| far(a).total_cmp(&far(b)));
     near.truncate(PARTINGS_MOST);
     near
@@ -68,7 +70,9 @@ pub(crate) fn rows(seen: &[Parting], eye: [f64; 3], first: [u32; 2]) -> [[f32; 4
     for (p, rows) in seen.iter().zip(out[1..].chunks_exact_mut(2)) {
         let [x, y, z] = [0, 1, 2].map(|k| ((p.feet[k] - eye[k]) * 100.0) as f32);
         rows[0] = [x, y, z, (p.reach * 100.0) as f32];
-        rows[1] = [(p.radius * 100.0) as f32, (p.height * 100.0) as f32, p.push.min(1.0) as f32, 0.0];
+        // (the direction across its way; none is told by 0, a way across +x by a whole turn)
+        let across = p.way.map_or(0.0, |w| (-w).rem_euclid(std::f64::consts::PI) + std::f64::consts::TAU);
+        rows[1] = [(p.aside * 100.0) as f32, (p.height * 100.0) as f32, p.push.min(1.0) as f32, across as f32];
     }
     out
 }

@@ -526,12 +526,12 @@ impl GameContext<'_> {
     pub fn set_cursor_captured(&mut self, captured: bool) {
         self.asks.capture = Some(captured);
     }
-    /// Override time of day (`Some(0.0..=24.0)`) or restore scene default (`None`).
     /// The plants about `at` shaken, `reach` m around it, as hard as `strength` (0 to 1): their leaves swing a few times and are still after 0.7 s
     /// (a tree hit by an axe). The picture's alone, as the characters' partings: shown where `HostSettings::part_plants` is on.
     pub fn shake_plants(&mut self, at: DVec3, reach: f64, strength: f64) {
         self.asks.plant_shakes.push((at, reach, strength));
     }
+    /// Override time of day (`Some(0.0..=24.0)`) or restore scene default (`None`).
     pub fn set_sun_hour(&mut self, hour: Option<f32>) {
         self.asks.sun_hour = Some(hour);
     }
