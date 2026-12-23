@@ -162,6 +162,36 @@ fn tints_are_added_after_the_scenes_entries() {
     assert_eq!((one.palette.len(), both.palette.len()), (n + 2, n + 2));
 }
 
+/// A rule's `sway` is its own plants' alone: those of another rule keep the matters they share as the scene has them; its tints sway as it says too.
+#[test]
+fn a_rules_sway_is_its_own_plants() {
+    // (the scene's own leaves told to sway by 0.8)
+    let mut scene: Value = serde_json::from_str(&std::fs::read_to_string(scenes().join("test-plants.json")).unwrap()).unwrap();
+    for m in scene["palette"].as_array_mut().unwrap().iter_mut().filter(|m| m["matter"] == "foliage") {
+        m["look"]["sway"] = json!(0.8);
+    }
+    let tint = json!({ "from": [0.8, 0.8, 0.8], "to": [1.2, 1.2, 1.2], "of": ["mastic"] });
+    let still = json!({ "id": "still", "sway": 0, "density": 0.1 });
+    let less = json!({ "id": "less", "sway": 0.25, "density": 0.1, "tint": tint, "variants": 6 });
+    scene["terrain"]["scatter"] = json!([rule("mastic", json!({})), rule("mastic", still), rule("mastic", less)]);
+    let mut source = MemoryAssetSource::new();
+    source.insert_bytes("plants.json", scene.to_string().into_bytes());
+    source.insert_bytes("models/mastic.vox.json.gz", std::fs::read(scenes().join("models/mastic.vox.json.gz")).unwrap());
+    let s = load_scene("plants", &source).unwrap();
+    let mut job = job_of(&s);
+    let mut sways: BTreeMap<usize, BTreeSet<u32>> = BTreeMap::new();
+    let mut shapes: BTreeMap<usize, usize> = BTreeMap::new();
+    for i in job.instances_in(ALL.0, ALL.1) {
+        let v = job.variant_volume(i.rule_index, i.seed, false).unwrap();
+        let told: BTreeSet<u8> = cells(&v).into_iter().map(|c| c.1).collect();
+        shapes.insert(i.rule_index, cells(&v).len());
+        let leaves = told.into_iter().filter(|m| s.palette.material(s.palette.matter_of(*m)).unwrap().id == "foliage");
+        sways.entry(i.rule_index).or_default().extend(leaves.map(|m| (1000.0 * s.palette.look(s.palette.look_of(m)).unwrap().sway.unwrap_or(0.0)).round() as u32));
+    }
+    assert_eq!(sways, BTreeMap::from([(0, BTreeSet::from([800])), (1, BTreeSet::from([0])), (2, BTreeSet::from([200]))]));
+    assert!(shapes.values().all(|n| *n == shapes[&0]), "the same plant but for that");
+}
+
 /// The same model is the same cells for every variant and every rule that scatters it: made and held once, at each size and tint.
 #[test]
 fn what_is_the_same_plant_is_made_once() {
@@ -371,6 +401,7 @@ fn wrong_options_are_told() {
         (json!({ "tint": { "from": [1, 1, 1] } }), "tint"),
         (json!({ "tint": { "from": [1, 1, 1], "to": [2, 2, 2], "steps": 40 } }), "steps"),
         (json!({ "tint": { "from": [1, 1, 1], "to": [2, 2, 2], "of": ["no-such-leaf"] } }), "no-such-leaf"),
+        (json!({ "sway": -1 }), "sway"),
         (json!({ "solid": ["foliage"] }), "except"),
         (json!({ "solid": false, "collider": "none" }), "collider"),
         (json!({ "collider": "box" }), "cylinder"),

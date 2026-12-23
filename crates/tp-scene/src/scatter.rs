@@ -1260,6 +1260,8 @@ pub struct TerrainChunkJob {
     variants: FxHashMap<(usize, i32), VariantCacheEntry>,
     /// The matters met so far of the plants one goes through, and of the others ([`Self::bending_matters`]).
     through: [u64; 4],
+    /// The same by rule ([`Self::plant_matters`]).
+    by_rule: Vec<[u64; 4]>,
     standing: [u64; 4],
     anchors: FxHashMap<(usize, i32), Option<Vec<f32>>>,
     regions: FxHashMap<(i32, i32), Box<CachedRegion>>,
@@ -1337,6 +1339,7 @@ impl TerrainChunkJob {
             params: None,
             variants: FxHashMap::default(),
             through: [0; 4],
+            by_rule: Vec::new(),
             standing: [0; 4],
             anchors: FxHashMap::default(),
             regions: FxHashMap::default(),
@@ -4191,15 +4194,19 @@ impl TerrainChunkJob {
         std::array::from_fn(|k| self.through[k] & !self.standing[k])
     }
 
-    /// The palette's entries (a bit each) of the plants' designs made so far.
-    pub fn plant_matters(&self) -> [u64; 4] {
-        std::array::from_fn(|k| self.through[k] | self.standing[k])
+    /// The palette's entries (a bit each) of the plants' designs made so far, by scatter rule.
+    pub fn plant_matters(&self) -> &[[u64; 4]] {
+        &self.by_rule
     }
 
     fn note_matters(&mut self, rule: usize, matters: [u64; 4]) {
         let passes = self.spec.scatter.as_ref().and_then(|r| r.get(rule)).is_some_and(|r| !matches!(r.solid, None | Some(ScatterSolid::All(true))));
         let of = if passes { &mut self.through } else { &mut self.standing };
         of.iter_mut().zip(matters).for_each(|(a, b)| *a |= b);
+        if self.by_rule.len() <= rule {
+            self.by_rule.resize(rule + 1, [0; 4]);
+        }
+        self.by_rule[rule].iter_mut().zip(matters).for_each(|(a, b)| *a |= b);
     }
 
     /// The regions held, whole and of the coarse levels' rules.

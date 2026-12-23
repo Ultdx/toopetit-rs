@@ -634,6 +634,9 @@ pub struct VoxelRenderer {
     parted_tiles: [[u32; 2]; 2],
     /// The palette's entries marked as the wood of plants one goes through (a bit each).
     bending: [u64; 4],
+    /// Which of the plants' matters lean in the wind, as they are marked too; and the designs and the looks that was told from.
+    kinds: crate::leaning::Kinds,
+    kinds_of: Vec<[u64; 4]>,
     rt_w: u32,
     rt_h: u32,
 
@@ -825,6 +828,8 @@ impl VoxelRenderer {
             lean_tiles: None,
             parted_tiles: [[0; 2]; 2],
             bending: [0; 4],
+            kinds: crate::leaning::Kinds { swings: [0.0; 2], of: [0; 256] },
+            kinds_of: Vec::new(),
             rt_w: 64,
             rt_h: 64,
             env: SceneEnvironment::default(),
@@ -1273,29 +1278,46 @@ impl VoxelRenderer {
     fn lean_plants(&mut self, eye: [f64; 3], time: f64) -> bool {
         let p = &self.params;
         let Some(land) = self.tree_lod.terrain.as_ref() else { return false };
-        // (of the plants there are: the engine's own leaves sway, in a scene that has none too)
-        let there = land.job.plant_matters();
-        let sway = (0..256).filter(|&e| there[e >> 6] >> (e & 63) & 1 == 1 && p.entries[e][3] as u32 & 128 != 0).map(|e| p.looks[4 * p.entries[e][0] as usize + 3][3]).fold(0.0, f32::max);
-        // (the grass's gusts, `grass.wgsl`, where the eye is)
-        let wave = |x: f64, z: f64, k: usize| (x * eye[0] + z * eye[2] + f64::from(p.wind_phase[k])).sin() as f32;
-        let gust = p.wind[2] * 0.5 * (wave(-0.0487174, -0.0232669, 0) + wave(-0.0335107, -0.0077273, 1));
-        let wind = crate::leaning::Wind { speed: [p.wind[0], p.wind[1]], gust, sway };
+        let wind = crate::leaning::Wind { speed: [p.wind[0], p.wind[1]], gust: p.wind[2], phases: [p.wind_phase[0], p.wind_phase[1]], swings: self.kinds.swings };
         self.leaning.frame(eye, time, wind, self.options.lean_plants, |x, z| land.job.height_at_scale(x, z, 100))
     }
 
-    /// The wood of the plants one goes through marked in the palette's table (`entries[e].w`: 32), as their designs are made: pushed aside with their leaves.
-    fn mark_bending(&mut self, queue: &wgpu::Queue) {
+    /// How much each matter of the plants there are sways: its leaves' look (`look.sway`), and as the most of them the twigs of a plant one goes through.
+    fn sways(&self, bending: [u64; 4]) -> [f32; 256] {
+        let p = &self.params;
+        let mut out = [0.0f32; 256];
+        for rule in self.tree_lod.terrain.as_ref().map_or(&[][..], |t| t.job.plant_matters()) {
+            let of = |e: &usize| rule[e >> 6] >> (e & 63) & 1 == 1;
+            let own = |e: usize| if p.entries[e][3] as u32 & 8 != 0 { p.looks[4 * p.entries[e][0] as usize + 3][3] } else { 0.0 };
+            let most = (0..256).filter(of).map(own).fold(0.0, f32::max);
+            for e in (0..256).filter(of) {
+                let twig = p.entries[e][3] as u32 & 16 != 0 && bending[e >> 6] >> (e & 63) & 1 == 1;
+                out[e] = out[e].max(if twig { most } else { own(e) });
+            }
+        }
+        out
+    }
+
+    /// The plants' matters marked in the palette's table (`entries[e].w`), as their designs are made: 32 the wood of those one goes through, pushed aside with their
+    /// leaves; 128 what leans in the wind, 131072 that of it that sways the less.
+    fn mark_plants(&mut self, queue: &wgpu::Queue) {
+        const MARKS: u32 = 32 | 128 | 131_072;
         let now = self.tree_lod.terrain.as_ref().map_or([0; 4], |t| t.job.bending_matters());
+        let there = self.tree_lod.terrain.as_ref().map_or(&[][..], |t| t.job.plant_matters());
+        let wanted = |e: usize, p: &GpuParams, kinds: &crate::leaning::Kinds| {
+            let wood = if now[e >> 6] >> (e & 63) & 1 == 1 && p.entries[e][3] as u32 & 16 != 0 { 32 } else { 0 };
+            wood | [0, 128, 128 | 131_072][usize::from(kinds.of[e])]
+        };
         // (the table written again since: its marks with it)
-        let marked = |e: usize, p: &GpuParams| p.entries[e][3] as u32 & 32 != 0;
-        let wanted = |e: usize, p: &GpuParams| now[e >> 6] >> (e & 63) & 1 == 1 && p.entries[e][3] as u32 & 16 != 0;
-        if now == self.bending && (0..256).all(|e| marked(e, &self.params) == wanted(e, &self.params)) {
+        if now == self.bending && there == self.kinds_of && (0..256).all(|e| self.params.entries[e][3] as u32 & MARKS == wanted(e, &self.params, &self.kinds)) {
             return;
         }
+        self.kinds_of = there.to_vec();
         self.bending = now;
+        self.kinds = crate::leaning::Kinds::of(&self.sways(now));
         for e in 0..256 {
             let w = self.params.entries[e][3] as u32;
-            self.params.entries[e][3] = (if wanted(e, &self.params) { w | 32 } else { w & !32 }) as f32;
+            self.params.entries[e][3] = (w & !MARKS | wanted(e, &self.params, &self.kinds)) as f32;
         }
         queue.write_buffer(&self.param_buf, GPU_PARAMS_HEAD_BYTES as u64, bytemuck::cast_slice(&self.params.entries));
         self.flag_crowns(queue);
@@ -2279,10 +2301,10 @@ impl VoxelRenderer {
         let tiles = (tw.div_ceil(8) * th.div_ceil(8)) as usize;
         self.object_tiles_cpu.resize(2 * tiles + 1, 1e30);
         self.parted = if self.options.part_plants { crate::partings::seen(&self.partings, camera.eye) } else { Vec::new() };
-        let leans = self.lean_plants(camera.eye, time_s as f64);
-        if !self.parted.is_empty() || leans {
-            self.mark_bending(queue);
+        if !self.parted.is_empty() || self.options.lean_plants > 0.0 {
+            self.mark_plants(queue);
         }
+        let leans = self.lean_plants(camera.eye, time_s as f64);
         if leans {
             match &mut self.lean_tiles {
                 Some(t) => t.resize(device, [tw, th]),
@@ -3074,7 +3096,7 @@ fn create_view_tile_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 },
                 count: None,
             },
-            stex(4, wgpu::TextureFormat::R32Uint),
+            stex(4, wgpu::TextureFormat::Rg32Uint),
         ],
     })
 }

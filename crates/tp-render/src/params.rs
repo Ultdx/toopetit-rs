@@ -152,7 +152,7 @@ pub struct GpuParams {
 unsafe impl Zeroable for GpuParams {}
 unsafe impl Pod for GpuParams {}
 
-/// Exact byte size of `GpuParams` (44,848 bytes; 40,416 without the view's `partings` and `lean`, after what the other shaders read), strictly under WebGPU's 65,536-byte uniform cap.
+/// Exact byte size of `GpuParams` (44,864 bytes; 40,416 without the view's `partings` and `lean`, after what the other shaders read), strictly under WebGPU's 65,536-byte uniform cap.
 pub const GPU_PARAMS_SIZE: usize = std::mem::size_of::<GpuParams>();
 /// Byte offset of `entries` so per-frame updates only need to upload the header when palette is clean.
 pub const GPU_PARAMS_HEAD_BYTES: usize = std::mem::offset_of!(GpuParams, entries);
@@ -243,8 +243,7 @@ impl GpuParams {
             let matter_id = mats.get(matter_idx).map_or("", |mm| mm.id.as_str());
             let flags = look.map_or(0, |l| l.light(matter_id))
                 | match matter_id {
-                    // (128: those the wind moves)
-                    "foliage" | "stem" | "petal" => 8 | if look.is_some_and(|l| l.sway.unwrap_or(0.0) > 0.0) { 128 } else { 0 },
+                    "foliage" | "stem" | "petal" => 8,
                     "wood" => 16,
                     _ => 0,
                 };

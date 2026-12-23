@@ -1816,7 +1816,7 @@ fn lit(position: vec4f) -> FrameOut {
   // One trace call site, in rounds: 0 the view ray, 1 the mirror's or the view through water, then the
   // lighting of the view's hit: 2 the sun's (moon's) shadow, 3 the sky light, 4 the shadow of the
   // strongest point light. A lighting stage is skipped where it cannot change the colour.
-  var stage = 0; var leafTries = 0; var leaned = false;
+  var stage = 0; var leafTries = 0; var leaned = false; var leanedAt = 0.0;
   // (the view's rays: each level of cells as if that much nearer, P.treeWrap.w voxels, as the selection; a lighting ray sets its own)
   if ((P.treeFlags & 512) != 0) { crownFrom = 100.0 * f32((P.treeFlags >> 16u) & 255); crownTo = 100.0 * f32((P.treeFlags >> 24u) & 127); }
   rayBias = -f32(P.treeWrap.w);
@@ -1837,6 +1837,8 @@ fn lit(position: vec4f) -> FrameOut {
         if (h.id == TREE_ID && h.t < P.wind.w) {
           let k = u32(hitLevel(h)); let lo = 0.01 * (vec3f(((h.voxel >> vec3u(k)) << vec3u(k)) - P.treeEye.xyz) - P.treeEyeFrac.xyz);
           let stood = clamp(dir * h.t, lo, lo + 0.01 * f32(1u << k)); leaned = distance(stood, dir * h.t) > 0.002; p0 = ro + stood;
+          // (its distance as the TAA is told it: 0.6 % more for one of those that sway the less)
+          leanedAt = h.t * select(1.0, 1.006, (u32(P.entries[h.material].w) & 131072u) != 0u);
         }
       }
       viewSteps = treeSteps;
@@ -2155,7 +2157,7 @@ fn lit(position: vec4f) -> FrameOut {
   // motion worked out here, for the moving pixels alone, cost the ray pass 0,2 to 0,5 ms everywhere, a branch flattened)
   if (movingHit && P.view < 3) { frame.light = vec4f(f32(hit.id & 255), f32(hit.id >> 8u), hit.t, -2.0); }
   // (a leaf moved by the wind keeps its light for the cache, its distance there; one that has none says so)
-  if (leaned && frame.light.w < 0.0 && P.view < 3) { frame.light = vec4f(-1.0, 0.0, hit.t, -2.0); }
+  if (leaned && P.view < 3) { if (frame.light.w < 0.0) { frame.light = vec4f(-1.0, 0.0, leanedAt, -2.0); } else { frame.light.w = leanedAt; } }
   // (options.lightDebug 1: the cache, red reused, green cached)
   if (P.extra.z > 0.0 && P.extra.z < 1.5) { frame.color = vec4f(select(0.0, 1.0, reused), select(0.0, 1.0, cached.w >= 0.0), 0.2, frame.color.w); }
   // (options.lightDebug 3: the lighting, red the sun, green the sky, blue where the baked one is read)

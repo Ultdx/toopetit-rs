@@ -11,7 +11,7 @@ struct Params {
   movers: array<vec4f, 8>, moverInfo: vec4f, bake: vec4f, image: vec4f, skyGridLo: vec4f, skyGridInfo: vec4f, skyGridWrap: vec4f, sunMapO: vec4f, sunMapU: vec4f, sunMapV: vec4f, sunMapL: vec4f, coarseLo: vec4f, coarseInfo: vec4f, coarseWrap: vec4f, sunFarO: vec4f, sunFarU: vec4f, sunFarV: vec4f, sunFarL: vec4f,
   looksOn: vec4f, atmosphere: vec4f, scattering: vec4f, extras: vec4f, grids: vec4f, sunBoxU: vec4f, sunBoxV: vec4f, sunBoxes: array<vec4f, 8>,
   clouds: vec4f, cloudDrift: vec4f, wind: vec4f, windPhase: vec4f, seaWind: vec4f, cloudGridAt: vec4f, cloudShape: vec4f, cloudTower: vec4f, cirrus: vec4f, front: vec4f, frontAt: vec4f, frontTo: vec4f, flash: vec4f, flashColor: vec4f, wet: vec4f, precipSky: vec4f, snowCover: vec4f, rainbow: vec4f, frontShape: vec4f, frontExtra: vec4f, frontRain: vec4f, frontCell: vec4f, frontTint: vec4f, towers: vec4f, cloudGrid: array<vec4f, 1024>,
-  entries: array<vec4f, 256>, looks: array<vec4f, 1024>, crownRows: array<vec4u, 64>, partings: array<vec4f, 17>, lean: vec4f, leanAt: vec4f, leanBeat: vec4f, leanWas: vec4f, leanGround: array<vec4f, 256>,
+  entries: array<vec4f, 256>, looks: array<vec4f, 1024>, crownRows: array<vec4u, 64>, partings: array<vec4f, 17>, lean: vec4f, leanAt: vec4f, leanBeat: vec4f, leanWas: vec4f, leanSwings: vec4f, leanGround: array<vec4f, 256>,
 };
 // The palette (phase 20): an entry's look and matter, a look's colour.
 fn entryLook(m: i32) -> i32 { return i32(P.entries[m].x); }
@@ -115,15 +115,18 @@ fn leanGroundAt(q: vec2f) -> f32 {
   for (var k = 0; k < 4; k++) { let o = (i + vec2i(k & 1, k >> 1u)) & vec2i(31); let w = o.x + 32 * o.y; g[k] = P.leanGround[w >> 2u][w & 3]; }
   return mix(mix(g[0], g[1], f.x), mix(g[2], g[3], f.x), f.y);
 }
-// How far the wind has moved what is seen at p (m from the eye), its waves at `beat`: nothing at the foot, the most from 1 to 2 m over the ground, less higher, where
-// the branches of a tree do not follow its leaves; less from half the reach on and nothing at its end; along the wind, a little lower as it leans, and a swing across.
-fn leanOf(p: vec3f, beat: vec3f) -> vec3f {
-  let up = max(P.leanAt.y + p.y - leanGroundAt(P.leanAt.xz + p.xz) - 0.04, 0.0);
-  let s = P.lean.z * (1.0 - smoothstep(0.5 * P.lean.w, P.lean.w, length(p))) * up * up / ((up * up + 0.5) * (1.0 + 0.15 * up * up));
+// How far the wind has moved what is seen at p (m from the eye), of a plant that sways as much as the most does, its waves at `beat`. Nothing at the foot, half of it 14 cm over the ground,
+// then a little more and more: blades of grass go as far as the leaves of a bush. Less from half the reach on, nothing at its end. The gusts are the water's and the grass's
+// (`rippleStrength`), a shorter front six times in each: it lays the plants down one after the other, they rise behind it, and swing.
+fn leanOf(p: vec3f, beat: vec4f) -> vec3f {
+  let up = max(P.leanAt.y + p.y - leanGroundAt(P.leanAt.xz + p.xz) - 0.02, 0.0); let u2 = up * up;
+  let s = P.lean.z * (1.0 - smoothstep(0.5 * P.lean.w, P.lean.w, length(p))) * u2 / (u2 + 0.02) * (1.0 + 0.07 * min(up, 10.0));
   let d = P.lean.xy; let a = dot(p.xz, d); let c = p.z * d.x - p.x * d.y;
-  let along = P.leanAt.w + 0.3 * sin(0.7 * a + 0.2 * c - beat.x) + 0.1 * sin(2.0 * a + 1.1 * c - beat.y);
-  let across = 0.14 * sin(0.6 * a + 1.7 * c - beat.z);
-  return s * vec3f(d.x * along - d.y * across, -0.15 * along, d.y * along + d.x * across);
+  let g = dot(p.xz, vec2f(-0.0487174, -0.0232669)) + beat.z; let h = dot(p.xz, vec2f(-0.0335107, -0.0077273)) + beat.w;
+  let front = smoothstep(-0.5, 1.0, sin(6.0 * g + sin(2.0 * h))) * (0.75 + 0.125 * (sin(g) + sin(h)));
+  let along = 0.35 + P.leanAt.w * front + (0.1 + 0.12 * front) * sin(2.0 * a + 1.1 * c - beat.x);
+  let across = 0.14 * sin(0.6 * a + 1.7 * c - beat.y);
+  return s * vec3f(d.x * along - d.y * across, -0.2 * along * min(up, 1.0), d.y * along + d.x * across);
 }
 // (the end of the field)
 // A pixel of a moving object (phase 31), its point at rel from the eye: where it was from the previous eye (the planner's texels 8 and 9
@@ -132,8 +135,11 @@ fn wasAt(q: vec2i, a: f32, rel: vec3f) -> vec4f {
   let m = textureLoad(moved, q, 0);
   // (a leaf the wind moves: where it was then, by the same field)
   if (P.wind.w > 0.0 && (m.w > 0.0 || m.x < 0.0)) {
-    if (abs(select(m.z, m.w, m.w > 0.0) + a) > 0.01 * abs(a) + 0.02) { return vec4f(0.0); }
-    return vec4f((P.eye.xyz - V.eye.xyz) + (rel - leanOf(rel, P.leanBeat.xyz) + leanOf(rel, P.leanWas.xyz)), 1.0);
+    let told = -select(m.z, m.w, m.w > 0.0);
+    if (abs(told - a) > 0.01 * abs(a) + 0.02) { return vec4f(0.0); }
+    // (told 0.6 % farther than it is: one of those that sway the less)
+    let swing = P.leanSwings[u32(told < 1.003 * a)];
+    return vec4f((P.eye.xyz - V.eye.xyz) + (rel + swing * (leanOf(rel, P.leanWas) - leanOf(rel, P.leanBeat))), 1.0);
   }
   if (m.w != -2.0 || abs(m.z + a) > 0.01 * abs(a) + 0.02) { return vec4f(0.0); }
   let id = i32(m.x + 0.5) + 256 * i32(m.y + 0.5);

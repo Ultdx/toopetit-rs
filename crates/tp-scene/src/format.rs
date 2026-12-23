@@ -262,6 +262,9 @@ pub struct ScatterRule {
     /// The colours its variants draw.
     #[serde(default)]
     pub tint: Option<ScatterTint>,
+    /// What multiplies the `sway` of its plants' leaves in the wind, 0 to 4 (1): 0, they stand still, whatever other plants have the same matters.
+    #[serde(default)]
+    pub sway: Option<f64>,
     /// `false`: nothing bumps into its plants nor sees them in its way; `{"except": […]}`: into these matters of theirs.
     #[serde(default)]
     pub solid: Option<ScatterSolid>,

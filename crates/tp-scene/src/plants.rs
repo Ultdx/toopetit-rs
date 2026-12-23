@@ -529,6 +529,9 @@ pub(crate) fn check_plants(rule: &ScatterRule) -> Result<(), String> {
             return Err(format!("tint: steps must be in 2..={TINTS_MOST}"));
         }
     }
+    if rule.sway.is_some_and(|s| !(0.0..=4.0).contains(&s)) {
+        return Err("sway multiplies its leaves' own, in 0..=4".into());
+    }
     if rule.collider.is_some() && rule.solid.is_some() {
         return Err("solid and collider are mutually exclusive (a collider stands for the whole plant)".into());
     }
@@ -559,36 +562,61 @@ fn tint_spec(t: &ScatterTint) -> Result<TintSpec, String> {
 }
 
 /// Write the tinted entries of a terrain's scatter rules at the end of the palette, the scene's own entries staying where they are: for
-/// each tint, a copy of each entry it changes, shared by the rules that ask for the same.
+/// each tint, a copy of each entry it changes, shared by the rules that ask for the same. A rule's `sway` is written so too: copies of its leaves' entries.
 pub(crate) fn write_tints(spec: &mut TerrainSpec, seed: i32, palette: &mut Palette, prefabs: &FxHashMap<String, Prefab>) -> Result<(), SceneError> {
     let rules = spec.scatter.as_deref().unwrap_or(&[]);
-    if rules.iter().all(|r| r.tint.is_none()) {
+    let sways = |r: &ScatterRule| r.sway.filter(|s| *s != 1.0);
+    if rules.iter().all(|r| r.tint.is_none() && sways(r).is_none()) {
         return Ok(());
     }
     let mut all: Vec<Vec<Vec<(u8, u8)>>> = Vec::with_capacity(rules.len());
     for (i, rule) in rules.iter().enumerate() {
-        let Some(t) = &rule.tint else {
+        if rule.tint.is_none() && sways(rule).is_none() {
             all.push(Vec::new());
             continue;
-        };
+        }
         let name = rule.id.clone().unwrap_or_else(|| i.to_string());
         let fail = |e: String| SceneError::validation(format!("terrain '{}', scatter[{name}]: {e}", spec.id));
         check_plants(rule).map_err(fail)?;
-        let t = tint_spec(t).map_err(fail)?;
-        let entries = tinted_entries(rule, &t, seed, palette, prefabs, &spec.models).map_err(|e| fail(format!("tint: {e}")))?;
-        let n = t.steps.unwrap_or(TINTS);
-        let mut steps = Vec::with_capacity(n as usize);
-        for k in 0..n {
-            let f = k as f64 / (n - 1) as f64;
-            let by = [0, 1, 2].map(|a| ((t.from[a] + (t.to[a] - t.from[a]) * f) * 1000.0).round() / 1000.0);
-            let mut pairs = Vec::new();
-            for &entry in entries.iter().filter(|_| by != [1.0; 3]) {
-                let to = tinted(palette, entry, by).map_err(|e| {
-                    fail(format!("tint: {e}. Each tint of each matter is an entry of the palette, 255 in all: give it fewer \"steps\" or \"of\" fewer matters"))
-                })?;
-                pairs.push((entry, to));
+        let mut steps: Vec<Vec<(u8, u8)>> = Vec::new();
+        if let Some(t) = &rule.tint {
+            let t = tint_spec(t).map_err(fail)?;
+            let entries = tinted_entries(rule, &t, seed, palette, prefabs, &spec.models).map_err(|e| fail(format!("tint: {e}")))?;
+            let n = t.steps.unwrap_or(TINTS);
+            for k in 0..n {
+                let f = k as f64 / (n - 1) as f64;
+                let by = [0, 1, 2].map(|a| ((t.from[a] + (t.to[a] - t.from[a]) * f) * 1000.0).round() / 1000.0);
+                let mut pairs = Vec::new();
+                for &entry in entries.iter().filter(|_| by != [1.0; 3]) {
+                    let to = tinted(palette, entry, by).map_err(|e| {
+                        fail(format!("tint: {e}. Each tint of each matter is an entry of the palette, 255 in all: give it fewer \"steps\" or \"of\" fewer matters"))
+                    })?;
+                    pairs.push((entry, to));
+                }
+                steps.push(pairs);
             }
-            steps.push(pairs);
+        }
+        if let Some(by) = sways(rule) {
+            let (made, dims) = build_rule_generator(rule, seed, false, 1.0, palette, prefabs, &spec.models).map_err(|e| fail(format!("sway: {e}")))?;
+            // (near the eye a generated tree's crown is fronds, which have a movement of their own)
+            let crown = made.crown();
+            let leaves: Vec<u8> = made_of(&made, dims).into_iter().filter(|m| Some(*m) != crown).collect();
+            if steps.is_empty() {
+                steps.push(Vec::new());
+            }
+            for pairs in &mut steps {
+                for &entry in &leaves {
+                    let at = pairs.iter().position(|p| p.0 == entry);
+                    let to = swaying(palette, at.map_or(entry, |k| pairs[k].1), by).map_err(|e| {
+                        fail(format!("sway: {e}. Each matter of leaves it changes is an entry of the palette more, 255 in all"))
+                    })?;
+                    match at {
+                        Some(k) => pairs[k].1 = to,
+                        None if to != entry => pairs.push((entry, to)),
+                        None => {}
+                    }
+                }
+            }
         }
         all.push(steps);
     }
@@ -613,12 +641,7 @@ fn tinted_entries(
         None if crown.is_some() => {
             return Err(SceneError::validation("a generated tree's needs \"of\", the matters of its wood (its crown is fronds near the eye, of their own colour)"));
         }
-        None => {
-            let v = SparseVolume::from_generator(IVec3::from_array(dims), &made, None);
-            let mut there = [false; 256];
-            v.bricks.values().flat_map(|b| b.cells.iter()).chain(v.uniform.values()).for_each(|&m| there[m as usize] = true);
-            (1..=255u8).filter(|&m| there[m as usize]).collect()
-        }
+        None => made_of(&made, dims),
     };
     if crown.is_some_and(|c| found.contains(&c)) {
         return Err(SceneError::validation("a generated tree's crown cannot be: near the eye it is fronds, of their own colour (environment.foliage); a model's can"));
@@ -628,23 +651,45 @@ fn tinted_entries(
     Ok(found)
 }
 
+/// The entries a plant is made of.
+fn made_of(made: &crate::procedural::BuiltGenerator, dims: [i32; 3]) -> Vec<u8> {
+    let v = SparseVolume::from_generator(IVec3::from_array(dims), made, None);
+    let mut there = [false; 256];
+    v.bricks.values().flat_map(|b| b.cells.iter()).chain(v.uniform.values()).for_each(|&m| there[m as usize] = true);
+    (1..=255u8).filter(|&m| there[m as usize]).collect()
+}
+
 /// Entry `entry` with its colours multiplied by `by`: the one there is, or one more.
 fn tinted(palette: &mut Palette, entry: u8, by: [f64; 3]) -> Result<u8, tp_voxel::PaletteError> {
-    let look = palette.look(palette.look_of(entry)).cloned().ok_or_else(|| tp_voxel::PaletteError::UnknownLook(entry.to_string()))?;
-    let id = format!("{}~{},{},{}", palette.material(entry).map_or("", |m| m.id.as_str()), by[0], by[1], by[2]);
     let times = |c: [f64; 3]| [0, 1, 2].map(|a| (c[a] * by[a]).clamp(0.0, 1.0));
-    let layers = look.layers.map(|mut l| {
-        for layer in &mut l {
+    copied(palette, entry, format!("~{},{},{}", by[0], by[1], by[2]), |d| {
+        d.color = times(d.color);
+        for layer in d.layers.iter_mut().flatten() {
             (layer.color, layer.low) = (layer.color.map(times), layer.low.map(times));
         }
-        l
-    });
+    })
+}
+
+/// Entry `entry` with its look's sway multiplied by `by`: itself when it has none or it does not change.
+fn swaying(palette: &mut Palette, entry: u8, by: f64) -> Result<u8, tp_voxel::PaletteError> {
+    let own = palette.look(palette.look_of(entry)).and_then(|l| l.sway).unwrap_or(0.0);
+    let sway = ((own * by).min(1.0) * 1000.0).round() / 1000.0;
+    if own <= 0.0 || sway == own {
+        return Ok(entry);
+    }
+    copied(palette, entry, format!("~sway{sway}"), |d| d.sway = Some(sway))
+}
+
+/// A copy of entry `entry`, its look changed, its id with `mark` after it: the one there is, or one more.
+fn copied(palette: &mut Palette, entry: u8, mark: String, change: impl FnOnce(&mut LookDraft)) -> Result<u8, tp_voxel::PaletteError> {
+    let look = palette.look(palette.look_of(entry)).cloned().ok_or_else(|| tp_voxel::PaletteError::UnknownLook(entry.to_string()))?;
+    let id = format!("{}{mark}", palette.material(entry).map_or("", |m| m.id.as_str()));
     // (the look another rule made, of the same id: the same one)
     let there = palette.look_index_ref(LookRef::Id(&id)).ok();
-    let draft = LookDraft {
+    let mut draft = LookDraft {
         id: Some(id.clone()),
         name: look.name,
-        color: times(look.color),
+        color: look.color,
         smooth: look.smooth,
         roughness: look.roughness,
         metallic: look.metallic,
@@ -656,13 +701,14 @@ fn tinted(palette: &mut Palette, entry: u8, by: [f64; 3]) -> Result<u8, tp_voxel
         sway: look.sway,
         outline: look.outline,
         blend: look.blend,
-        layers,
+        layers: look.layers,
         surface: look.surface,
         translucency: look.translucency,
         wear: look.wear,
         grain: look.grain,
         cut: look.cut,
     };
+    change(&mut draft);
     palette.define_paint(MaterialRef::Index(entry), there.map_or(LookSpec::Inline(draft), LookSpec::Index), Some(&id))
 }
 

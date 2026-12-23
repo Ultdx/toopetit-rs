@@ -19,6 +19,7 @@ surfaces a rule grows on are in `terrain.md`.
 | `collider` | `"none"`, as `solid: false`; `{"cylinder": [radius, height]}` (metres, up to 5 and 40): an upright cylinder about the foot of the trunk stands for the whole plant. Not with `solid` | its cells |
 | `scale` | `[least, most]`, 0.5 to 2: a size for each variant. (One number is, as it was, the size of its prefab) | its own |
 | `tint` | `t` (0 to 1): its colours from `1 - t` to `1 + t` times as light. Or `from` and `to`, what multiplies their linear red, green and blue at the two ends; `steps`, 2 to 8; `of`, the matters or entries it changes | none; 3 steps; all it is made of |
+| `sway` | 0 to 4: what multiplies the sway of its leaves in the wind (below) | 1 |
 | `align` | 0 to 1: how much of the ground's slope it leans by, 45 degrees at most | 0, upright |
 | `zone`, `outside` | The zone it grows in and the one it keeps out of, each by its weight, now together too | anywhere |
 | `densityZone` | A zone whose weight scales its density, from `share[0]` where it is nothing to `share[1]` where it is whole | `[0, 1]` |
@@ -146,20 +147,26 @@ tells the renderer its bodies: `VoxelRenderer::set_partings`, with `RenderOption
 ## Plants leaning in the wind: `HostSettings::lean_plants` (`tp_render::leaning`)
 
 The leaves near the eye lean with the scene's wind (`environment.weather`: `wind`, `windDir`, `gust`), how far from the eye told in metres (`RenderOptions::lean_plants`, 14 at most; 0, the
-default: none does). Every matter of leaves, stems or petals whose look sways (`look.sway`), and the twigs of plants one goes through (`bending_matters`). Seen alone, as the partings above.
+default: none does). Seen alone, as the partings above: no query, no blow, no save knows of it.
 
-- **How.** The view's rays go through those leaves up to that distance, and each tells in which 32nds of the way it met some. A small program (`leaning_tiles.wgsl`) brings those marks to
-  the tiles of 8 x 8 pixels the wind moves them to. There alone a second walk (`viewLeaning`), which sees the leaves alone, follows each ray's way back to where what it meets stood: a line
-  from one place told to the next, 60 cm at most near the eye, then 1.2 m. The plants are bent as those lines are, whole, without a crack. Every level of detail and any plant, no mesh.
-- **The field** (`leanOf`, the same words in the shaders that read it; a test holds them together): along the wind, up to 2 cm for each m/s and 25 cm at most, times the largest `sway`
-  of the leaves the scene's plants have; nothing in the first 4 cm over the ground, the most from 1 to 2 m up, a quarter of it at 4 m; a wave that runs along the wind as fast as it, two
-  shorter ones, and the grass's long gusts. It fades from half the distance on and is nothing at its end, so nothing shows where it stops.
-- **A tree's branches stand still** (only the twigs of plants one goes through follow): its leaves slide a little off them, less the higher they are. A scene that wants none of it, and a
-  lower cost, gives its bushes' and its grass's leaves a `sway`, its trees' none.
+- **Each as much as it sways.** A leaf, a stem or a petal moves by its look's `sway` (0 to 1), and the twigs of a plant one goes through as the most of its leaves. **`sway` of a scatter
+  rule** (0 to 4, 1) multiplies that of its plants alone, whatever other plants share their matters: 0, those trees stand still. It is written as tints are, a copy of each of its
+  leaves' entries in the palette.
+- **Two amounts at a time** (`Kinds`): the matters there are gathered in those that sway the more and the less, each kind moved by one amount, the mean of its own. A scene with one or two
+  amounts has them exactly.
+- **The field** (`leanOf`, the same words in the shaders that read it; a test holds them together), for a leaf that sways by 1 in 3.6 m/s: nothing at the foot, 3 cm from one end of its swing
+  to the other at 12 cm over the ground, 6 at 30, 7 at 1 m, 11 at 8 m; as the wind goes, up to 2.5 times that. It fades from half the distance on and is nothing at its end.
+- **Gusts cross the plants.** Those of the water and of the grass (`rippleStrength`, `P.windPhase`), and in each a front six times shorter, some 20 m from one to the next, which goes as they
+  do: it lays the plants down one after the other, and they rise behind it. `gust` says how much. Nothing more to set.
+- **How.** The view's rays go through those leaves up to that distance, and each tells in which 32nds of the way it met some, of either kind. A small program (`leaning_tiles.wgsl`) brings
+  those marks to the tiles of 8 x 8 pixels the wind moves them to. There alone a second walk (`viewLeaning`), which sees the leaves of a kind alone, follows each ray's way back to where what
+  it meets stood: a line from one place told to the next, 30 cm at most where it comes down on the ground, 60 near the eye, then 1.2 m. The plants are bent as those lines are, whole,
+  without a crack. Every level of detail and any plant, no mesh.
+- **A tree's branches stand still** (only the twigs of plants one goes through follow): its leaves slide off them by a few cm. Give a tree little sway, or none.
 - **The ground under a plant** is a square of 32 heights a side, a metre apart, about the eye (`height_at_scale`): the generated relief's, not what was dug or built since. A trunk does not
-  move, nor the plants that are objects, nor fronds and blades of grass, which have their own movement.
-- **Lit where it stood.** A leaf keeps the light and the shade of its place, or they would come and go as it moves. The shade it casts stays where it was, 15 cm away at most.
-- **The TAA follows it**: by the same field, where it was an image before.
+  move, nor the plants that are objects, nor fronds and blades of grass drawn as meshes, which have their own movement.
+- **Lit where it stood.** A leaf keeps the light and the shade of its place, or they would come and go as it moves. The shade it casts stays where it was.
+- **With a body that pushes it aside** both ways add up. **The TAA follows it**: by the same field, where it was an image before.
 
 ## Placement and distant stands
 
