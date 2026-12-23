@@ -19,9 +19,9 @@ use std::time::Instant;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use tp_scene::scatter::instance_cell;
-use tp_voxel::{BRICK_CELLS, NodeCellsRef, NodeContent, ThinMode, reduce_octant, uniform_material_of};
+use tp_voxel::{BRICK_CELLS, BrickTree, NodeCellsRef, NodeContent, ThinMode, reduce_octant, uniform_material_of};
 
-use crate::tree_lod::RenderTreeLod;
+use crate::tree_lod::{RenderTreeLod, TerrainRuntime};
 
 /// Bricks reduced together (their shared parents reduced once), then the time looked at (the oracle's groups of 64: 256 at a
 /// time overran the frame's 4 ms, 7.6 ms with a blast's parents generated here).
@@ -212,6 +212,11 @@ pub struct EditQueue {
     anew: FxHashSet<(u8, [i32; 3])>,
     /// The bricks of level 0 asked so, as the generator makes them, until they are read (`pump_unstamps`).
     pub(crate) bare: FxHashMap<[i32; 3], Cells>,
+    /// The nodes of level 1 with an edit's surface in them that no node of level 0 shows yet, the nearest first (`submit_edit_children`).
+    pub(crate) fine: Vec<[i32; 3]>,
+    fine_seen: FxHashSet<[i32; 3]>,
+    /// The nodes whose children were asked so, not back yet, that were in no tree when they were.
+    pub(crate) fine_sent: FxHashSet<(u8, [i32; 3])>,
 }
 
 impl EditQueue {
@@ -240,15 +245,31 @@ impl EditQueue {
         self.anew.contains(&(k, b))
     }
 
-    /// The next parents to ask of the generator.
+    /// The next parents to ask of the generator, the finest first: a coarse one back before those under it has nothing to take from them.
     pub(crate) fn next_parents(&mut self) -> Vec<(u8, [i32; 3])> {
         let n = self.asks.len().min(PARENTS_ASKED);
+        if n < self.asks.len() {
+            self.asks.make_contiguous().sort_by_key(|a| a.0);
+        }
         self.asks.drain(..n).collect()
     }
 
     /// Parents whose objects are still being made, or lost with their batch: asked again.
     pub(crate) fn ask_parents_again(&mut self, parents: impl IntoIterator<Item = (u8, [i32; 3])>) {
         self.asks.extend(parents);
+    }
+
+    /// Node `b` of level 1 has an edit's surface in it: its children wanted in the tree, with all that misses over them.
+    fn wants_fine(&mut self, b: [i32; 3]) {
+        if self.fine_seen.insert(b) {
+            self.fine.push(b);
+        }
+    }
+
+    /// Those that still want them, of [`Self::fine`].
+    pub(crate) fn keep_fine(&mut self, fine: Vec<[i32; 3]>) {
+        self.fine_seen = fine.iter().copied().collect();
+        self.fine = fine;
     }
 
     /// Is an edit waiting in the bricks from `lo` to `hi` (excluded)?
@@ -338,7 +359,9 @@ impl RenderTreeLod {
                 (self.edit_queue.eye[2] - rt.origin[2]) / 0.16 - 0.5,
             ];
             let d2 = |b: &[i32; 3]| (0..3).map(|a| (b[a] as f64 - eye[a]).powi(2)).sum::<f64>();
-            self.edit_queue.order.make_contiguous().sort_by(|a, b| d2(a).total_cmp(&d2(b)));
+            // (by cubes of `EDIT_BATCH` bricks, the nearest first: a batch's bricks share their neighbours and their parents, read and written once)
+            let cube = |b: &[i32; 3]| b.map(|c| c.div_euclid(4));
+            self.edit_queue.order.make_contiguous().sort_by_cached_key(|b| (d2(&cube(b).map(|c| 4 * c + 2)) as u64, cube(b)));
             self.edit_queue.sorted = true;
         }
         // (those whose scattered objects are still being made: at a later frame)
@@ -361,6 +384,11 @@ impl RenderTreeLod {
                 break;
             }
             self.edit_stats.0 += batch.len() as u64;
+            for (b, cells) in &batch {
+                if uniform_material_of(cells).is_none() && self.node_at(0, *b) == 0 {
+                    self.edit_queue.wants_fine(b.map(|c| c.div_euclid(2)));
+                }
+            }
             self.reduce_levels(0, batch);
             if start.elapsed().as_secs_f64() * 1000.0 > ms {
                 break;
@@ -535,6 +563,14 @@ impl RenderTreeLod {
                     if !here && !self.edits.has(k + 1, p) && self.node_at(k + 1, p) == 0 {
                         self.edit_queue.parents.insert((k + 1, p), 1 << o);
                         self.edit_queue.asks.push_back((k + 1, p));
+                        // (and every one missing over it, at once: asked each when the one under it was back, a crater in deep rock was a trip to the
+                        // card a level, before anything of it could be seen)
+                        let (mut l, mut q) = (k + 2, p.map(|c| c.div_euclid(2)));
+                        while l <= root_level && !self.edit_queue.parents.contains_key(&(l, q)) && !self.edits.has(l, q) && self.node_at(l, q) == 0 {
+                            self.edit_queue.parents.insert((l, q), 0);
+                            self.edit_queue.asks.push_back((l, q));
+                            (l, q) = (l + 1, q.map(|c| c.div_euclid(2)));
+                        }
                         continue;
                     }
                     let c = self.cells_of(k + 1, p);
@@ -598,30 +634,10 @@ impl RenderTreeLod {
 
     /// Resident node `(k, b)` of the terrain (brick coordinates of level `k`), or 0 (`nodeAt`).
     pub fn node_at(&self, k: u8, b: [i32; 3]) -> usize {
-        let Some(rt) = self.terrain.as_ref() else { return 0 };
-        let r = rt.root_level;
-        if k > r {
-            return 0;
-        }
-        let up = 1i32 << (r - k);
-        let rc = [b[0].div_euclid(up), b[1].div_euclid(up), b[2].div_euclid(up)];
-        let s = rt.slots;
-        let slot = (rc[0].rem_euclid(s[0]) + s[0] * (rc[1].rem_euclid(s[1]) + s[1] * rc[2].rem_euclid(s[2]))) as usize;
-        if rt.slot_coords.get(slot).copied().flatten() != Some(rc) {
-            return 0;
-        }
-        let mut id = self.store.roots.get(slot).copied().unwrap_or(0);
-        let mut l = r;
-        while id > 0 && l > k {
-            let first = self.store.child[id as usize];
-            if first <= 0 {
-                return 0;
-            }
-            let sh = 1i32 << (l - 1 - k);
-            id = first + (b[0].div_euclid(sh) & 1) + 2 * (b[1].div_euclid(sh) & 1) + 4 * (b[2].div_euclid(sh) & 1);
-            l -= 1;
-        }
-        id.max(0) as usize
+        self.terrain.as_ref().map_or(0, |rt| match deepest_node(rt, &self.store, k, b) {
+            (id, l) if l == k => id,
+            _ => 0,
+        })
     }
 
     /// The jobs use the final neighbourhood of the batch. With no original row we know
@@ -718,6 +734,33 @@ impl RenderTreeLod {
         }
         false
     }
+}
+
+/// The resident node the deepest over node `(k, b)` of the terrain, down to itself, and its level; 0: none.
+pub(crate) fn deepest_node(rt: &TerrainRuntime, store: &BrickTree, k: u8, b: [i32; 3]) -> (usize, u8) {
+    let r = rt.root_level;
+    if k > r {
+        return (0, r);
+    }
+    let up = 1i32 << (r - k);
+    let rc = [b[0].div_euclid(up), b[1].div_euclid(up), b[2].div_euclid(up)];
+    let s = rt.slots;
+    let slot = (rc[0].rem_euclid(s[0]) + s[0] * (rc[1].rem_euclid(s[1]) + s[1] * rc[2].rem_euclid(s[2]))) as usize;
+    if rt.slot_coords.get(slot).copied().flatten() != Some(rc) {
+        return (0, r);
+    }
+    let mut id = store.roots.get(slot).copied().unwrap_or(0);
+    let mut l = r;
+    while id > 0 && l > k {
+        let first = store.child[id as usize];
+        if first <= 0 {
+            break;
+        }
+        let sh = 1i32 << (l - 1 - k);
+        id = first + (b[0].div_euclid(sh) & 1) + 2 * (b[1].div_euclid(sh) & 1) + 4 * (b[2].div_euclid(sh) & 1);
+        l -= 1;
+    }
+    (id.max(0) as usize, l)
 }
 
 /// Did any of the `octants` of `after` change from `before`?

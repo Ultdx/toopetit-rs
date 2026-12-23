@@ -21,6 +21,7 @@ use crate::atlas::BrickAtlas;
 use crate::context::GpuContext;
 use crate::error::RenderError;
 use crate::shaders::ShaderLibrary;
+use crate::terrain_edits::deepest_node;
 use crate::terrain_gen::{
     GpuNodeCarve, GpuNodeInstance, GpuTerrainGen, NODE_NORMAL_BYTES, NearWords, near_words,
 };
@@ -1075,6 +1076,8 @@ pub struct RenderTreeLod {
     places_asked: FxHashMap<usize, (Instant, Vec<PlantsAsked>)>,
     /// When the last parents asked for edits were not ready (their objects still being built).
     edit_parents_at: Option<Instant>,
+    /// The same of the nodes an edit's surface wants (`submit_edit_children`).
+    edit_children_at: Option<Instant>,
     /// The leaves the last readback's rays wanted finer, the best last (as `want_queue`'s entries): sent before the walk's, whose
     /// queue is as old as the walk, a dozen frames in a forest.
     asked_queue: Vec<(f64, usize, u32, u8, i32, i32, i32)>,
@@ -1286,6 +1289,7 @@ impl RenderTreeLod {
             deferred: FxHashMap::default(),
             places_asked: FxHashMap::default(),
             edit_parents_at: None,
+            edit_children_at: None,
             asked_queue: Vec::new(),
             fine_parents: usize::MAX,
             most_parents: usize::MAX,
@@ -1843,6 +1847,7 @@ impl RenderTreeLod {
             // (a batch lost: its parents wanted again)
             Err(e) => {
                 self.in_flight.clear();
+                self.edit_queue.fine_sent.clear();
                 if let Some((_, parents)) = refreshed {
                     rt.refresh_queue.extend(parents);
                 }
@@ -1894,10 +1899,19 @@ impl RenderTreeLod {
                 let mut prefetch: Vec<(u8, i32, i32, i32)> = Vec::new();
                 for (p_idx, (pid, p_stamp, k, bx, by, bz)) in parents.into_iter().enumerate() {
                     self.in_flight.remove(&pid);
-                    if pid >= self.store.stamp.len()
-                        || self.store.stamp[pid] != p_stamp
-                        || self.store.child[pid] != 0
-                    {
+                    // (one asked with its own parent's children, in the tree since)
+                    let pid = if pid == UNPLACED {
+                        self.edit_queue.fine_sent.remove(&(k, [bx, by, bz]));
+                        match deepest_node(rt, &self.store, k, [bx, by, bz]) {
+                            (id, l) if l == k && id > 0 => id,
+                            _ => continue,
+                        }
+                    } else if pid >= self.store.stamp.len() || self.store.stamp[pid] != p_stamp {
+                        continue;
+                    } else {
+                        pid
+                    };
+                    if self.store.child[pid] != 0 {
                         continue;
                     }
                     let first = self.store.alloc(8);
@@ -2075,6 +2089,7 @@ impl RenderTreeLod {
                 }
             }
             self.in_flight.clear();
+            self.edit_queue.fine_sent.clear();
             self.batches_done = self.batches_sent;
             if let Some(rt) = self.terrain.as_mut() {
                 for (_, parents) in rt.refresh_sent.drain(..) {
@@ -2086,6 +2101,7 @@ impl RenderTreeLod {
         if !warm_up_mode {
             self.submit_refresh(ctx)?;
             self.submit_edit_parents(ctx)?;
+            self.submit_edit_children(ctx)?;
         }
 
         let detail = self.effective_detail(base_detail);
@@ -3426,6 +3442,9 @@ fn apply_generated_node(
 /// Parents whose children `submit_refresh` sends at once (the generator's cap of 512 nodes a frame).
 const REFRESH_PARENTS: usize = 64;
 
+/// A node whose children were asked before it was in the tree itself: found by its place when they arrive.
+const UNPLACED: usize = usize::MAX;
+
 impl RenderTreeLod {
     /// The nodes an unstamped object leaves (`unstamp.rs`) sent to the generator, the nearest first, before the leaves wanting
     /// children: until they are back, it stands in them beside the one drawn as an object.
@@ -3534,6 +3553,87 @@ impl RenderTreeLod {
         self.trace.batches += 1;
         self.batches_sent += 1;
         self.pending_gen.push_back(PendingTerrainGen::EditParents(sent));
+        Ok(())
+    }
+
+    /// The nodes down to the finest that show the surface of the edits near the eye, sent to the generator at once, the nearest first, each after the one over
+    /// it. Asked a level at a time, each when the rays had seen the one before, a crater stood in blocks of 16 cm and more for a second.
+    fn submit_edit_children(&mut self, ctx: &GpuContext) -> Result<(), RenderError> {
+        let Some(rt) = self.terrain.as_mut() else { return Ok(()) };
+        if self.edit_queue.fine.is_empty() || !rt.gpu_gen.can_submit() || self.edit_children_at.is_some_and(|t| t.elapsed().as_millis() < DEFER_MS) {
+            return Ok(());
+        }
+        self.edit_children_at = None;
+        let room = near::admission(self.rows_room, self.cell_room, self.store.modified.len(), self.in_flight.len());
+        let most = (rt.gpu_gen.batch_most() / 8).min(room);
+        let (eye, detail, reach) = self.sight;
+        let wanted = |k: u8, b: [i32; 3]| {
+            let cell = (1u64 << k) as f64;
+            let size = 16.0 * cell;
+            let d2 = (0..3).map(|a| (b[a] as f64 * size - eye[a]).max(eye[a] - (b[a] + 1) as f64 * size).max(0.0).powi(2)).sum::<f64>();
+            cell / (d2.sqrt() - reach).max(1e-3) > detail
+        };
+        let mut chosen: Vec<(usize, u32, u8, i32, i32, i32)> = Vec::new();
+        let mut keep: Vec<[i32; 3]> = Vec::new();
+        for b in std::mem::take(&mut self.edit_queue.fine) {
+            let (top, l) = deepest_node(rt, &self.store, 1, b);
+            // (down to the finest wanted where it stands; there already, or none of them wanted: left to the walk)
+            let low = (1..=l).find(|&k| wanted(k, b.map(|c| c.div_euclid(1 << (k - 1)))));
+            let Some(low) = low.filter(|_| top != 0 && !(l == 1 && self.store.child[top] != 0)) else { continue };
+            keep.push(b);
+            if chosen.len() + usize::from(l) > most {
+                continue;
+            }
+            for k in (low..=l).rev() {
+                let at = b.map(|c| c.div_euclid(1 << (k - 1)));
+                if k == l {
+                    if self.in_flight.insert(top) {
+                        chosen.push((top, self.store.stamp[top], k, at[0], at[1], at[2]));
+                    }
+                } else if self.edit_queue.fine_sent.insert((k, at)) {
+                    chosen.push((UNPLACED, 0, k, at[0], at[1], at[2]));
+                }
+            }
+        }
+        self.edit_queue.keep_fine(keep);
+        if chosen.is_empty() {
+            return Ok(());
+        }
+        let keys: Vec<(u8, i32, i32, i32)> =
+            chosen.iter().flat_map(|&(_, _, k, x, y, z)| OCT.iter().map(move |d| (k - 1, 2 * x + d[0], 2 * y + d[1], 2 * z + d[2]))).collect();
+        // (those whose trees or regions are still being made: asked again a moment later, with those under them)
+        let found = rt.instances_for_batch(ctx, &keys, !self.detach_scatter);
+        let mut found = found.into_iter();
+        let mut insts: Vec<Vec<GpuNodeInstance>> = Vec::with_capacity(keys.len());
+        let mut kept: Vec<(u8, i32, i32, i32)> = Vec::with_capacity(keys.len());
+        let mut parents = Vec::with_capacity(chosen.len());
+        for (p, c) in chosen.into_iter().enumerate() {
+            let eight: Option<Vec<Vec<GpuNodeInstance>>> = found.by_ref().take(8).collect::<Vec<_>>().into_iter().collect();
+            if let Some(eight) = eight {
+                insts.extend(eight);
+                kept.extend(&keys[p * 8..p * 8 + 8]);
+                parents.push(c);
+            } else {
+                self.edit_children_at = Some(Instant::now());
+                if c.0 == UNPLACED {
+                    self.edit_queue.fine_sent.remove(&(c.2, [c.3, c.4, c.5]));
+                } else {
+                    self.in_flight.remove(&c.0);
+                }
+            }
+        }
+        if parents.is_empty() {
+            return Ok(());
+        }
+        let coords: Vec<[i32; 4]> = kept.iter().map(|&(k, x, y, z)| [k as i32, x, y, z]).collect();
+        let inst_refs: Vec<&[GpuNodeInstance]> = insts.iter().map(Vec::as_slice).collect();
+        let carves = rt.node_carves(&kept);
+        let carve_refs = carve_refs(&carves);
+        rt.gpu_gen.submit_nodes(ctx, &coords, Some(&inst_refs), carve_refs.as_deref(), rt.outside, None)?;
+        self.trace.batches += 1;
+        self.trace.parents_sent += parents.len() as u64;
+        self.batches_sent += 1;
+        self.pending_gen.push_back(PendingTerrainGen::Children { parents, inst_empty: insts.iter().map(Vec::is_empty).collect() });
         Ok(())
     }
 

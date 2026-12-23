@@ -7458,3 +7458,19 @@ A felled tree marked `Block` took up to 11.7 s to come to rest, at 0.01 to 0.13 
 out in any of eight directions, in six falls of six, while its cells left some; and the capsule held the tree up. Such a body is now met by its cells while no part of it moves faster than
 0.3 m/s (0.5 once it is), by the rays that ask for what stands: light matter and what bends are gone through, a bough lower than a step is climbed. Moving, its boxes stop and strike as
 before (`still_bodies.rs`, `PhysicsEngine::set_walker_by_cells`).
+
+## Ground blown open is drawn fine at once
+
+After a blast near the eye the ground stood for a while in cells of 4 to 32 cm. Told image by image (`crater_drawn_fine.rs`, `TP_TELL=1`), before and now on the same machine:
+
+| | the ground drawn open after | as fine as it ends up after | coarse before that |
+| --- | --- | --- | --- |
+| one crater of 2.5 m, 5 m ahead, in a mountain | 15 images, 15 now | more than 400 (its walls in cells of 32 cm), **15** now | 385, **0** now |
+| six of 2 m, one an image, in a wood | 45 images, 32 now | 60 to 260, **30** now | |
+
+- **Up, then down, a level at a time.** The rock under a slope is one coarse node. A brick changed in it has no parent there: each was asked of the card when the one under it was back.
+  Then its children came down the same way, each level when the rays had seen the one over it; and a node that was whole or buried was refined only once a ray had asked.
+- **All at once.** The parents missing over a brick are asked together, the finest first (`next_parents`). And what a cut leaves of the surface near the eye asks for the nodes down to
+  the finest the eye wants there, in one batch, each after the one over it (`submit_edit_children`): one not in the tree yet is found by its place when its children arrive (`UNPLACED`).
+- **By cubes.** The edits wait sorted by cubes of 4 bricks, the nearest first: a batch's 64 bricks share their neighbours and their parents. 13 % less time for a crater.
+- Left: the images until it is open are the edits' own time, 4 ms an image (`edit_ms`): 11,700 bricks for a crater of 2.5 m.
