@@ -7320,3 +7320,22 @@ the whole branch in turn, twice; mean of a command, then the longest whole frame
 - Tests: `broad_cuts.rs` (a gallery, a blade and blasts against the same cells taken one at a time), the terrain's own, its oracles. Whole suite with debug assertions: 858 passed,
   2 failed, both on main too: `a_skirt_stays_down_behind_who_crouches` (6 times in 6), and on a loaded machine
   `a_clients_character_goes_over_a_low_obstacle_as_its_server_has_it` (6 in 24 on main, 4 in 12 here; none in 12 when alone).
+
+## A gallery dug by layers
+
+Where the time went in a game's gallery, a layer of 10 cm every 8 steps or so, by part of the step; then the same with this. Each run in turn with main's, twice, the
+physics left out (a piece that lies in the gallery costs it 13 to 190 ms a layer, from one run to the next, on every engine):
+
+| ms a layer | main | here |
+| --- | --- | --- |
+| loose matter | 62 to 81 | **31 to 33** |
+| water | 18 | **1.1 to 1.2** |
+| islands | 12.6 to 14.4 | 13.3 to 14.7 |
+| the cuts themselves | 9.4 to 10.8 | 10.3 to 10.4 |
+
+- The water read its ground again in a ball around the middle of each cut, as wide as its longest side: it is told the box (`note_water_box`), widened where a river holds one
+  column in three.
+- The cells waiting for the loose matter's pass were moved at each pass (`split_off`): a cursor goes through them. What holds a roof was read cell by cell, 2 million of
+  them for one check of a gallery's roof: read by bricks (`GrainWorld::solid_run`).
+- `tp-bench dig --cases=slices` (the gallery by six boxes a layer), the world alone: whole step 9.1 to 3.9 ms, the same ground to the last cell.
+- Tests: `matter_under_a_cell_is_counted_as_cell_by_cell`, `a_standing_river_runs_into_a_trench_cut_by_slices`.
