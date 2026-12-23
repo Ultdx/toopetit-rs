@@ -680,50 +680,45 @@ impl VoxelRenderer {
         let view_tile_layout = create_view_tile_layout(device);
         let ray_view_layout = create_ray_view_layout(device);
 
-        let view_tile_pipe = build_view_tile_pipe(
-            device,
-            &mut shaders,
-            "view_tile_compute",
-            &ray_layout,
-            &view_tile_layout,
-        )?;
-        let view_tile_smooth_pipe = build_view_tile_pipe(
-            device,
-            &mut shaders,
-            "view_tile_compute_smooth",
-            &ray_layout,
-            &view_tile_layout,
-        )?;
-        let ray_pipe = build_ray_pipe(device, &mut shaders, &ray_layout, &ray_view_layout)?;
-        let tile_passes = [TilePass::shadow_rays(device, &mut shaders, &ray_layout)?, TilePass::close_up(device, &mut shaders, &ray_layout)?];
-        let ray_toon_pipe = build_ray_pipe_of(device, &mut shaders, &ray_layout, &ray_view_layout, "ray_phase42_toon")?;
+        // (each on a thread, the longest first: one after the other they took most of a first opening)
+        let dir = shaders.root().to_path_buf();
+        let (view_tile_pipe, view_tile_smooth_pipe, ray_pipe, ray_toon_pipe, tile_passes, lighting, passes, plants, over, water, clouds, post, skins) = std::thread::scope(|on| {
+            macro_rules! apart {
+                (|$own:ident| $make:expr) => {
+                    crate::programs::Apart::begin(on, &dir, |$own| $make)
+                };
+            }
+            let view = apart!(|own| build_view_tile_pipe(device, own, "view_tile_compute", &ray_layout, &view_tile_layout));
+            let view_smooth = apart!(|own| build_view_tile_pipe(device, own, "view_tile_compute_smooth", &ray_layout, &view_tile_layout));
+            let ray = apart!(|own| build_ray_pipe(device, own, &ray_layout, &ray_view_layout));
+            let ray_toon = apart!(|own| build_ray_pipe_of(device, own, &ray_layout, &ray_view_layout, "ray_phase42_toon"));
+            let shadow = apart!(|own| TilePass::shadow_rays(device, own, &ray_layout));
+            let close = apart!(|own| TilePass::close_up(device, own, &ray_layout));
+            let lighting = apart!(|own| LightingSystem::new(device, own, &ray_layout));
+            let passes = apart!(|own| Ok((SurfaceTilesGpu::new(device, own)?, ParticlePassGpu::new(device, own, &ray_layout)?, EffectsPassGpu::new(device, own)?)));
+            let plants = apart!(|own| Ok((TuftsPassGpu::new(device, own)?, FoliagePassGpu::new(device, own)?, BladesPassGpu::new(device, own)?)));
+            let over = apart!(|own| Ok((BoltsPassGpu::new(device, own)?, OutlinePassGpu::new(device, own)?, PaintPassGpu::new(device, own)?, PrecipPassGpu::new(device, own)?)));
+            let water = apart!(|own| WaterPassGpu::new(device, own));
+            let clouds = apart!(|own| CloudPassGpu::new(device, own));
+            let post = apart!(|own| Ok((PostPipeline::new(device, own, output_format)?, canopy_mask::CanopyMask::requested(device, own, output_format)?)));
+            let skins = apart!(|own| SkinsGpu::new(device, own));
+            let of = &mut shaders;
+            Ok::<_, RenderError>((
+                view.end(of)?, view_smooth.end(of)?, ray.end(of)?, ray_toon.end(of)?, [shadow.end(of)?, close.end(of)?], lighting.end(of)?, passes.end(of)?, plants.end(of)?, over.end(of)?,
+                water.end(of)?, clouds.end(of)?, post.end(of)?, skins.end(of)?,
+            ))
+        })?;
+        let ((surfaces, particles, effects), (tufts, foliage, blades), (bolts, outline, paint, precip), (post, canopy_mask)) = (passes, plants, over, post);
+        water.init(&ctx.queue);
         let toon_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tp-toon-u"),
             size: 48,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-
         let atlas = BrickAtlas::new(device);
         let tree_lod = RenderTreeLod::new(device);
         let objects = SceneObjectsGpu::new(device);
-        let lighting = LightingSystem::new(device, &mut shaders, &ray_layout)?;
-        let surfaces = SurfaceTilesGpu::new(device, &mut shaders)?;
-        let tufts = TuftsPassGpu::new(device, &mut shaders)?;
-        let foliage = FoliagePassGpu::new(device, &mut shaders)?;
-        let particles = ParticlePassGpu::new(device, &mut shaders, &ray_layout)?;
-        let effects = EffectsPassGpu::new(device, &mut shaders)?;
-        let blades = BladesPassGpu::new(device, &mut shaders)?;
-        let bolts = BoltsPassGpu::new(device, &mut shaders)?;
-        let outline = OutlinePassGpu::new(device, &mut shaders)?;
-        let paint = PaintPassGpu::new(device, &mut shaders)?;
-        let water = WaterPassGpu::new(device, &mut shaders)?;
-        water.init(&ctx.queue);
-        let clouds = CloudPassGpu::new(device, &mut shaders)?;
-        let precip = PrecipPassGpu::new(device, &mut shaders)?;
-        let post = PostPipeline::new(device, &mut shaders, output_format)?;
-        let canopy_mask = canopy_mask::CanopyMask::requested(device, &mut shaders, output_format)?;
-        let skins = SkinsGpu::new(device, &mut shaders)?;
 
         let params = GpuParams::default();
         let param_buf = device.create_buffer(&wgpu::BufferDescriptor {

@@ -10,6 +10,8 @@ use std::sync::{Mutex, RwLock};
 use std::time::Instant;
 
 use crate::context::GpuContext;
+use crate::error::RenderError;
+use crate::shaders::ShaderLibrary;
 
 /// Over this, what was kept is let go and made again: it holds every version of every program there has been.
 const MOST: usize = 128 << 20;
@@ -99,6 +101,40 @@ fn print(data: &[u8]) -> u64 {
         w[..c.len()].copy_from_slice(c);
         (h ^ u64::from_le_bytes(w)).wrapping_mul(0x0000_0100_0000_01b3)
     })
+}
+
+/// Something with programs of its own, made on a thread, with a library of shaders of its own ([`Apart::begin`]): a driver takes a core for as long as a second for each
+/// program, one after the other. In the browser, made at once.
+pub(crate) struct Apart<'s, T> {
+    #[cfg(not(target_arch = "wasm32"))]
+    made: std::thread::ScopedJoinHandle<'s, Result<(T, ShaderLibrary), RenderError>>,
+    #[cfg(target_arch = "wasm32")]
+    made: (Result<(T, ShaderLibrary), RenderError>, std::marker::PhantomData<&'s ()>),
+}
+
+impl<'s, T: Send + 's> Apart<'s, T> {
+    pub fn begin(on: &'s std::thread::Scope<'s, '_>, dir: &Path, make: impl FnOnce(&mut ShaderLibrary) -> Result<T, RenderError> + Send + 's) -> Self {
+        let mut own = ShaderLibrary::new(dir);
+        let work = move || make(&mut own).map(|t| (t, own));
+        #[cfg(not(target_arch = "wasm32"))]
+        return Self { made: on.spawn(work) };
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = on;
+            Self { made: (work(), std::marker::PhantomData) }
+        }
+    }
+
+    /// Waited for; the shaders it loaded are `shaders`' too.
+    pub fn end(self, shaders: &mut ShaderLibrary) -> Result<T, RenderError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let made = self.made.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+        #[cfg(target_arch = "wasm32")]
+        let made = self.made.0;
+        let (t, own) = made?;
+        shaders.take(own);
+        Ok(t)
+    }
 }
 
 /// The making of pipelines, with what is kept of them.

@@ -139,6 +139,12 @@ impl ShaderLibrary {
         Ok(device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(name), source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)) }))
     }
 
+    /// The modules another library loaded, this one's from now on.
+    pub(crate) fn take(&mut self, other: Self) {
+        self.sources.extend(other.sources);
+        self.modules.extend(other.modules);
+    }
+
     pub fn loaded_names(&self) -> impl Iterator<Item = &str> {
         self.modules.keys().map(String::as_str)
     }
