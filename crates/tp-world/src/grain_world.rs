@@ -11,6 +11,7 @@ use tp_physics::{GrainWorld, ObjectId, Space};
 use tp_voxel::BrickKey;
 
 use crate::object::{Mode, VoxelObject};
+use crate::supports::{RestsOn, SupportRegion};
 use crate::terrain_stream::{COL_SIDE, FitShape, GrownColumn};
 use crate::world::{DEPOSIT_COLUMNS, VoxelWorld};
 
@@ -55,6 +56,10 @@ pub(crate) struct WorldGrains<'a> {
     over_last: Option<((i32, i32), bool, bool)>,
     /// Columns modified by grain writes during this step, flushed to `mark_written` once at step end (Invariant #12).
     pub(crate) written_cols: FxHashSet<(i32, i32)>,
+    /// Where matter left its place this step, by column of the terrain under some static object (its lowest and highest cell) and by object (the box of its cells):
+    /// what rests there is looked at again.
+    taken_cols: FxHashMap<(i32, i32), (i32, i32)>,
+    taken_objects: FxHashMap<ObjectId, (IVec3, IVec3)>,
 }
 
 /// Cells of the air under static objects kept as read ([`WorldGrains`]).
@@ -102,7 +107,22 @@ impl VoxelWorld {
         g.end_step();
         let written_cols = std::mem::take(&mut host.written_cols);
         let grown = std::mem::take(&mut host.grown);
+        let (cols, objects) = (std::mem::take(&mut host.taken_cols), std::mem::take(&mut host.taken_objects));
         drop(host);
+        let origin = self.terrain.origin;
+        for ((cx, cz), (y0, y1)) in cols {
+            let corner = |x: i32, y: i32, z: i32| origin + IVec3::new(x * COL_SIDE, y, z * COL_SIDE).as_dvec3() * 0.01;
+            self.support_regions.push(SupportRegion { support: RestsOn::Terrain, lo: corner(cx, y0, cz), hi: corner(cx + 1, y1 + 1, cz + 1) });
+        }
+        for (id, (a, b)) in objects {
+            let Some(o) = self.objects.get(id) else { continue };
+            let corner = |i: usize| {
+                let c = [a.x, b.x + 1][i & 1] as f64;
+                o.position + to_local(o.rotation, DVec3::new(c, [a.y, b.y + 1][i >> 1 & 1] as f64, [a.z, b.z + 1][i >> 2] as f64) * 0.01)
+            };
+            let (lo, hi) = (0..8).map(corner).fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |e, p| (e.0.min(p), e.1.max(p)));
+            self.support_regions.push(SupportRegion { support: RestsOn::Object(id), lo, hi });
+        }
         for key in written_cols {
             self.terrain.mark_written(key);
         }
@@ -154,6 +174,8 @@ impl<'a> WorldGrains<'a> {
             body_columns: None,
             over_last: None,
             written_cols: FxHashSet::default(),
+            taken_cols: FxHashMap::default(),
+            taken_objects: FxHashMap::default(),
         }
     }
 
@@ -324,6 +346,10 @@ impl<'a> WorldGrains<'a> {
         }
         c.volume_mut().set(x, y, z, m);
         self.written_cols.insert(key);
+        if m == 0 && self.built_over(key.0, key.1) {
+            let e = self.taken_cols.entry(key).or_insert((v.y, v.y));
+            *e = (e.0.min(v.y), e.1.max(v.y));
+        }
         true
     }
 }
@@ -476,6 +502,11 @@ impl GrainWorld for WorldGrains<'_> {
             return false;
         }
         write_object(o, IVec3::new(x, y, z), m);
+        if m == 0 {
+            let c = IVec3::new(x, y, z);
+            let e = self.taken_objects.entry(id).or_insert((c, c));
+            *e = (e.0.min(c), e.1.max(c));
+        }
         self.w.static_objects_dirty = true;
         self.air.clear();
         true

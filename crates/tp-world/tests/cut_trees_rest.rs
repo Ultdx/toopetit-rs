@@ -299,3 +299,74 @@ fn what_is_poured_on_a_lying_trunk_comes_to_rest() {
     }
     assert!(endless.is_empty(), "written without end at {endless:?} (degrees, its lean and its turn)");
 }
+
+/// A piece at rest on loose matter that falls from under it comes down with it: no blow took that matter, so nobody looked at what it held.
+#[test]
+fn a_piece_comes_down_with_the_sand_that_falls_from_under_it() {
+    let mut w = VoxelWorld::new_empty(Palette::new());
+    w.terrain.active_radius_cols = 8;
+    w.terrain.preload_around(DVec3::ZERO, 0, 400);
+    w.granular_flow = true;
+    let [wood, sand] = ["wood", "sand"].map(|m| w.palette.material_index(m).unwrap());
+    let ground = w.terrain.ground_height_m(0.31, 0.47);
+    // (a ball of sand of 30 cm, steep at its rim: it slides to a cone)
+    w.apply_command(Command::Dig { center: DVec3::new(0.31, ground + 0.25, 0.47), radius_m: 0.3, material: Some(sand) });
+    let top = w.terrain.ground_height_m(0.31, 0.47);
+    assert!(top > ground + 0.4, "the ball stands: {top} over {ground}");
+    let mut v = SparseVolume::new([60, 4, 20].into());
+    for i in 0..60 * 4 * 20 {
+        v.set(i % 60, i / 60 % 4, i / 240, wood);
+    }
+    let id = w.add_object("plank", Mode::Static, v, DVec3::new(0.01, top, 0.37), DQuat::IDENTITY);
+    w.objects[id].rests_on = Some(RestsOn::Terrain);
+    w.refresh_statics();
+    assert!(w.supported(id, None), "it lies on the ball");
+    // (a tunnel through its foot, 24 cm wide and 20 high, the plank's own width over it: its roof, held on both sides, falls grain by grain)
+    cut(&mut w, DVec3::new(-0.3, ground - 0.02, 0.35), DVec3::new(0.9, ground + 0.2, 0.59), None);
+    for _ in 0..60 * 12 {
+        w.step(FIXED_DT);
+    }
+    let o = &w.objects[id];
+    // (under each of its cells, the ground: the nearest)
+    let gap = (0..60 * 20).map(|i| o.position + o.rotation * DVec3::new(f64::from(i % 60) * 0.01 + 0.005, 0.0, f64::from(i / 60) * 0.01 + 0.005)).map(|p| p.y - w.terrain.ground_height_m(p.x, p.z)).fold(f64::INFINITY, f64::min);
+    println!("the sand is {:.2} m high now, the plank {:.2} m over the ground at its lowest, {:?}", w.terrain.ground_height_m(0.31, 0.47) - ground, gap, o.mode);
+    assert!(gap < 0.05, "it hangs {gap} m over the sand");
+}
+
+/// A trunk that lies on its leaves alone, none of them touching it, stays where it lies when a slice is sawn off its end: the saw took nothing of what holds it.
+#[test]
+fn a_trunk_lying_on_its_leaves_stays_when_its_end_is_sawn_off() {
+    let mut w = VoxelWorld::new_empty(Palette::new());
+    w.terrain.active_radius_cols = 8;
+    w.terrain.preload_around(DVec3::ZERO, 0, 400);
+    let wood = w.palette.material_index("wood").unwrap();
+    let mut v = SparseVolume::new([200, 32, 40].into());
+    let mut fill = |lo: [i32; 3], hi: [i32; 3]| {
+        for z in lo[2]..hi[2] {
+            for y in lo[1]..hi[1] {
+                for x in lo[0]..hi[0] {
+                    v.set(x, y, z, wood);
+                }
+            }
+        }
+    };
+    fill([0, 10, 14], [200, 22, 26]);
+    for x in (20..180).step_by(16) {
+        fill([x, 0, 17], [x + 5, 7, 22]);
+    }
+    let at = DVec3::new(-0.9, w.terrain.ground_height_m(0.31, 0.47), 0.3);
+    let id = w.add_object("trunk", Mode::Static, v, at, DQuat::IDENTITY);
+    w.objects[id].rests_on = Some(RestsOn::Terrain);
+    w.refresh_statics();
+    assert!(w.supported(id, None));
+    for (n, x) in [0.12, 0.3].into_iter().enumerate() {
+        let gone = cut(&mut w, at + DVec3::new(x, 0.0, 0.0), at + DVec3::new(x + 0.02, 0.4, 0.4), Some(vec![id]));
+        assert!(gone >= 2 * 12 * 12, "{gone} cells sawn");
+        for _ in 0..60 * 3 {
+            w.step(FIXED_DT);
+        }
+        let o = &w.objects[id];
+        println!("cut {n}: {:?}, moved by {:.2} m, {} cells left", o.mode, o.position.distance(at), o.volume.solid_count);
+        assert!(o.mode == Mode::Static && o.position == at, "cut {n}: it fell by {} m", at.y - o.position.y);
+    }
+}

@@ -194,8 +194,10 @@ impl VoxelWorld {
         };
         // (the anchors still there, by their parts: read before anything is written)
         let mut anchored: FxHashSet<u64> = FxHashSet::default();
+        let mut lost = false;
         for &(c, y) in &bottom {
             let (x, z) = (c % nx, c / nx);
+            lost |= v.get(x, y, z) == 0;
             if v.get(x, y, z) != 0 {
                 if let Some(n) = node_at(x, y, z, &mut memo) {
                     anchored.insert(n);
@@ -210,13 +212,16 @@ impl VoxelWorld {
         // (an anchor out of every closed side: on the side left open, or a leaf's that touches the ground by itself)
         let mut rest_held = false;
         let mut apart: Vec<u64> = Vec::new();
+        let mut beside = false;
         for &n in &anchored {
             match others.what(n, &mut memo) {
-                Of::Side(_) => {}
+                Of::Side(_) => beside = true,
                 Of::Loose(_) => apart.push(n),
                 Of::Rest => rest_held = true,
             }
         }
+        // (a trunk that lay on its leaves alone, none of them cut nor on a side cut off: it lies on them still)
+        rest_held |= !apart.is_empty() && !beside && !lost;
         let cut = CutCells::new(removed);
         let bears = held.clone();
         let mut lying = vec![false; closed.len()];
