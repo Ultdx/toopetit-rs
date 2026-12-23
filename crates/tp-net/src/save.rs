@@ -61,13 +61,24 @@ pub struct WorldSaver {
     store: Box<dyn WorldStore>,
     scene: String,
     base: Baseline,
-    written: FxHashMap<String, u64>,
+    written: FxHashMap<String, Written>,
     columns: FxHashMap<(i32, i32), (u64, usize)>,
     objects: FxHashMap<ObjectId, (SeenObject, String)>,
     water: FxHashMap<(bool, i32, i32), [u16; 2]>,
     next: u64,
     last: Option<Instant>,
+    /// What went wrong with a save before the last one, which its store told late: all of the world was written again.
+    pub trouble: Option<String>,
     pub stats: SaveStats,
+}
+
+/// A record as the store has it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Written {
+    Is(u64),
+    Gone,
+    /// There or not, a save having failed.
+    Unknown,
 }
 
 fn hash(v: &[u8]) -> u64 {
@@ -133,14 +144,14 @@ fn number(k: &str) -> u64 {
 
 /// The records of one save: those that changed, and every key that is still of the world.
 struct Records<'a> {
-    written: &'a mut FxHashMap<String, u64>,
+    written: &'a mut FxHashMap<String, Written>,
     put: Vec<(String, Vec<u8>)>,
     live: FxHashSet<String>,
 }
 
 impl Records<'_> {
     fn record(&mut self, key: impl Into<String>, value: Vec<u8>) {
-        let (key, h) = (key.into(), hash(&value));
+        let (key, h) = (key.into(), Written::Is(hash(&value)));
         if self.written.get(&key) != Some(&h) {
             self.written.insert(key.clone(), h);
             self.put.push((key.clone(), value));
@@ -169,6 +180,7 @@ impl WorldSaver {
             water: FxHashMap::default(),
             next: 1,
             last: None,
+            trouble: None,
             stats: SaveStats::default(),
         }
     }
@@ -183,6 +195,10 @@ impl WorldSaver {
     pub fn save(&mut self, world: &VoxelWorld, players: &Value, theirs: &dyn Fn(&str) -> bool) -> Result<SaveStats, String> {
         let t0 = Instant::now();
         self.last = Some(t0);
+        if let Some(why) = self.store.failed() {
+            self.forget();
+            self.trouble = Some(why);
+        }
         let mut out = Records { written: &mut self.written, put: Vec::new(), live: FxHashSet::default() };
         out.json("meta", &json!({ "version": SAVE_VERSION, "scene": self.scene, "seed": world.seed, "counters": world.save_counters() }));
         out.json("env", &json!({ "events": world.scene_weather.events, "hour": world.sun_hour, "scale": world.pace.time_scale }));
@@ -355,21 +371,31 @@ impl WorldSaver {
         }
 
         let Records { put, live, .. } = out;
-        let dead: Vec<String> = self.written.keys().filter(|k| !live.contains(*k)).cloned().collect();
-        for k in &dead {
-            self.written.remove(k);
+        let mut dead: Vec<String> = Vec::new();
+        for (k, was) in self.written.iter_mut().filter(|(k, was)| **was != Written::Gone && !live.contains(*k)) {
+            *was = Written::Gone;
+            dead.push(k.clone());
         }
         let stats = SaveStats { written: put.len(), gone: dead.len(), bytes: put.iter().map(|p| p.1.len()).sum(), ms: 0.0 };
         if !put.is_empty() || !dead.is_empty() {
-            self.store.commit(put, dead)?;
+            self.store.commit(put, dead).inspect_err(|_| self.forget())?;
         }
         self.stats = SaveStats { ms: t0.elapsed().as_secs_f64() * 1000.0, ..stats };
         Ok(self.stats)
     }
 
-    /// Wait for the store to have written what was saved.
+    /// Wait for the store to have written what was saved; when it could not, the next save writes all of the world again.
     pub fn flush(&mut self) -> Result<(), String> {
-        self.store.flush()
+        self.store.flush().inspect_err(|_| self.forget())
+    }
+
+    /// Nothing held as written any more: the store may have it or not.
+    fn forget(&mut self) {
+        self.written.values_mut().for_each(|w| *w = Written::Unknown);
+        self.columns.clear();
+        self.water.clear();
+        // (an object keeps its key; one seen moving is written again whatever it was)
+        self.objects.values_mut().for_each(|(seen, _)| seen.4 = true);
     }
 
     /// The save put back in `world`, just made from its scene (`Ok(None)`: nothing saved yet). `models`: the characters' models named
@@ -524,7 +550,7 @@ impl WorldSaver {
         }
         world.refresh_statics();
         // (what the store holds: the objects' records are numbered anew, the old ones go at the next save)
-        self.written = records.iter().map(|(k, v)| (k.clone(), hash(v))).collect();
+        self.written = records.iter().map(|(k, v)| (k.clone(), Written::Is(hash(v)))).collect();
         self.next = records.iter().filter(|r| r.0.starts_with("obj/") || r.0.starts_with("part/")).map(|r| number(&r.0) + 1).max().unwrap_or(1);
         self.last = Some(Instant::now());
         Ok(Some(Loaded { players: value("players"), problems, records: records.len() }))

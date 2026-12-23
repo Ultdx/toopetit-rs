@@ -171,7 +171,8 @@ at every state. The terrain's changed bricks go every `bricks_every` states (4: 
 A save is the world's **difference from its scene**, as records by key (`WorldSaver`'s table), in one SQLite file a world
 (`<name>.tpw`, WAL, deflated, written by a thread of its own: `open_world`; `MemoryStore` for the tests). The world is made from its scene,
 given to `NetServer::start`, then loaded: what the save changes reaches the clients as any change. Only the records that changed are
-written again.
+written again. A save its store could not write (a full disk) is told at the next (`WorldSaver::trouble`), which writes all of the world again; nothing is written in between, so that
+the file holds the world of one moment. The last save, as a game closes, is tried twice, then told.
 
 | State of `VoxelWorld` | A mirror | One who comes after | A save |
 | --- | --- | --- | --- |

@@ -187,6 +187,11 @@ fn main() {
             world.step(FIXED_DT);
         }
         save(s, &mut server, &world);
+        // (one that could not be written: all of the world, once more)
+        if let Err(e) = s.flush() {
+            eprintln!("tp-server: not saved: {e}");
+            save(s, &mut server, &world);
+        }
         match s.flush() {
             Ok(()) => println!("tp-server: world saved"),
             Err(e) => eprintln!("tp-server: the world was not saved: {e}"),
@@ -201,7 +206,11 @@ fn main() {
 /// The world's changes since its last save written, its players with it.
 fn save(s: &mut WorldSaver, server: &mut NetServer, world: &tp_world::VoxelWorld) {
     let players = server.players_saved(world, None);
-    match s.save(world, &players, &|a| server.is_players(a, None)) {
+    let done = s.save(world, &players, &|a| server.is_players(a, None));
+    if let Some(e) = s.trouble.take() {
+        eprintln!("tp-server: the save before was not written ({e}): all of the world is written again");
+    }
+    match done {
         Ok(n) if n.written + n.gone > 0 => println!("tp-server: saved {} records ({:.0} KB) in {:.1} ms", n.written, n.bytes as f64 / 1024.0, n.ms),
         Ok(_) => {}
         Err(e) => eprintln!("tp-server: not saved: {e}"),

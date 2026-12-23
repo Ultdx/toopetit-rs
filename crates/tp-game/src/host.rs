@@ -1441,7 +1441,7 @@ impl Running {
             Net::Host(server) => server.is_players(id, mine),
             _ => mine == Some(id),
         };
-        if let Err(e) = saver.save(&self.world, &players, &theirs) {
+        if let Some(e) = saver.save(&self.world, &players, &theirs).err().or_else(|| saver.trouble.take()) {
             if let Some(line) = self.game.notice(&Notice::NotSaved(&e.to_string())) {
                 self.asks.toast(line, 8.0);
             }
@@ -1458,6 +1458,10 @@ impl Running {
                 let _ = self.world.step(FIXED_DT);
             }
             self.save();
+            // (one that could not be written: all of the world, once more)
+            if self.saver.as_mut().is_some_and(|s| s.flush().is_err()) {
+                self.save();
+            }
             if let Some(s) = self.saver.as_mut() {
                 match s.flush() {
                     Ok(()) => println!("world saved ({} records written last)", s.stats.written),

@@ -10,6 +10,11 @@ pub trait WorldStore: Send {
     fn load(&mut self) -> Result<Vec<(String, Vec<u8>)>, String>;
     /// Records written and records gone, all or none of them.
     fn commit(&mut self, put: Vec<(String, Vec<u8>)>, gone: Vec<String>) -> Result<(), String>;
+    /// What went wrong since the last call (or [`Self::flush`]) with a commit already taken, without waiting: what was committed after it is
+    /// not written either, until this is asked.
+    fn failed(&mut self) -> Option<String> {
+        None
+    }
     /// Wait for what was committed to be written; what went wrong since the last call, if anything.
     fn flush(&mut self) -> Result<(), String> {
         Ok(())
@@ -39,6 +44,7 @@ impl WorldStore for MemoryStore {
 pub struct Threaded {
     jobs: Option<std::sync::mpsc::Sender<Job>>,
     thread: Option<std::thread::JoinHandle<()>>,
+    failed: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -55,25 +61,31 @@ enum Job {
 impl Threaded {
     pub fn new(mut store: Box<dyn WorldStore>) -> Self {
         let (jobs, inbox) = std::sync::mpsc::channel::<Job>();
+        let failed: std::sync::Arc<std::sync::Mutex<Option<String>>> = Default::default();
+        let told = std::sync::Arc::clone(&failed);
         let thread = std::thread::Builder::new()
             .name("tp-save".into())
             .spawn(move || {
-                let mut failed: Option<String> = None;
                 while let Ok(job) = inbox.recv() {
                     match job {
                         Job::Load(to) => drop(to.send(store.load())),
+                        // (after one that failed, a difference from it would leave a save of two times)
+                        Job::Commit(..) if told.lock().unwrap().is_some() => {}
                         Job::Commit(put, gone) => {
                             if let Err(e) = store.commit(put, gone) {
                                 eprintln!("the save was not written: {e}");
-                                failed = Some(e);
+                                *told.lock().unwrap() = Some(e);
                             }
                         }
-                        Job::Flush(to) => drop(to.send(failed.take().map_or_else(|| store.flush(), Err))),
+                        Job::Flush(to) => {
+                            let failed = told.lock().unwrap().take();
+                            drop(to.send(failed.map_or_else(|| store.flush(), Err)));
+                        }
                     }
                 }
             })
             .expect("the save's thread");
-        Self { jobs: Some(jobs), thread: Some(thread) }
+        Self { jobs: Some(jobs), thread: Some(thread), failed }
     }
 
     fn ask<T>(&self, job: impl FnOnce(Answer<T>) -> Job) -> Result<T, String> {
@@ -92,6 +104,9 @@ impl WorldStore for Threaded {
     fn commit(&mut self, put: Vec<(String, Vec<u8>)>, gone: Vec<String>) -> Result<(), String> {
         let jobs = self.jobs.as_ref().ok_or("the save's thread stopped")?;
         jobs.send(Job::Commit(put, gone)).map_err(|_| "the save's thread stopped".to_string())
+    }
+    fn failed(&mut self) -> Option<String> {
+        self.failed.lock().unwrap().take()
     }
     fn flush(&mut self) -> Result<(), String> {
         self.ask(Job::Flush)

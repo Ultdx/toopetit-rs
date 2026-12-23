@@ -7570,3 +7570,12 @@ boxes, met thirty boxes of leaves it went through, and each leaf met had the slo
 
 - **The same image** with the lists and without, to the pixel (`the_objects_told_by_tile_make_the_same_image`). Not asked for (`RenderOptions::tile_objects` false), the boxes are walked.
 - Left: the rest is the rays going through the leaves themselves, in trees of bricks each object has for its own.
+
+## The bounds of a server, and a save that could not be written
+
+- **Bounds.** A length read from a packet is held to what is left of it. A player's command makes or changes matter over 8 m at the most (`edit_most_m`), a block 64 million cells
+  anywhere. A client is told of the fires about it, 256 a state at the most, evenly fewer where there are more: in the test 4,079 bricks burn, 146 told, and a block made beside them is
+  there one step later. What a server's own rules do is not bounded. `crates/tp-net/tests/limits.rs`.
+- **Saves.** A save writes what changed since the last one. One its store could not write (a full disk) was held as written: what had changed then was missing from the file for good.
+  The store now writes nothing after a failure until it is asked, `WorldSaver` then writes all of the world again and says why (`trouble`), and the last save, as a game or a server
+  closes, is tried twice. What each file holds is as before. `crates/tp-net/tests/save_failed.rs`, with the store on its thread and without.
