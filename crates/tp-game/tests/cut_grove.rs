@@ -188,7 +188,7 @@ struct Told {
 fn a_cut_grove_is_never_shown_in_large_cells() {
     let Some(mut g) = Grove::new(640, 360) else { return };
     // (as long as it takes: how fine they open and whether one is missing is told by the images, how soon is printed alone, by a machine that may be busy)
-    g.r.objects.waits = tp_render::SwapWaits { most_s: 60.0, place_s: 60.0 };
+    g.r.objects.waits = tp_render::objects::SwapWaits { most_s: 60.0, place_s: 60.0 };
     g.r.tree_lod.together_s = 60.0;
     for _ in 0..40 {
         g.slow_image();
