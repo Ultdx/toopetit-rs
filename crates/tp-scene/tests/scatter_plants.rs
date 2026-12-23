@@ -17,8 +17,13 @@ fn scenes() -> PathBuf {
 
 /// `test-plants`, its rules changed by `f`.
 fn plants_with(f: impl FnOnce(&mut Vec<Value>)) -> Result<LoadedScene, SceneError> {
+    scene_with(|s| f(s["terrain"]["scatter"].as_array_mut().unwrap()))
+}
+
+/// `test-plants` as `f` changes it.
+fn scene_with(f: impl FnOnce(&mut Value)) -> Result<LoadedScene, SceneError> {
     let mut scene: Value = serde_json::from_str(&std::fs::read_to_string(scenes().join("test-plants.json")).unwrap()).unwrap();
-    f(scene["terrain"]["scatter"].as_array_mut().unwrap());
+    f(&mut scene);
     let mut source = MemoryAssetSource::new();
     source.insert_bytes("plants.json", scene.to_string().into_bytes());
     for m in ["mastic", "young-pine", "fescue", "pebbles"] {
@@ -165,19 +170,17 @@ fn tints_are_added_after_the_scenes_entries() {
 /// A rule's `sway` is its own plants' alone: those of another rule keep the matters they share as the scene has them; its tints sway as it says too.
 #[test]
 fn a_rules_sway_is_its_own_plants() {
-    // (the scene's own leaves told to sway by 0.8)
-    let mut scene: Value = serde_json::from_str(&std::fs::read_to_string(scenes().join("test-plants.json")).unwrap()).unwrap();
-    for m in scene["palette"].as_array_mut().unwrap().iter_mut().filter(|m| m["matter"] == "foliage") {
-        m["look"]["sway"] = json!(0.8);
-    }
     let tint = json!({ "from": [0.8, 0.8, 0.8], "to": [1.2, 1.2, 1.2], "of": ["mastic"] });
     let still = json!({ "id": "still", "sway": 0, "density": 0.1 });
     let less = json!({ "id": "less", "sway": 0.25, "density": 0.1, "tint": tint, "variants": 6 });
-    scene["terrain"]["scatter"] = json!([rule("mastic", json!({})), rule("mastic", still), rule("mastic", less)]);
-    let mut source = MemoryAssetSource::new();
-    source.insert_bytes("plants.json", scene.to_string().into_bytes());
-    source.insert_bytes("models/mastic.vox.json.gz", std::fs::read(scenes().join("models/mastic.vox.json.gz")).unwrap());
-    let s = load_scene("plants", &source).unwrap();
+    let s = scene_with(|scene| {
+        // (the scene's own leaves told to sway by 0.8)
+        for m in scene["palette"].as_array_mut().unwrap().iter_mut().filter(|m| m["matter"] == "foliage") {
+            m["look"]["sway"] = json!(0.8);
+        }
+        scene["terrain"]["scatter"] = json!([rule("mastic", json!({})), rule("mastic", still), rule("mastic", less)]);
+    })
+    .unwrap();
     let mut job = job_of(&s);
     let mut sways: BTreeMap<usize, BTreeSet<u32>> = BTreeMap::new();
     let mut shapes: BTreeMap<usize, usize> = BTreeMap::new();

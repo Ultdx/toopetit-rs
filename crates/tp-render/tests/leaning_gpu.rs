@@ -76,14 +76,19 @@ fn differ(a: &[u8], b: &[u8]) -> f64 {
     a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > 24)).count() as f64 / f64::from(SIZE[0] * SIZE[1])
 }
 
-/// How many pixels to the right the leaves `a` shows in the rows `rows`, about the image's middle, are in `b`: by which of the pixels are of a leaf, the colours of
+/// What is a leaf's colour here, and what is the trunk's, in the shade of its leaves.
+fn leaf([r, g, b]: [i32; 3]) -> bool {
+    g > r + 3 && g > b + 15
+}
+fn wood([r, g, b]: [i32; 3]) -> bool {
+    r >= g + 7 && r + g + b < 150
+}
+
+/// How many pixels to the right what is `of` a colour (the leaves, the wood) `a` shows in the rows `rows`, about the image's middle, are in `b`: by which of the pixels are of a leaf, the colours of
 /// two leaves side by side being as far apart as those of a leaf and of what is behind it.
-fn moved(a: &[u8], b: &[u8], rows: std::ops::Range<usize>) -> i32 {
-    let leaf = |v: &[u8], x: i32, y: usize| {
-        let [r, g, b] = std::array::from_fn(|k| i32::from(v[4 * (x as usize + y * SIZE[0] as usize) + k]));
-        g > r + 3 && g > b + 15
-    };
-    let apart = |s: i32| rows.clone().map(|y| (360..600).filter(|&x| leaf(a, x, y) != leaf(b, x + s, y)).count()).sum::<usize>();
+fn moved(a: &[u8], b: &[u8], rows: std::ops::Range<usize>, of: fn([i32; 3]) -> bool) -> i32 {
+    let is = |v: &[u8], x: i32, y: usize| of(std::array::from_fn(|k| i32::from(v[4 * (x as usize + y * SIZE[0] as usize) + k])));
+    let apart = |s: i32| rows.clone().map(|y| (360..600).filter(|&x| is(a, x, y) != is(b, x + s, y)).count()).sum::<usize>();
     (-40..=40).min_by_key(|&s| apart(s)).unwrap()
 }
 
@@ -96,9 +101,10 @@ fn the_leaves_lean_the_way_the_wind_blows() {
         assert!(differ(&shots[0], &shots[1]) > 0.02 && differ(&shots[0], &shots[2]) < 0.001, "as before once they lean no more");
         // (a metre at 3.2 m: 146 pixels; the eye's height in the middle)
         let row = |up: f64| (270.0 - 146.0 * (up - 1.0)).clamp(0.0, 539.0) as usize;
-        let (top, foot) = (moved(&shots[0], &shots[1], row(0.8 * high)..row(0.5 * high)), moved(&shots[0], &shots[1], row(0.18)..row(0.02)));
-        println!("{name}: a bush of {high:.2} m, its top moved by {top} pixels, its foot by {foot}");
-        assert!(top.abs() >= 4 && 2 * foot.abs() <= top.abs(), "its top moved by {top} pixels, its foot by {foot}");
+        // (its trunk by its colour, where it leaves the ground: the leaves seen that low are nearer the eye than it, and a hand's height up)
+        let (top, foot) = (moved(&shots[0], &shots[1], row(0.8 * high)..row(0.5 * high), leaf), moved(&shots[0], &shots[1], row(0.03)..row(-0.03), wood));
+        println!("{name}: a bush of {high:.2} m, its top moved by {top} pixels, its trunk's foot by {foot}");
+        assert!(top.abs() >= 4 && 3 * foot.abs() <= top.abs(), "its top moved by {top} pixels, its trunk's foot by {foot}");
         tops.push(top);
     }
     assert!(tops[0] > 0 && tops[1] < 0, "{tops:?} pixels, in a wind to the right, then to the left");
