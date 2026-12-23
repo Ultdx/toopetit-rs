@@ -146,7 +146,7 @@ impl WorldSync {
             }
             if needs_upload {
                 // (by the bricks that changed when it is drawn already: grains laid on a bush rebuilt it whole at every step)
-                renderer.update_object_volume(&obj.name, self.appearance.volume(oid, &obj.volume), pos, rot);
+                renderer.sync_object_volume(&obj.name, self.appearance.volume(oid, &obj.volume), pos, rot);
                 self.revisions.insert(oid, (obj.name.clone(), obj.revision));
             } else if moving {
                 renderer.sync_object_pose(&obj.name, pos, rot);

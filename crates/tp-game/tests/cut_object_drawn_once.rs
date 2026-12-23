@@ -15,7 +15,7 @@ fn cut(shape: ModifyShape, targets: Option<Vec<ObjectId>>) -> Command {
 }
 
 /// What is told of a tree cut: the images where a share of its top is still drawn as the terrain's while pieces of it are drawn as objects, those where neither is,
-/// those with a piece in large cells, and the one from which the terrain's tree shows it no more.
+/// those with a piece in cells over twice those the eye wants (and a tenth: chosen from a tenth farther at the most), and the one from which the terrain's tree shows it no more.
 #[derive(Debug, Default, Clone, Copy)]
 struct Told {
     both: usize,
@@ -66,7 +66,7 @@ fn cut_tree(boxes: usize, among: bool) -> Option<Vec<Told>> {
     w.focus = eye;
     let aspect = f64::from(target.width) / f64::from(target.height);
     // (a machine slow or busy: told by the images, never by the clock)
-    r.objects.waits = tp_render::objects::SwapWaits { leave_s: 60.0, fall_s: 60.0, place_s: 60.0 };
+    r.objects.waits = tp_render::objects::SwapWaits { most_s: 60.0, place_s: 60.0 };
     let mut sync = WorldSync::new(&ctx, &mut r, &mut w, &cam, aspect);
     let mut frame = |w: &mut VoxelWorld, r: &mut VoxelRenderer| {
         sync.before_step(w);
@@ -129,7 +129,7 @@ fn blow(
     });
     let stands = |r: &VoxelRenderer| top.iter().filter(|p| r.tree_lod.shown_at(**p).is_some_and(|(_, m)| m != 0)).count() as f64 / top.len() as f64;
     // (itself, what is left of it, and what was cut off it, named after it; and how many of them the image shows before all their bricks are there: in large cells)
-    let of = |r: &VoxelRenderer| r.objects.entries.iter().filter(|e| e.drawn() && e.id.starts_with(&name)).map(|e| e.whole(&r.tree_lod.store)).collect::<Vec<_>>();
+    let of = |r: &VoxelRenderer| r.objects.entries.iter().filter(|e| e.imaged && e.id.starts_with(&name)).map(|e| e.whole(&r.tree_lod.store)).collect::<Vec<_>>();
     assert!(top.len() > 30 && stands(r) > 0.9, "{} cells of its trunk, {:.2} of them drawn", top.len(), stands(r));
 
     let mut plants = vec![(id, foot, ground + 1.2)];
@@ -159,7 +159,7 @@ fn blow(
         frame(w, r);
         let (s, drawn) = (stands(r), of(r));
         let (p, coarse) = (drawn.len(), drawn.iter().filter(|whole| !**whole).count());
-        told.rough += usize::from(coarse > 0);
+        told.rough += usize::from(r.objects.coarsest_shown(&name, &r.tree_lod.store) > 2.25);
         if told.gone == usize::MAX && s < 0.05 {
             told.gone = f;
         }
@@ -174,7 +174,7 @@ fn blow(
         }
         picture(f);
     }
-    println!("{name} cut among {} plants, {boxes} boxes dug: {told:?}, all drawn after {waits}\n  (image: its top still there / pieces drawn / of them in large cells / bricks of the ground waiting){said}", plants.len() - 1);
+    println!("{name} cut among {} plants, {boxes} boxes dug: {told:?}, all drawn after {waits}\n  (image: its top still there / pieces drawn / of them not whole / bricks of the ground waiting){said}", plants.len() - 1);
     assert!(images < 100 || of(r).len() >= 2, "the tree's foot and its top drawn in the end (and the roots the boxes cut off)");
     told
 }

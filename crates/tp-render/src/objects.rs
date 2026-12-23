@@ -25,6 +25,10 @@ use crate::regional_trees::{
     with_octants,
 };
 
+mod swaps;
+
+pub use swaps::SwapWaits;
+
 pub const MAX_OBJECTS: usize = 2048;
 pub const TREE_ID: i32 = (MAX_OBJECTS - 1) as i32;
 pub const META_TEXELS: u32 = 10;
@@ -148,8 +152,18 @@ pub struct ObjectTreeEntry {
     /// Not drawn yet: a scattered object whose own tree is not whole for the eye, the terrain's tree still showing it.
     pub(crate) hidden: bool,
     /// The scattered object whose place it takes, itself changed or a piece of it, while the terrain's tree still shows that one; and since when it waits
-    /// for it ([`SwapWaits::place_s`] at most).
+    /// for it.
     in_place_of: Option<(String, Instant)>,
+    /// Its volume as the world told it since the last image, and since when it is drawn as it was for the pieces cut off it (`swaps.rs`).
+    next: Option<Arc<SparseVolume>>,
+    held: Option<swaps::Held>,
+    /// Since when it is hidden.
+    since: Instant,
+    /// Its cells, as many times those the eye wants: more than one while it is not seen. And whether it was seen so, and is not whole yet.
+    loose: f64,
+    rough: bool,
+    /// Whether the last image had it.
+    pub imaged: bool,
     /// A regional object's (`regional_trees.rs`): its nodes sampled where wanted, no pyramid built up front.
     pub regional: Option<Box<RegionalEntry>>,
     /// Its model's own palette, by rank (`own.rs`): its cells are that palette's (`tp_voxel::painted`).
@@ -160,6 +174,12 @@ impl ObjectTreeEntry {
     /// Whether the image shows it: not while its tree is made, nor while what it takes the place of is still there.
     pub fn drawn(&self) -> bool {
         !self.hidden && self.in_place_of.is_none()
+    }
+
+    /// A point of the world in its own voxels.
+    fn local(&self, at: [f64; 3]) -> [f64; 3] {
+        let q = DQuat::from_xyzw(self.rotation[0], self.rotation[1], self.rotation[2], self.rotation[3]);
+        ((q.inverse() * (DVec3::from_array(at) - DVec3::from_array(self.position))) * 100.0).to_array()
     }
 
     /// The tree of scene object `obj` made ready but for its root (on any thread): a regional object's root node sampled, another's
@@ -247,6 +267,12 @@ impl ObjectTreeEntry {
             crown_alias: None,
             hidden: false,
             in_place_of: None,
+            next: None,
+            held: None,
+            since: Instant::now(),
+            loose: 1.0,
+            rough: false,
+            imaged: false,
             regional: Some(regional),
             own: None,
         })
@@ -464,6 +490,12 @@ impl ObjectTreeEntry {
             crown_alias: None,
             hidden: false,
             in_place_of: None,
+            next: None,
+            held: None,
+            since: Instant::now(),
+            loose: 1.0,
+            rough: false,
+            imaged: false,
             regional: None,
             own,
         })
@@ -770,8 +802,9 @@ impl ObjectTreeEntry {
             let hi = [lo[0] + size, lo[1] + size, lo[2] + size];
             let d = (box_distance(eye_local, lo, hi) - reach_voxels).max(0.0);
             let exact = self.is_exact(k, key);
-            let want = !exact && (detail <= 0.0 || cell > d * detail);
-            let keep = !exact && (detail <= 0.0 || cell > d * detail * merge);
+            let wanted = if self.loose > 1.0 { (d * detail).max(1.0) * self.loose } else { d * detail };
+            let want = !exact && (detail <= 0.0 || cell > wanted);
+            let keep = !exact && (detail <= 0.0 || cell > wanted * merge);
 
             if store.child[id] != 0 {
                 if !keep {
@@ -870,6 +903,38 @@ impl ObjectTreeEntry {
             }
         }
         true
+    }
+
+    /// The largest cells it is shown in, as many times those the eye wants at their place (1 at the most once whole; infinite while its root is not there).
+    fn coarsest(&self, store: &BrickTree, eye_local: [f64; 3], detail: f64, reach_voxels: f64) -> f64 {
+        let mut most: f64 = 0.0;
+        let mut stack = vec![(self.root, self.r_level, 0u32, 0u32, 0u32)];
+        while let Some((id, k, bx, by, bz)) = stack.pop() {
+            let child = store.child[id];
+            // (its children on their way to the card: shown itself meanwhile)
+            if child > 0 && !store.hidden.contains(&id) {
+                let next = |(o, &[ox, oy, oz]): (usize, &[u32; 3])| (child as usize + o, k - 1, 2 * bx + ox, 2 * by + oy, 2 * bz + oz);
+                stack.extend(OCT.iter().enumerate().map(next));
+                continue;
+            }
+            if store.kind[id] == 0 {
+                continue;
+            }
+            // (nothing finer under it)
+            if self.is_exact(k, BrickKey::new(bx, by, bz)) {
+                most = most.max(1.0);
+                continue;
+            }
+            if store.kind[id] < 0 && store.modified.contains(&id) {
+                return f64::INFINITY;
+            }
+            let cell = (1u64 << k) as f64;
+            let size = 16.0 * cell;
+            let lo = [bx, by, bz].map(|b| f64::from(b) * size);
+            let d = (box_distance(eye_local, lo, lo.map(|v| v + size)) - reach_voxels).max(0.0);
+            most = most.max(cell / (d * detail).max(1.0));
+        }
+        most
     }
 
     /// Recompute `objectSlots` entry grid (`object-trees.ts:computeSlots` parity).
@@ -1612,38 +1677,6 @@ pub struct Stamped {
 
 /// The distance told of a tile that goes with those of objects and has none (under "no box at all", over any object).
 const NO_OBJECT: f32 = 1e28;
-/// How long the image keeps what it shows of a scattered object that leaves the terrain's tree, at most (seconds). Counted in images, a tree cut stood whole for 3 s where a blow had
-/// brought them down to ten a second. What takes its place is shown then as it is, in large cells if its fine ones are not there.
-#[derive(Debug, Clone, Copy)]
-pub struct SwapWaits {
-    /// One that stands: until its own bricks are whole (an atlas without rows never has them).
-    pub leave_s: f32,
-    /// One that moves, and the pieces it was cut into.
-    pub fall_s: f32,
-    /// What takes its place, until it is gone from the terrain's tree.
-    pub place_s: f32,
-}
-
-impl Default for SwapWaits {
-    fn default() -> Self {
-        Self { leave_s: 0.5, fall_s: 0.3, place_s: 1.5 }
-    }
-}
-
-/// A scattered object at its first change: its tree made on a thread of its own, the terrain's tree showing it meanwhile.
-struct Leaving {
-    stamped: Stamped,
-    made: Arc<Mutex<Option<Option<ObjectTreeEntry>>>>,
-    built: Arc<SparseVolume>,
-    /// Its volume and pose now (it may be cut again, or fall, while its tree is made).
-    volume: Arc<SparseVolume>,
-    position: [f64; 3],
-    rotation: [f64; 4],
-    moving: bool,
-    drawn: bool,
-    since: Instant,
-}
-
 /// GPU tables and BVH for all drawn voxel objects in a scene.
 pub struct SceneObjectsGpu {
     pub entries: Vec<ObjectTreeEntry>,
@@ -1672,16 +1705,12 @@ pub struct SceneObjectsGpu {
     /// The regional objects' samplers (made with the first one), the tag of the next regional tree.
     pool: Option<SamplerPool>,
     serial: u64,
-    /// The scattered objects at their first change, by id, their own trees not drawn yet (`leave`), and those just drawn, to be taken
-    /// out of the terrain's tree.
-    leaving: FxHashMap<String, Leaving>,
+    /// The objects cut, until what takes their place is drawn.
+    swaps: swaps::Swaps,
     /// By scatter rule, the original entry of its crown when fronds stand for it near the eye.
     pub crowns: Vec<Option<u8>>,
     /// By scatter rule, the renderer-only alias entry flagged for `crownAir` (prevents hiding non-fronded bushes sharing `foliage`).
     pub crown_aliases: Vec<Option<u8>>,
-    pub left: Vec<Stamped>,
-    /// Those told to leave the terrain's tree, in it still ([`Self::have_left`]).
-    on_their_way: Vec<Stamped>,
     /// What the trees may take of a frame to add nodes (ms): a tree of 16,000 nodes near the eye, a wall turned to.
     pub build_ms: f64,
     /// The bricks they may add (each takes the atlas 20 µs).
@@ -1717,7 +1746,7 @@ fn selection_order(entries: &[ObjectTreeEntry], eye: DVec3, limited: bool, out: 
     }
     let distance = |entry: &ObjectTreeEntry| {
         // (what an object cut waits for to leave the terrain's tree, whatever its size: first)
-        if entry.in_place_of.is_some() {
+        if !entry.drawn() || entry.rough {
             0.0
         } else if entry.regional.is_none() && entry.drawn() && entry.r_level <= 5 {
             DVec3::from_array(entry.position).distance_squared(eye)
@@ -1811,12 +1840,10 @@ impl SceneObjectsGpu {
             skin_shadowed: FxHashMap::default(),
             temporal_eye: None,
             temporal_motion: std::env::var_os("TP_TAA_MOTION").is_none_or(|value| value != "0"),
-            leaving: FxHashMap::default(),
+            swaps: Default::default(),
             waits: SwapWaits::default(),
             crowns: Vec::new(),
             crown_aliases: Vec::new(),
-            left: Vec::new(),
-            on_their_way: Vec::new(),
             build_ms: f64::INFINITY,
             build_bricks: usize::MAX,
             scenery_limit: None,
@@ -1868,9 +1895,7 @@ impl SceneObjectsGpu {
 
     pub fn clear(&mut self) {
         self.entries.clear();
-        self.leaving.clear();
-        self.left.clear();
-        self.on_their_way.clear();
+        self.clear_swaps();
         self.bvh_node_count = 0;
         self.bvh_bounds.clear();
         self.slots_layout_dirty = true;
@@ -1987,7 +2012,7 @@ impl SceneObjectsGpu {
             e.rotation = rotation;
             return true;
         }
-        false
+        self.sync_coming_pose(id, position, rotation)
     }
 
     /// Insert or replace a voxel object's brick tree from a live simulation [`SparseVolume`].
@@ -2012,7 +2037,9 @@ impl SceneObjectsGpu {
             store.drop_root(self.entries[idx].root);
             self.slots_layout_dirty = true;
             match entry_opt {
-                Some(entry) => {
+                Some(mut entry) => {
+                    let old = &mut self.entries[idx];
+                    (entry.hidden, entry.since, entry.in_place_of) = (old.hidden, old.since, old.in_place_of.take());
                     self.entries[idx] = entry;
                     true
                 }
@@ -2024,7 +2051,7 @@ impl SceneObjectsGpu {
         } else if let Some(mut entry) = entry_opt {
             // (a piece of a scattered object the terrain's tree still shows, named after it: drawn once that one is not)
             let of = entry.id.split('#').next().unwrap_or_default();
-            if self.leaving.contains_key(of) || self.on_their_way.iter().any(|o| o.id == of) {
+            if self.swaps.leaves(of) {
                 entry.in_place_of = Some((of.to_string(), Instant::now()));
             }
             self.entries.push(entry);
@@ -2048,150 +2075,16 @@ impl SceneObjectsGpu {
         palette: &Palette,
     ) -> bool {
         let Some(e) = self.entries.iter_mut().find(|e| e.id == id && e.regional.is_none()) else { return false };
-        if e.dims != [vol.dims.x, vol.dims.y, vol.dims.z] || vol.solid_count == 0 {
+        if !e.follow(vol, store, palette) {
             return false;
         }
-        let painted = tp_voxel::painted(vol, palette);
-        if painted.as_ref().map(|p| p.0) != e.own {
-            return false;
-        }
-        let edits = brick_edits(&e.volume, painted.as_ref().map_or(vol, |p| &p.1));
-        e.position = position;
-        e.rotation = rotation;
-        if !edits.is_empty() {
-            e.edit_bricks(edits, store, palette);
-        }
+        (e.position, e.rotation) = (position, rotation);
         true
-    }
-
-    /// Scattered object `o` of the world changed (its volume and pose now; `moving`: it fell): its own tree is made on a thread, the
-    /// terrain's tree showing it until it is whole for the eye, half a second at most when it moves. False once it is drawn
-    /// as an object (`update_volume`, `sync_pose` then).
-    pub fn leave(&mut self, o: &Stamped, volume: &Arc<SparseVolume>, position: [f64; 3], rotation: [f64; 4], moving: bool, palette: &Palette) -> bool {
-        if let Some(l) = self.leaving.get_mut(&o.id) {
-            l.volume = Arc::clone(volume);
-            (l.position, l.rotation, l.moving) = (position, rotation, moving);
-            return true;
-        }
-        if self.entries.iter().any(|e| e.id == o.id) {
-            return false;
-        }
-        let made = Arc::new(Mutex::new(None));
-        let (reply, vol, palette, id) = (Arc::clone(&made), Arc::clone(volume), palette.clone(), o.id.clone());
-        let (eye, detail, reach) = self.seen;
-        let q = DQuat::from_xyzw(rotation[0], rotation[1], rotation[2], rotation[3]).normalize();
-        let crown = self.crowns.get(o.rule).copied().flatten();
-        let crown_alias = self.crown_aliases.get(o.rule).copied().flatten();
-        let build = move || {
-            let local = (q.inverse() * (DVec3::from_array(eye) - DVec3::from_array(position))) * 100.0;
-            let d = box_distance(local.to_array(), [0.0; 3], [vol.dims.x as f64, vol.dims.y as f64, vol.dims.z as f64]) - reach;
-            let entry = ObjectTreeEntry::prepare(id, (*vol).clone(), position, q, None, &palette).map(|mut e| {
-                // (the levels the eye wants, and one finer)
-                e.crown = crown;
-                e.crown_alias = crown_alias;
-                let finest = (d.max(1.0) * detail).log2().floor() - 1.0;
-                e.make_normals(finest.clamp(0.0, e.r_level as f64) as u8, &palette);
-                e
-            });
-            if let Ok(mut r) = reply.lock() {
-                *r = Some(entry);
-            }
-        };
-        #[cfg(target_arch = "wasm32")]
-        build();
-        #[cfg(not(target_arch = "wasm32"))]
-        std::thread::spawn(build);
-        self.leaving.insert(
-            o.id.clone(),
-            Leaving {
-                stamped: o.clone(),
-                made,
-                built: Arc::clone(volume),
-                volume: Arc::clone(volume),
-                position,
-                rotation,
-                moving,
-                drawn: false,
-                since: Instant::now(),
-            },
-        );
-        true
-    }
-
-    /// The scattered objects told to leave the terrain's tree (`left`, taken here); `stands`: whether it still shows one. What takes the place of those it shows no
-    /// more is drawn from now on.
-    pub(crate) fn have_left(&mut self, stands: impl Fn(&str) -> bool) -> Vec<Stamped> {
-        let left = std::mem::take(&mut self.left);
-        self.on_their_way.retain(|o| stands(&o.id));
-        for e in &mut self.entries {
-            let Some((id, since)) = &e.in_place_of else { continue };
-            if since.elapsed().as_secs_f32() > self.waits.place_s || !(self.leaving.contains_key(id) || left.iter().chain(&self.on_their_way).any(|o| o.id == *id)) {
-                e.in_place_of = None;
-            }
-        }
-        self.on_their_way.extend(left.iter().cloned());
-        left
-    }
-
-    /// Whether some object waits to take the place of a scattered one the terrain's tree still shows.
-    pub(crate) fn swapping(&self) -> bool {
-        self.entries.iter().any(|e| e.in_place_of.is_some())
-    }
-
-    /// Scattered objects whose own trees are not drawn yet.
-    pub fn leaving(&self) -> usize {
-        self.leaving.len()
-    }
-
-    /// The trees made by their threads put among the drawn objects, hidden until whole (`leave`).
-    fn install_left(&mut self, store: &mut BrickTree, palette: &Palette) {
-        let waits = self.waits;
-        let mut gone = Vec::new();
-        for (id, l) in &mut self.leaving {
-            if l.drawn {
-                let Some(e) = self.entries.iter_mut().find(|e| e.id == *id) else {
-                    gone.push(id.clone());
-                    continue;
-                };
-                (e.position, e.rotation) = (l.position, l.rotation);
-                e.hidden &= l.since.elapsed().as_secs_f32() < if l.moving { waits.fall_s } else { waits.leave_s };
-                if !Arc::ptr_eq(&l.built, &l.volume) {
-                    let painted = tp_voxel::painted(&l.volume, palette);
-                    let edits = brick_edits(&e.volume, painted.as_ref().map_or(&*l.volume, |p| &p.1));
-                    e.edit_bricks(edits, store, palette);
-                    l.built = Arc::clone(&l.volume);
-                }
-                continue;
-            }
-            let reply = l.made.lock().map(|mut r| r.take()).unwrap_or_else(|mut e| e.get_mut().take());
-            match reply {
-                Some(Some(mut e)) if self.entries.len() < MAX_OBJECTS - 1 => {
-                    (e.position, e.rotation) = (l.position, l.rotation);
-                    e.hidden = true;
-                    e.in_place_of = Some((id.clone(), Instant::now()));
-                    e.install(store, palette);
-                    self.entries.push(e);
-                    self.slots_layout_dirty = true;
-                    l.drawn = true;
-                }
-                // (emptied, or no room for it: out of the terrain's tree, as it is out of the world)
-                Some(_) => gone.push(id.clone()),
-                None if Arc::strong_count(&l.made) == 1 => gone.push(id.clone()),
-                None => {}
-            }
-        }
-        for id in gone {
-            if let Some(l) = self.leaving.remove(&id) {
-                self.left.push(l.stamped);
-            }
-        }
     }
 
     /// Remove a rendered object by ID, its nodes given back to `store`.
     pub fn remove_by_id(&mut self, id: &str, store: &mut BrickTree) -> bool {
-        if let Some(l) = self.leaving.remove(id) {
-            self.left.push(l.stamped);
-        }
+        self.forget_swap(id);
         if let Some(idx) = self.entries.iter().position(|e| e.id == id) {
             store.drop_root(self.entries.swap_remove(idx).root);
             self.slots_layout_dirty = true;
@@ -2243,7 +2136,7 @@ impl SceneObjectsGpu {
     ) {
         let temporal_eye = self.temporal_eye.take().filter(|_| self.temporal_motion);
         self.seen = (eye, detail, detail_reach_voxels);
-        self.install_left(store, palette);
+        self.settle_swaps(store, palette);
         let capacity = self.scenery_limit.take().unwrap_or(usize::MAX);
         let mut room = scenery_room(capacity, capacity, store.modified.len());
         let n = self.entries.len();
@@ -2280,10 +2173,16 @@ impl SceneObjectsGpu {
             }
             let q = DQuat::from_xyzw(e.rotation[0], e.rotation[1], e.rotation[2], e.rotation[3]);
             let local_eye = (q.inverse() * (eye_v - DVec3::from_array(e.position))) * 100.0;
+            // (what is not seen yet comes down to twice the cells wanted, and all the way once it is)
+            let loose = if e.drawn() { 1.0 } else { swaps::LOOSE };
+            if std::mem::replace(&mut e.loose, loose) != loose {
+                (e.last_eye, e.rough) = (None, loose == 1.0);
+            }
             // (its nodes of the last frame in the atlas, and none missing: drawn from now on)
             let staged = e.hidden && e.staged(store);
             let whole = e.select_until(store, local_eye.to_array(), detail, detail_reach_voxels, palette, pool, until, &mut bricks, &mut room);
             e.hidden &= !(whole && staged);
+            e.rough &= !whole;
             if e.regional.as_deref_mut().is_some_and(|r| std::mem::take(&mut r.grew)) {
                 let q = DQuat::from_xyzw(e.rotation[0], e.rotation[1], e.rotation[2], e.rotation[3]);
                 let (mut lo, mut hi) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
@@ -2310,17 +2209,7 @@ impl SceneObjectsGpu {
             total_slots += e.slots.len();
         }
 
-        // (what is left of it whole, and the pieces cut off it too: else they show for a moment as the large cells of their coarsest nodes)
-        let whole = |id: &str, l: &Leaving| {
-            self.entries.iter().any(|e| e.id == id && !e.hidden)
-                && (l.since.elapsed().as_secs_f32() >= self.waits.fall_s || self.entries.iter().filter(|e| e.id != id && e.in_place_of.as_ref().is_some_and(|o| o.0 == id)).all(|e| e.whole(store)))
-        };
-        let drawn: Vec<String> = self.leaving.iter().filter(|(id, l)| l.drawn && whole(id, l)).map(|(id, _)| id.clone()).collect();
-        for id in drawn {
-            if let Some(l) = self.leaving.remove(&id) {
-                self.left.push(l.stamped);
-            }
-        }
+        self.leave_whole(store);
 
         if any_slots_dirty || total_slots > self.slots_cap {
             if total_slots > self.slots_cap {
@@ -2387,6 +2276,7 @@ impl SceneObjectsGpu {
             let ez = r20.abs() * hx + r21.abs() * hy + r22.abs() * hz;
 
             // (one not drawn yet: an empty box far under it)
+            e.imaged = e.drawn();
             let (wy, ex, ey, ez) = if !e.drawn() { (wy - 1000.0, 0.0, 0.0, 0.0) } else { (wy, ex, ey, ez) };
             let j = i * 6;
             self.bvh_bounds[j] = wx - ex;

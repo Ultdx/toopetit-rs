@@ -256,6 +256,8 @@ pub struct TerrainRuntime {
     ray_asked: FxHashMap<usize, Instant>,
     /// The scattered objects being taken out of the tree (`unstamp.rs`).
     pub(crate) unstamping: Vec<crate::unstamp::Unstamping>,
+    /// The boxes and the variants of those about to be ([`RenderTreeLod::foresee`]).
+    pub(crate) foreseen: Vec<(([f64; 3], [f64; 3], i32), (usize, i32, bool))>,
     /// Those taken out of it so far, drawn as objects (their fronds go with them).
     pub left: Vec<crate::objects::Stamped>,
     /// The parents whose children they leave, the furthest first, and those sent to the generator (`submit_refresh`).
@@ -340,6 +342,7 @@ impl TerrainRuntime {
             node_coords: FxHashMap::default(),
             ray_asked: FxHashMap::default(),
             unstamping: Vec::new(),
+            foreseen: Vec::new(),
             left: Vec::new(),
             refresh_queue: Vec::new(),
             refresh_sent: VecDeque::new(),

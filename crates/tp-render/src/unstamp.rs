@@ -39,6 +39,8 @@ pub(crate) struct Unstamping {
     /// Its rule and its seed, and the volume they make (none until it is built, on a thread of its own).
     variant: (usize, i32),
     volume: Option<Arc<SparseVolume>>,
+    /// When it was told to leave.
+    told: Instant,
     /// The batches sent when it began: those still in flight may hold it.
     since: u64,
     /// The edited nodes its matter reaches, the finest first, still to make again; `None` until the tree is walked.
@@ -55,6 +57,37 @@ fn bricks_of(inst: &RegionInstance) -> ([i32; 3], [i32; 3]) {
     ([0, 1, 2].map(|a| (inst.lo[a] / 16.0).floor() as i32 - 1), [0, 1, 2].map(|a| (inst.hi[a] / 16.0).ceil() as i32 + 1))
 }
 
+/// The record of scattered object `o`, as the generator makes it.
+fn instance(rt: &mut crate::tree_lod::TerrainRuntime, o: &Stamped) -> RegionInstance {
+    let q = o.rotation;
+    rt.job.instance_of(&o.id, o.rule, o.seed, o.column, o.position, DQuat::from_xyzw(q[0], q[1], q[2], q[3]), o.dims)
+}
+
+/// How long a scattered object that may leave waits at the most for those that share its nodes (seconds).
+const TOGETHER_S: f32 = 0.5;
+
+/// The objects of `list` still in the nodes, by groups whose boxes meet, in the order of the list: they leave in one image. No node is made with an object told to
+/// leave: the bushes gone first, their nodes made again took with them what a pine that still waited had there, and the image had it nowhere.
+fn together(list: &[Unstamping]) -> Vec<Vec<usize>> {
+    let mut rest: Vec<usize> = (0..list.len()).filter(|&i| list[i].edited.is_none()).collect();
+    // (within a cell of the coarsest nodes that show one by the eye)
+    let meet = |a: &RegionInstance, b: &RegionInstance| (0..3).all(|k| a.lo[k] < b.hi[k] + 32.0 && b.lo[k] < a.hi[k] + 32.0);
+    let mut out = Vec::new();
+    while !rest.is_empty() {
+        let mut group = vec![rest.remove(0)];
+        let mut n = 0;
+        while n < group.len() {
+            let at = &list[group[n]].inst;
+            let (near, far): (Vec<usize>, Vec<usize>) = rest.iter().partition(|&&i| meet(at, &list[i].inst));
+            group.extend(near);
+            rest = far;
+            n += 1;
+        }
+        out.push(group);
+    }
+    out
+}
+
 impl RenderTreeLod {
     /// Whether scattered object `id` was taken out of the terrain's tree (or there is no terrain).
     pub fn unstamped(&self, id: &str) -> bool {
@@ -69,12 +102,12 @@ impl RenderTreeLod {
             return false;
         }
         rt.left.push(o.clone());
-        let q = o.rotation;
-        let inst = rt.job.instance_of(&o.id, o.rule, o.seed, o.column, o.position, DQuat::from_xyzw(q[0], q[1], q[2], q[3]), o.dims);
+        let inst = instance(rt, o);
         rt.unstamping.push(Unstamping {
             inst,
             variant: (o.rule, o.seed),
             volume: None,
+            told: Instant::now(),
             since: self.batches_sent,
             edited: None,
             asked: Vec::new(),
@@ -82,6 +115,30 @@ impl RenderTreeLod {
             early: false,
         });
         true
+    }
+
+    /// Scattered object `o` will leave the terrain's tree: what that takes is made meanwhile ([`Self::prepare_to_leave`]).
+    pub(crate) fn foresee(&mut self, o: &Stamped) {
+        if let Some(rt) = self.terrain.as_mut().filter(|rt| !rt.job.unstamped.contains(&o.id)) {
+            let inst = instance(rt, o);
+            rt.foreseen.push(((inst.lo, inst.hi, 0), (o.rule, o.seed, false)));
+        }
+    }
+
+    /// Once an image: what the objects leaving the tree, or about to, are made of and what stands about them, asked for together. Asked one after the other, a
+    /// variant built at a time, a grove cut at one blow waited for each.
+    pub(crate) fn prepare_to_leave(&mut self) {
+        let detach = self.detach_scatter;
+        let Some(rt) = self.terrain.as_mut().filter(|_| detach) else { return };
+        let of = |u: &Unstamping| ((u.inst.lo, u.inst.hi, 0), (u.variant.0, u.variant.1, false));
+        let (boxes, variants): (Vec<_>, Vec<_>) = rt.foreseen.iter().copied().chain(rt.unstamping.iter().filter(|u| u.volume.is_none()).map(of)).unzip();
+        if boxes.is_empty() {
+            return;
+        }
+        let (regions, made) = (!rt.ask_regions(&boxes), rt.job.warm_variants_detached(&variants));
+        if regions && made {
+            rt.foreseen.clear();
+        }
     }
 
     /// Whether scattered object `id` still stands in the terrain's tree, on its way out: no node lost it yet.
@@ -108,31 +165,24 @@ impl RenderTreeLod {
         // twenty bushes stood whole until each of those was done, some forty frames)
         let size = |u: &Unstamping| (0..3).map(|a| u.inst.hi[a] - u.inst.lo[a]).product::<f64>();
         list.sort_by(|a, b| a.edited.is_some().cmp(&b.edited.is_some()).then(size(b).total_cmp(&size(a))));
-        let mut to_leave = list.iter().filter(|u| u.edited.is_none()).count();
-        list.retain_mut(|u| {
+        list.retain_mut(|u| u.edited.is_some() || self.prepare(u));
+        for group in together(&list) {
+            // (one that waits for what it needs: those that share nodes with it wait too, for a while)
+            let waits = group.iter().any(|&i| !self.may_leave(&list[i]));
             if start.elapsed().as_secs_f64() * 1e3 > ms {
-                return true;
+                break;
             }
-            // (the batch in flight when it began was made with it: in the tree before the tree is walked. The edits waiting there, a crater's that
-            // cut it, are not waited for: a second or two, it stood whole beside its pieces. They come after, and what they leave of it, below)
-            if u.edited.is_none() {
-                // (those after it that have not left yet: one that waits for what it needs holds nobody back)
-                to_leave -= 1;
-                if self.batches_done < u.since {
-                    return true;
+            for i in group {
+                if self.may_leave(&list[i]) && (!waits || list[i].told.elapsed().as_secs_f32() > TOGETHER_S) {
+                    let (lo, hi) = bricks_of(&list[i].inst);
+                    list[i].early = self.edit_queue.waits_within(lo, hi);
+                    list[i].edited = Some(self.leave_nodes(&list[i].inst));
                 }
-                // (what it is made of, and what stands about it: made on threads of their own where they are not there, far from the eye most often)
-                match self.its_volume(u) {
-                    Some(Ok(v)) => u.volume = Some(v),
-                    Some(Err(())) => return false,
-                    None => return true,
-                }
-                let (lo, hi) = bricks_of(&u.inst);
-                u.early = self.edit_queue.waits_within(lo, hi);
-                u.edited = Some(self.leave_nodes(&u.inst));
-                if to_leave > 0 {
-                    return true;
-                }
+            }
+        }
+        list.retain_mut(|u| {
+            if u.edited.is_none() || start.elapsed().as_secs_f64() * 1e3 > ms {
+                return true;
             }
             let (edited, volume) = (u.edited.as_mut().unwrap(), u.volume.as_ref().unwrap());
             loop {
@@ -185,6 +235,25 @@ impl RenderTreeLod {
             rt.unstamping = list;
         }
         self.unstamps_waiting()
+    }
+
+    /// What `u` is made of, and what stands about it, asked for: made on threads of their own where they are not there, far from the eye most often. False when
+    /// there is no such plant.
+    fn prepare(&mut self, u: &mut Unstamping) -> bool {
+        if u.volume.is_none() {
+            match self.its_volume(u) {
+                Some(Ok(v)) => u.volume = Some(v),
+                Some(Err(())) => return false,
+                None => {}
+            }
+        }
+        true
+    }
+
+    /// Whether `u` may leave the nodes now. The batch in flight when it was told to was made with it: in the tree before the tree is walked. The edits waiting
+    /// there, a crater's that cut it, are not waited for: a second or two, it stood whole beside its pieces. They come after, and what they leave of it.
+    fn may_leave(&self, u: &Unstamping) -> bool {
+        u.volume.is_some() && self.batches_done >= u.since
     }
 
     /// The volume scattered object `u` was stamped with; none while it is built, or the regions of plants about it placed, off the frame. `Err`: no such

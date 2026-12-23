@@ -7393,11 +7393,39 @@ blows through the plants of `test-plants`, 12 m around, fifteen seconds after th
   Where nothing else holds a body, 16 of its deep points push it out.
 - **Catching up.** Steps owed past one frame of them are dropped (`StepPace`): slow frames piled up seconds of them, and the picture stayed slow long after. `most_steps` (4) is the
   game's to set. The relief's top under a moving body is read once a column (`pin_tops`), not at each step.
-- **Shown late.** A cut tree waited 30 images for its pieces, 3 s at ten a second: it waits 0.3 s now, whatever the pace
-  (`SwapWaits`), and is shown then in large cells if its fine ones are not there. The test of it, told by its images, sets longer waits.
+- **Shown late.** A cut tree waited 30 images for its pieces, 3 s at ten a second. A wait of 0.3 s showed them in large cells: *A cut tree opens in fine cells*, below.
 - **Loose matter on a trunk that lies.** It settled by the trunk's cells and fell by the world's: from 30 degrees of lean on, what settling took off came down where it was,
   written at each step without end. On an object that leans more than 14 degrees, what is laid stays (`GrainWorld::upright`).
+- **What held it went by itself.** A piece at rest was looked at again where a blow took its ground, never where loose matter slid or fell from under it: it hung there. Where a grain
+  leaves its place under a static object, the object is told (`WorldGrains::taken_cols`, `taken_objects`).
+- **A trunk that lies on its leaves alone**, none of them joined to it, came down by a metre at the first blow on its foot: no anchor was found on the trunk itself. It stays, unless the
+  cut took one of those leaves or parted them from it.
 - Left: a piece rests on its boxes, coarser than its matter; and a blow through a wood still costs one step of 30 to 70 ms.
 - Tests, counts alone: `cut_trees_rest.rs` (a bough and its leaves are one body, nothing of it stays; a grove cut six times, 24 bodies at the last blow, none awake 20 s
-  later, 48 boxes a body at most; a piece under the game's size; one saved in its fall; a trunk let go in the ground; sand poured on a trunk at eleven leans, no write left 10 s later). Changed: a sawn plank's half is at rest when it is cut again; and what is left of the lab's cushion is told by its middle (39 cm through the 4 cm floor at step 80 before
+  later, 48 boxes a body at most; a piece under the game's size; one saved in its fall; a trunk let go in the ground; sand poured on a trunk at eleven leans, no write left 10 s later; a plank on sand that falls into a tunnel;
+  a trunk on its leaves sawn twice). Changed: a sawn plank's half is at rest when it is cut again; and what is left of the lab's cushion is told by its middle (39 cm through the 4 cm floor at step 80 before
   this work as after it, where it stops is chance); a burnt crown leaves some fifty pieces, all on the ground, where it left under forty, half of them held up by a scrap.
+
+## A cut tree opens in fine cells
+
+With its short wait, a wood cut at one blow was shown in cells of up to 64 cm for some seconds: images of a tenth of a second were too few to refine 200 new trees. `cut_grove.rs` cuts
+the 73 plants about a pine of `test-plants` at once, the eye under the pine, images of 100 ms at the least; then what is left of them, and their pieces, a second time.
+
+| 73 plants cut at one blow | Before | Now |
+| --- | --- | --- |
+| the first is seen cut after | 1.80 s | 0.5 to 0.6 s |
+| the last | over 4 s, 10 of them not in 4 s | 0.9 s |
+| their cells, as many times those the eye wants, at the most | 32 (63 plants over twice) | 1 to 2 |
+| missing from an image, whole or in part | not counted | none |
+
+- **Never coarse.** What takes the place of an object cut is hidden until its cells are at most twice those the eye wants, all its pieces with it (`objects/swaps.rs`); then it is refined to
+  the end. Until then the image shows the object as it was: in the terrain's tree at its first cut, by its own bricks after. `SwapWaits::most_s` (1.5 s) is the most it waits; an atlas
+  with no room left is why it could.
+- **Sooner.** The trees of what a cut makes are built on four threads, the nearest object's first, and what is not seen is selected first. While something waits, an image gives it as many times
+  the usual time and bricks as it is longer than one at 60 a second (eight at the most).
+- **An image with neither.** The pieces were told they are seen after the image's table was written: the tree had left the terrain, they came one image later. Older than this work, and
+  not seen by the test of it, which read the state and not the table (`ObjectTreeEntry::imaged` now).
+- **Neighbours leave together.** No node is made with an object told to leave. Bushes gone first, their nodes made again took with them what a pine that waited for its own shape still had
+  there: 60 % of it gone for two images. Those whose boxes meet leave in one image once all are ready, for half a second at the most (47 plants: 5.6 ms, once), and what each needs is
+  asked for at the first blow, all together (`RenderTreeLod::prepare_to_leave`).
+- Left: leaves are a little duller once they are an object's; and 200 objects cost the view's rays 7 to 12 ms more than the same plants in the terrain's tree.

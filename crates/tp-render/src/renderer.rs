@@ -1528,15 +1528,26 @@ impl VoxelRenderer {
         self.upsert_object_volume(id.to_string(), vol.clone(), position, rotation, None)
     }
 
+    /// Object `id` of the world drawn as its volume `vol` is now, new or changed, from the next image on. Cut in pieces, it is drawn as it was until they are fine
+    /// enough, each told in the same way under its name and a number of its own (`SceneObjectsGpu::sync_volume`).
+    pub fn sync_object_volume(&mut self, id: &str, vol: &std::sync::Arc<SparseVolume>, position: [f64; 3], rotation: [f64; 4]) -> bool {
+        self.objects.sync_volume(id, vol, position, rotation)
+    }
+
     /// Scattered object `o` of the world, no longer as the terrain's tree stamps it: its volume and pose now, `changed` since the last
     /// call, `moving` when it fell. Its own tree is made aside, drawn once whole, and only then taken out of the terrain's
     /// (`SceneObjectsGpu::leave`, the oracle's `unstampWhole`).
     pub fn draw_scattered(&mut self, o: &Stamped, vol: &std::sync::Arc<SparseVolume>, position: [f64; 3], rotation: [f64; 4], changed: bool, moving: bool) {
-        if !self.tree_lod.unstamped(&o.id) && self.objects.leave(o, vol, position, rotation, moving, &self.palette) {
-            return;
+        if !self.tree_lod.unstamped(&o.id) {
+            if !self.objects.leaves(&o.id) {
+                self.tree_lod.foresee(o);
+            }
+            if self.objects.leave(o, vol, position, rotation, &self.palette) {
+                return;
+            }
         }
         if changed {
-            self.update_object_volume(&o.id, vol, position, rotation);
+            self.sync_object_volume(&o.id, vol, position, rotation);
         } else if moving {
             self.sync_object_pose(&o.id, position, rotation);
         }
@@ -1892,15 +1903,20 @@ impl VoxelRenderer {
         let eff_detail = self.tree_lod.effective_detail(detail);
         let t_part = std::time::Instant::now();
         // (a few ms a frame: `buildMs`; when raised above the default 4 ms budget, scale brick cap too)
+        // (and in an image longer than one at 60 a second, as much more while something cut waits: a blow makes images of a tenth of a second)
+        let share = self.objects.swap_share();
         if self.frame >= 4 {
             let bricks = if !self.options.object_ms.is_finite() {
                 usize::MAX
             } else {
                 let most = if self.objects.swapping() { SWAP_BRICKS } else { OBJECT_BRICKS };
-                ((self.options.object_ms / 4.0).max(1.0) * most as f64).round() as usize
+                ((self.options.object_ms / 4.0).max(1.0) * share * most as f64).round() as usize
             };
-            (self.objects.build_ms, self.objects.build_bricks) = (self.options.object_ms, bricks);
+            (self.objects.build_ms, self.objects.build_bricks) = (self.options.object_ms * share, bricks);
         }
+        let tree = &self.tree_lod;
+        self.objects.take_place(|id| tree.stands(id));
+        self.tree_lod.prepare_to_leave();
         // (the bodies near the eye out of the sun's maps, marked in the objects' table: its pass leaves them out)
         self.shadow_boxes.out_of_maps = self.options.sun_bodies;
         self.shadow_boxes.choose(&self.objects.entries, camera.eye);
@@ -1944,8 +1960,7 @@ impl VoxelRenderer {
         self.objects.region_eye(queue, camera.eye);
         (self.objects.build_ms, self.objects.build_bricks) = (f64::INFINITY, usize::MAX);
         // (the scattered objects drawn as objects from this frame on leave the terrain's tree)
-        let tree = &self.tree_lod;
-        for o in self.objects.have_left(|id| tree.stands(id)) {
+        for o in self.objects.have_left() {
             self.tree_lod.unstamp(&o);
         }
         self.tree_lod.step_parts.objects = t_part.elapsed().as_secs_f64() * 1000.0;
