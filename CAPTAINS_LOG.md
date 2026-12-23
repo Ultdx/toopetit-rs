@@ -7509,3 +7509,11 @@ The short breaking rollers of a shore were told by the distance to land. In a co
 
 - **Now** they are told along the swell, their crests bent a little, on a shore that faces it. Land 4, 9, 18 or 34 m up the swell's way shelters what is behind it: a closed cove has none.
 - **Checked** on two banks as far from the water: their crests go the same way, 0.1 to 0.3 m in a twelfth of a second, and still do once the wave clock has come round.
+
+## A deep lock rests on the limb it leans on
+
+A cloth's node found in a limb is sent out by the cloth's own outside. A lock three nodes deep has none: its nodes went from one side of the limb to the other.
+
+- **Now** a strand leaves a limb by the shortest way.
+- **Measured** on a lock 25 cm deep, 2 cm before a limb of 12 cm that tips by 10 degrees and back, its middle 1 cm to the one side or the other of the limb's axis. Farthest from
+  its shape, aside: 4.6 and 8.5 cm before, 4.6 and 4.6 cm now.

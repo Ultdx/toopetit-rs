@@ -9,7 +9,7 @@ use glam::{DQuat, DVec3};
 use tp_render::cloth::{ClothFrame, ClothModel, ClothPipes, ClothWorn, Pose};
 use tp_render::{GpuContext, ShaderLibrary};
 use tp_scene::models::cells::pivots;
-use tp_scene::models::cloth::rest;
+use tp_scene::models::cloth::{Capsule, rest};
 use tp_scene::models::{ModelData, SceneModelSpec, read_baked};
 
 const CELL: f64 = 0.01;
@@ -348,5 +348,52 @@ fn short_strands_swing_and_return_after_translation() {
         assert!(pin_error < 1e-3);
         assert!(peak > 0.002 && peak < length * CELL);
         assert!(offsets.last().unwrap().abs() < peak);
+    }
+}
+
+/// A lock 25 cm deep and three nodes across that depth, hanging 2 cm before a limb of 12 cm that tips by 10 degrees and back: it leans on it and stays by its
+/// shape, whichever side of the limb's axis its middle is on. Its nodes were sent through the limb and back, its sides taken for its inside.
+#[test]
+fn a_deep_lock_leans_on_a_limb_and_never_goes_through_it() {
+    let Some(ctx) = GpuContext::for_tests() else { return };
+    let pipes = ClothPipes::new(&ctx.device, &mut ShaderLibrary::new(ShaderLibrary::default_dir())).expect("cloth.wgsl");
+    let entries: [u8; 256] = std::array::from_fn(|k| k as u8);
+    for beside in [1.0, -1.0] {
+        let mut d = dressed();
+        let g = d.garments.iter_mut().find(|g| g.cells.name == "cape").unwrap();
+        (g.strands, g.cloth.closed, g.cloth.grid) = (true, Some(false), [3, 9]);
+        (g.cloth.stiffness, g.cloth.damping, g.cloth.shape) = (0.9, 0.5, Some(0.7));
+        let g = d.garments.iter().find(|g| g.cells.name == "cape").unwrap();
+        let mut r = rest(&d, g, &entries, &|_| true).unwrap();
+        // (a limb the thigh carries, from its joint up; the lock before it, over 40 cm, carried by the chest)
+        let (part, joint) = d.parts.iter().position(|p| p.name == "upLegL").map(|p| (p, pivots(&d)[p].unwrap())).unwrap();
+        let (a, b) = (joint, [joint[0], joint[1] + 60.0, joint[2]]);
+        r.capsules = vec![Capsule { part, a, b, ra: 12.0, rb: 12.0 }];
+        // (on the limb itself: past it is cells over its radius, of which this one has none)
+        r.clear = vec![0.0; r.nodes.len()];
+        for (k, n) in r.nodes.iter_mut().enumerate() {
+            let (i, j) = (k % 3, k / 3);
+            n.down = 5.0 * j as f64;
+            n.at = [joint[0] + beside, joint[1] + 55.0 - n.down, joint[2] + 14.0 + 12.5 * i as f64];
+            n.out = [1.0, 0.0, 0.0];
+        }
+        let shape: Vec<DVec3> = r.nodes.iter().map(|n| DVec3::from_array(n.at) * CELL).collect();
+        let model = Arc::new(ClothModel::new(&ctx.device, g, r));
+        let mut h = Hung { ctx: &ctx, pipes: &pipes, worn: ClothWorn::new(&ctx.device, &pipes, model), time: 12.0 };
+        let mut w = Wearer { d: &d, at: DVec3::ZERO, turn: DQuat::IDENTITY, bent: vec![("upLegL", DQuat::IDENTITY)] };
+        assert!(h.image(&w));
+        let mut worst = 0.0f64;
+        for frame in 1..=120 {
+            let tip = (std::f64::consts::PI * (frame as f64 / 60.0).min(1.0)).sin() * 10.0f64.to_radians();
+            w.bent[0].1 = DQuat::from_rotation_x(tip);
+            assert!(h.image(&w));
+            for (k, (p, _)) in h.nodes(&w).iter().enumerate() {
+                assert!(p.is_finite());
+                // (what the limb itself pushes it by, its top 60 cm over its joint, apart)
+                worst = worst.max(((*p - shape[k]) * DVec3::new(1.0, 1.0, 0.0)).length());
+            }
+        }
+        println!("lock {beside:+} cm beside the axis: {worst:.3} m aside from its shape at most, {:.3} m in the limb", h.sunk(&w));
+        assert!(worst < 0.06, "{worst}");
     }
 }

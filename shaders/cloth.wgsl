@@ -141,7 +141,9 @@ fn carry(k: i32, fromAt: vec3f, fromTurn: vec4f, toAt: vec3f, toTurn: vec4f) {
           if (gap < least) {
             var way = off / max(gap, 1e-6);
             let wrong = dot(way, out);
-            if (wrong < 0.0) { way = normalize(way - 1.9 * wrong * out + 1e-4 * out); }
+            // (a strand has no inside: across a lock deeper than it is wide, `out` points along the limb's side, and sent it round to the other one and back)
+            if (C.grid.z == 2) { way = select(way, out, gap < 1e-4); }
+            else if (wrong < 0.0) { way = normalize(way - 1.9 * wrong * out + 1e-4 * out); }
             p = a + ab * t + way * least;
           }
         }
@@ -234,7 +236,8 @@ fn frameOf(at: vec3f, su: vec3f, sv: vec3f) -> Sheet {
     let least = mix(l.a1.w, l.b1.w, t) + over_ - 0.002;
     if (gap < least) {
       var way = off / max(gap, 1e-6);
-      if (dot(way, out) < 0.0) { way = out; }
+      // (a strand out by the shortest way: `simulate`)
+      if (select(dot(way, out) < 0.0, gap < 1e-4, C.grid.z == 2)) { way = out; }
       at += way * min(least - gap, 0.05);
     }
   }
