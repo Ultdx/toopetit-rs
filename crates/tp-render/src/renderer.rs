@@ -299,6 +299,8 @@ pub struct RenderOptions {
     /// The view's tiles in two dispatches: those no object's box reaches by a pipeline without the objects' walk (9 to 11 % of the pass on
     /// terrain alone), the others by the whole one (Session 39; false: every tile by the whole one, as before).
     pub view_tile_lists: bool,
+    /// The objects a tile's rays may meet told by the nodes of their trees (`objects/tiles.rs`), else by the hierarchy of their boxes.
+    pub tile_objects: bool,
     pub post: PostSettings,
     /// The frame budget (the oracle's `frameBudget`, `minScale`): the resolution and the tree's detail follow the frame rate.
     /// `detail_scale` and `detail_reach_m` are then the finest it draws.
@@ -385,6 +387,7 @@ impl Default for RenderOptions {
             light_debug: 0,
             sync_timings: false,
             view_tile_lists: true,
+            tile_objects: std::env::var_os("TP_TILE_OBJECTS").is_none_or(|v| v != "0"),
             post: PostSettings::default(),
             budget: crate::budget::FrameBudget::default(),
             view_distance_m: None,
@@ -621,6 +624,10 @@ pub struct VoxelRenderer {
     light_idx: usize,
     object_tiles_buf: wgpu::Buffer,
     object_tiles_cpu: Vec<f32>,
+    /// The objects of each tile ([`crate::objects::tiles`]), and the words written to the card.
+    tile_lists: crate::objects::tiles::TileLists,
+    object_tiles_words: Vec<u32>,
+    tile_ms: f64,
     /// The tiles no object's box reaches this frame (the first of `object_tiles_cpu`'s lists).
     view_tiles_alone: usize,
     /// The bodies that push the plants, as told last; this image's.
@@ -820,6 +827,9 @@ impl VoxelRenderer {
             last_frame_at: None,
             object_tiles_buf,
             object_tiles_cpu: vec![1e30; 64],
+            tile_lists: Default::default(),
+            object_tiles_words: Vec::new(),
+            tile_ms: 0.0,
             view_tiles_alone: 0,
             partings: Vec::new(),
             parted: Vec::new(),
@@ -1578,6 +1588,12 @@ impl VoxelRenderer {
         self.upsert_object_volume(id.to_string(), vol.clone(), position, rotation, None)
     }
 
+    /// The objects of the last image's tiles: what telling them took (ms), how many a tile, the share of the tiles that have none, the nodes looked into.
+    pub fn tile_objects_told(&self) -> (f64, f64, f64, usize) {
+        let tiles = self.object_tiles_cpu.len().max(1) as f64;
+        (self.tile_ms, self.tile_lists.words.len() as f64 * 0.5 / tiles, self.view_tiles_alone as f64 / tiles, self.tile_lists.nodes)
+    }
+
     /// Object `id` of the world drawn as its volume `vol` is now, new or changed, from the next image on. Cut in pieces, it is drawn as it was until they are fine
     /// enough, each told in the same way under its name and a number of its own (`SceneObjectsGpu::sync_volume`).
     pub fn sync_object_volume(&mut self, id: &str, vol: &std::sync::Arc<SparseVolume>, position: [f64; 3], rotation: [f64; 4]) -> bool {
@@ -1816,7 +1832,7 @@ impl VoxelRenderer {
             self.light_caches = lc;
             self.object_tiles_buf = otb;
             let tiles = (tw.div_ceil(8) * th.div_ceil(8)) as usize;
-            self.object_tiles_cpu.resize(2 * tiles.max(1) + 1, 1e30);
+            self.object_tiles_cpu.resize(tiles.max(1), 1e30);
             self.rt_w = tw;
             self.rt_h = th;
         }
@@ -2299,7 +2315,8 @@ impl VoxelRenderer {
 
         // Compute per-8×8-tile nearest object distance for `view_tile_compute*.wgsl` at traced size.
         let tiles = (tw.div_ceil(8) * th.div_ceil(8)) as usize;
-        self.object_tiles_cpu.resize(2 * tiles + 1, 1e30);
+        self.object_tiles_cpu.resize(tiles, 1e30);
+        let t_tiles = std::time::Instant::now();
         self.parted = if self.options.part_plants { crate::partings::seen(&self.partings, camera.eye) } else { Vec::new() };
         if !self.parted.is_empty() || self.options.lean_plants > 0.0 {
             self.mark_plants(queue);
@@ -2332,28 +2349,30 @@ impl VoxelRenderer {
             [jitter[0] as f64, jitter[1] as f64],
             tw,
             th,
+            !self.options.tile_objects,
             &boxes,
             &mut self.object_tiles_cpu[..tiles],
         );
+        let from = crate::objects::tiles::SeenFrom { eye: camera.eye, forward: fwd, right, up, fov: fov as f64, jitter: [jitter[0] as f64, jitter[1] as f64], width: tw, height: th };
+        self.objects.list_tiles(&self.tree_lod.store, &from, self.options.tile_objects, crate::objects::tiles::TILE_ITEMS * tiles, &mut self.object_tiles_cpu, &mut self.tile_lists);
+        self.tile_ms = t_tiles.elapsed().as_secs_f64() * 1e3;
         // (the tiles by list: those no object's box reaches first, their count before them)
-        let (near, lists) = self.object_tiles_cpu.split_at_mut(tiles);
+        let near = &self.object_tiles_cpu;
         let alone = near.iter().filter(|&&d| d >= 1e29).count();
-        lists[0] = alone as f32;
-        let (mut a, mut b) = (1, 1 + alone);
-        for (i, &d) in near.iter().enumerate() {
-            if d >= 1e29 {
-                lists[a] = i as f32;
-                a += 1;
-            } else {
-                lists[b] = i as f32;
-                b += 1;
-            }
-        }
+        let words = &mut self.object_tiles_words;
+        words.clear();
+        words.extend(near.iter().map(|d| d.to_bits()));
+        words.push(alone as u32);
+        words.extend((0..tiles as u32).filter(|&i| near[i as usize] >= 1e29));
+        words.extend((0..tiles as u32).filter(|&i| near[i as usize] < 1e29));
+        // (the objects of each, after them)
+        words.extend_from_slice(&self.tile_lists.heads);
+        words.extend_from_slice(&self.tile_lists.words);
         self.view_tiles_alone = alone;
         queue.write_buffer(
             &self.object_tiles_buf,
             0,
-            bytemuck::cast_slice(&self.object_tiles_cpu),
+            bytemuck::cast_slice(&self.object_tiles_words),
         );
 
         // Update SSCS contact shadow uniform (`CS`).
@@ -3406,8 +3425,8 @@ fn create_frame_targets(
     let tiles = (w.div_ceil(8) * h.div_ceil(8)).max(1) as u64;
     let object_tiles_buf = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("tp-object-tiles"),
-        // (the tiles' distances, then the count of those without objects and the tiles by list)
-        size: ((2 * tiles + 1) * 4).max(16),
+        // (the tiles' distances, the count of those without objects and the tiles by list; then each one's objects)
+        size: (3 * tiles + 1 + 2 * crate::objects::tiles::TILE_ITEMS as u64 * tiles) * 4,
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });

@@ -7552,3 +7552,21 @@ it leaves aside: `docs/architecture/plants.md`, *Plants leaning in the wind*.
 - Tried and left, each right in the image and dearer: the leaves walked first from a map of the plants (2.7, 1.7, 2.2 ms for the bush, the scrub, the tree), marks from one ray in
   sixteen (2.2, 1.6, 2.1), pixels known settled left out (3.2, 2.1, 3.1). A pass more costs its longest ray, whatever it leaves out.
 - The lean first grew all the way up: on a tree of 4 m the leaves slid off branches that stand still, and left them bare. It is now the most from 1 to 2 m up, a quarter at 4 m.
+
+## Cut plants cost a third less to see
+
+73 plants cut in a wood are 209 objects: seen among them, the view's rays took 13 ms more than when the same plants stood in the terrain's tree. Each ray walked the tree of the objects'
+boxes, met thirty boxes of leaves it went through, and each leaf met had the slope of its surface read again from 33 cells about it.
+
+- **By tile.** The processor tells each tile of 8 by 8 pixels which objects are in it, the nearest first, from how near to how far their nodes are there (`objects/tiles.rs`, on up to eight
+  threads): a ray looks at those alone, no farther than its first hit. Where a tile has more than 255 objects, or the lists are full, it walks the boxes as before.
+- **The slope kept is read.** A cut object's bricks keep the normals of their cells, as the terrain's do: the leaves' are read, no more made.
+- **Measured** in A-B-A-B (`what_cut_plants_cost_to_see`), 1280 x 720, the view's pass in ms:
+
+  | | the plants whole | cut, before | the lists alone | the slopes alone | both |
+  | --- | --- | --- | --- | --- | --- |
+  | under the crowns | 2.6 | 15.7 | 13.4 | 11.6 | **9.7** |
+  | 6 m away | 2.9 | 11.3 | 9.5 | 8.3 | **6.9** |
+
+- **The same image** with the lists and without, to the pixel (`the_objects_told_by_tile_make_the_same_image`). Not asked for (`RenderOptions::tile_objects` false), the boxes are walked.
+- Left: the rest is the rays going through the leaves themselves, in trees of bricks each object has for its own.

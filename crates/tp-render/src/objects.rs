@@ -26,6 +26,7 @@ use crate::regional_trees::{
 };
 
 mod swaps;
+pub mod tiles;
 
 pub use swaps::SwapWaits;
 
@@ -2423,11 +2424,12 @@ impl SceneObjectsGpu {
         jitter: [f64; 2],
         width: u32,
         height: u32,
+        boxes: bool,
         besides: &[[f64; 6]],
         out: &mut [f32],
     ) {
         out.fill(1e30);
-        let n = if self.bvh_node_count == 0 { 0 } else { self.entries.len() };
+        let n = if self.bvh_node_count == 0 || !boxes { 0 } else { self.entries.len() };
         if n == 0 && besides.is_empty() {
             return;
         }

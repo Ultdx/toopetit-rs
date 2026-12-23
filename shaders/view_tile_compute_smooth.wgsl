@@ -147,6 +147,7 @@ var<private> rayDetail: f32 = 1.0;
 var<private> anyHit = false;
 var<private> rayBias: f32 = 0.0;
 var<private> objT0: f32 = 0.0;
+var<private> toldNormal: bool = false;
 
 // Lighting rays: their cells grow rayGrow times faster along them than the view's (fine at the surface they
 // leave, coarse levels of the tree further on, the terrain's and the objects' alike).
@@ -559,6 +560,7 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
         let q = c >> vec3u(1u); let b0 = n.x - 1; let blk = vec2i(q.x + (q.y << 3u) + (q.z << 6u), b0 & ROW_MASK);
         let en = textureLoad(treeNormals, blk, b0 >> ROW_BITS, 0).xy;
         if (SURFACE_VIEW) { why = 1; }
+        if (objects) { toldNormal = en.x != 0u; }
         if (en.x != 0u) {
           let nn = decodeNormal(en);
           if (SURFACE_VIEW) { why = select(3, 2, dot(nn, normal) <= -0.3); }
@@ -619,11 +621,20 @@ fn trace(ro: vec3f, rd: vec3f, skip: i32, skipMat: i32, maxT: f32, t0: f32) -> H
   if (P.treeCorner.w > 0.0 && skip != TREE_ID) { treeTrace(terrainView(), ro, rd, &hit, t0 * 100.0, 0.0, skipMat, false); }
   if (!OBJECTS) { return hit; }
   // (P.scattering.w: the nodes of the objects the view does not see, after the others': a character's parts drawn by its skin)
+  // (the tile's own objects where they are listed, the nearest first, each from how near to how far its matter is there: `objects/tiles.rs`)
   let last = P.treeSize - i32(P.scattering.w);
-  var node = select(0, last, hit.t <= tileNear);
+  var node = select(0, last, hit.t <= tileNear || tileList != 0xffffffffu);
+  var item = i32(2u * (tileList & 0xffffffu)) + tileItems; let items = select(item + 2 * i32(tileList >> 24u), item, tileList == 0xffffffffu);
   for (var visit = 0; visit < 4096; visit++) {
-    var id = -1;
+    var id = -1; var near = objT0; let kept = hit.t;
+    if (item < items) {
+      near = bitcast<f32>(objectTiles[item]);
+      if (near > hit.t) { break; }
+      let own = objectTiles[item + 1]; item += 2;
+      id = i32(own & 2047u); hit.t = min(hit.t, 0.1 * f32(own >> 11u));
+    }
     loop {
+      if (id >= 0) { break; }
       if (node >= last) { break; }
       let lo = textureLoad(hierarchy, vec2i(0, node), 0); let hi = textureLoad(hierarchy, vec2i(1, node), 0);
       let range = boxRange(ro, rd, lo.xyz, hi.xyz);
@@ -637,7 +648,8 @@ fn trace(ro: vec3f, rd: vec3f, skip: i32, skipMat: i32, maxT: f32, t0: f32) -> H
     let slots = obj(0, id); let rotation = obj(2, id); let eye = obj(4, id); let lo = obj(5, id); let hi = obj(6, id); let f = obj(7, id);
     view.base = vec3i(eye.xyz); view.frac = f.xyz; view.root = i32(eye.w); view.R = i32(lo.w); view.rot = vec4f(-rotation.xyz, rotation.w);
     view.lo = lo.xyz * 100.0; view.hi = hi.xyz * 100.0; view.id = id; view.grid = vec3i(slots.xyz); view.Rg = i32(slots.w); view.slots = i32(hi.w); view.normals = select(-1, i32(f.w), (P.treeFlags & 8) != 0); view.crowns = obj(3, id).x > 0.0;
-    treeTrace(view, ro, rd, &hit, objT0 * 100.0, 0.0, skipMat, true);
+    treeTrace(view, ro, rd, &hit, near * 100.0, 0.0, skipMat, true);
+    if (hit.id != id) { hit.t = kept; }
   }
   return hit;
 }
@@ -1261,7 +1273,7 @@ fn viewOf(position: vec4f) -> ViewOut {
     t0 = max(0.0, near * 0.998 - 0.02);
   }
   var h = trace(P.eye.xyz, rd, -1, -1, P.farDistance, t0);
-  if (h.id >= 0 && h.id != TREE_ID && P.smoothOn > 0) { h.n = smoothNormal(h); }
+  if (h.id >= 0 && h.id != TREE_ID && P.smoothOn > 0 && !toldNormal) { h.n = smoothNormal(h); }
   if (h.id >= 0 && ((h.info >> 30u) & 1) != 0) { h.n = surfaceNormal(h, P.eye.xyz, rd); }
   if (h.id == TREE_ID) { h.n = lodNormal(h); }
   var out: ViewOut;
@@ -1275,10 +1287,16 @@ fn viewOf(position: vec4f) -> ViewOut {
 @group(1) @binding(0) var hitA: texture_storage_2d<rgba32float, write>;
 @group(1) @binding(1) var hitB: texture_storage_2d<rgba32sint, write>;
 @group(1) @binding(2) var hitDepth: texture_storage_2d<r32float, write>;
-@group(1) @binding(3) var<storage, read> objectTiles: array<f32>;
+@group(1) @binding(3) var<storage, read> objectTiles: array<u32>;
 // (where the ray of each pixel met leaves the wind moves: a bit for each 32nd of the way to leanTo)
 @group(1) @binding(4) var leafSpans: texture_storage_2d<rg32uint, write>;
 var<private> tileNear: f32;
+var<private> tileList: u32 = 0xffffffffu;
+var<private> tileItems: i32;
+fn tileOwn(tile: u32) {
+  let tiles = ((u32(P.resolution.x) + 7u) >> 3u) * ((u32(P.resolution.y) + 7u) >> 3u);
+  tileNear = bitcast<f32>(objectTiles[tile]); tileList = objectTiles[2u * tiles + 1u + tile]; tileItems = i32(3u * tiles + 1u);
+}
 fn seePixel(px: vec2u) {
   let v = viewOf(vec4f(vec2f(px) + 0.5, 0.0, 1.0));
   textureStore(hitA, px, v.a); textureStore(hitB, px, v.b); textureStore(hitDepth, px, vec4f(v.depth, 0.0, 0.0, 1.0));
@@ -1287,7 +1305,7 @@ fn seePixel(px: vec2u) {
 @compute @workgroup_size(8, 8) fn viewTile(@builtin(global_invocation_id) px: vec3u) {
   let size = vec2u(P.resolution);
   if (px.x >= size.x || px.y >= size.y) { return; }
-  tileNear = objectTiles[(px.x >> 3u) + (px.y >> 3u) * ((size.x + 7u) >> 3u)];
+  tileOwn((px.x >> 3u) + (px.y >> 3u) * ((size.x + 7u) >> 3u));
   seePixel(px.xy);
 }
 // (Session 39) The tiles by list (objectTiles after its distances: the count of those without objects, then their indices, then the
@@ -1295,7 +1313,7 @@ fn seePixel(px: vec2u) {
 fn tileOf(wg: vec3u, second: bool) -> i32 {
   let size = vec2u(P.resolution);
   let tiles = ((size.x + 7u) >> 3u) * ((size.y + 7u) >> 3u);
-  let first = u32(objectTiles[tiles]);
+  let first = objectTiles[tiles];
   let k = wg.x + wg.y * 65535u;
   if (k >= select(first, tiles - first, second)) { return -1; }
   return i32(objectTiles[tiles + 1u + select(0u, first, second) + k]);
@@ -1306,7 +1324,7 @@ fn viewTileAt(tile: i32, l: vec3u) {
   let across = (size.x + 7u) >> 3u;
   let px = vec3u(vec2u(u32(tile) % across, u32(tile) / across) * 8u + l.xy, 0u);
   if (px.x >= size.x || px.y >= size.y) { return; }
-  tileNear = objectTiles[(px.x >> 3u) + (px.y >> 3u) * ((size.x + 7u) >> 3u)];
+  tileOwn((px.x >> 3u) + (px.y >> 3u) * ((size.x + 7u) >> 3u));
   seePixel(px.xy);
 }
 // The leaves pushed aside, after the rays that went through where they stood, over the tiles their bodies reach (P.partings[0].yz the first, a workgroup each): a

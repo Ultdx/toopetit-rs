@@ -162,6 +162,12 @@ impl Grove {
         told
     }
 
+    /// An image of the world as it stands.
+    fn still(&mut self) {
+        self.r.render_frame(&self.ctx, &self.cam, &self.target.view, self.target.width, self.target.height, self.w.time_s as f32).expect("render_frame");
+        let _ = self.ctx.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+    }
+
     fn slow_image(&mut self) {
         let begun = Instant::now();
         self.image();
@@ -228,4 +234,52 @@ fn a_cut_grove_is_never_shown_in_large_cells() {
     assert!(missing == 0, "{missing} plants missing from an image");
     assert!(last.is_finite(), "one never opens");
     assert!(least > 0.98 && most < 1.02, "a plant cut again is shown once: {least} to {most} of its cells");
+}
+
+/// The objects a tile's rays look at are told by the nodes of their trees: the image is the one the hierarchy of their boxes gives, to the pixel.
+#[test]
+fn the_objects_told_by_tile_make_the_same_image() {
+    let Some(mut g) = Grove::new(640, 360) else { return };
+    g.r.options.post.aa_mode = tp_render::post::AaMode::None;
+    for _ in 0..20 {
+        g.image();
+    }
+    g.cut(g.plants());
+    for _ in 0..600 {
+        g.image();
+    }
+    let up = |v: DVec3, h: f64| v.with_y(g.ground + h);
+    let foot = g.foot;
+    let views = [
+        ("under the pine", up(foot + DVec3::new(1.3, 0.0, 1.7), 1.8), up(foot + DVec3::new(-2.0, 0.0, -3.0), 1.5)),
+        ("in its crown", up(foot + DVec3::new(0.4, 0.0, 0.3), 3.0), up(foot + DVec3::new(3.0, 0.0, 1.0), 4.0)),
+        ("straight up", up(foot + DVec3::new(0.6, 0.0, 0.2), 0.4), up(foot + DVec3::new(0.7, 0.0, 0.3), 6.0)),
+        ("8 m away", up(foot + DVec3::new(6.0, 0.0, 5.5), 1.8), up(foot, 1.5)),
+        ("30 m away", up(foot + DVec3::new(-20.0, 0.0, 22.0), 9.0), up(foot, 1.0)),
+    ];
+    let mut worst = 0;
+    for (name, eye, at) in views {
+        g.cam = Camera::look_at(eye.to_array(), at.to_array(), 60.0);
+        for _ in 0..80 {
+            g.image();
+        }
+        // (which object each pixel shows and how fine, then its normal)
+        for mode in [3, 4] {
+            g.r.options.view_mode = mode;
+            let mut seen = [false, true, false].map(|on| {
+                g.r.options.tile_objects = on;
+                g.still();
+                g.target.read_rgba8(&g.ctx).unwrap()
+            });
+            let off = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a != b).count();
+            let (other, same) = (off(&seen[0], &seen[1]), off(&seen[0], &seen[2]));
+            let (_, pairs, alone, _) = g.r.tile_objects_told();
+            println!("{name}, view {mode}: {other} pixels differ, {same} from one image to the next; {pairs:.1} objects a tile, {alone:.2} of the tiles without");
+            assert_eq!(same, 0, "the same image twice");
+            worst = worst.max(other);
+            seen[0].clear();
+        }
+        g.r.options.view_mode = 0;
+    }
+    assert_eq!(worst, 0, "pixels that differ");
 }
