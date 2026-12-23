@@ -1239,6 +1239,12 @@ impl VoxelWorld {
             if obj.mode == Mode::Static {
                 self.static_objects_dirty = true;
             }
+            // (a scattered one: never made again when its column comes back; one drawn with the terrain still: out of its tree)
+            if let Some(mark) = obj.scatter.filter(|_| self.mirror.is_none()) {
+                if self.released_scatter.insert(obj.name.clone()) {
+                    self.gone_scatter.push((obj.name.clone(), mark, obj.volume.dims.to_array()));
+                }
+            }
         }
     }
 

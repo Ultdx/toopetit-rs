@@ -141,7 +141,9 @@ impl VoxelWorld {
                 let id = self.add_object(o.name.clone(), o.mode, (*o.volume).clone(), o.position, o.rotation);
                 if let Some(n) = self.objects.get_mut(id) {
                     (n.label, n.lights, n.anchors, n.rests_on, n.footprint) = (o.label, o.lights, o.anchors, o.rests_on, o.footprint);
-                    (n.fragment, n.chunk, n.scatter, n.cut_planes) = (o.fragment, o.chunk, o.scatter, o.cut_planes);
+                    (n.fragment, n.chunk, n.cut_planes) = (o.fragment, o.chunk, o.cut_planes);
+                    // (a scattered one is an object of its own from now on, no more its column's)
+                    n.scatter = o.scatter.map(|m| crate::object::ScatterMark { born: u64::MAX, ..m });
                 }
                 id
             })

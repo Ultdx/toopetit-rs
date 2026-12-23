@@ -7587,3 +7587,5 @@ An audit's list of what is seen in a game, each looked at first, then a test tha
 - **An edit taken back far from it.** Its columns had left: told as undone, the hole stayed. They are loaded again first, and each brick is found where its column stands now (a column may
   come back over another base). In `Strict` mode it is still refused, its column counted anew.
 - **A block made again.** Undone, `AddBlock` was forgotten: its redo made nothing. It is kept as any object placed is.
+- **A tree taken out.** Removed by a command, it grew again with its column, and the terrain's picture went on showing it. Any scattered object removed is told as gone, once. Put back by an undo,
+  it is an object of its own.

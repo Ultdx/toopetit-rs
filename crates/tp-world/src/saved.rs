@@ -411,10 +411,10 @@ impl VoxelWorld {
         if let Some((mark, dims)) = there.or_else(|| self.scattered_by_name(name)) {
             self.gone_scatter.push((name.to_string(), mark, dims));
         }
+        self.released_scatter.insert(name.to_string());
         if let Some(oid) = self.scattered_named(name) {
             self.remove_object(oid);
         }
-        self.released_scatter.insert(name.to_string());
         while let Some(oid) = self.objects.iter().find(|(_, o)| o.name == name).map(|(id, _)| id) {
             self.remove_object(oid);
         }

@@ -98,3 +98,29 @@ fn a_block_taken_back_is_made_again() {
     }
 }
 
+#[test]
+fn a_tree_taken_out_does_not_grow_again() {
+    let Some(mut w) = scene("test-forest", FOREST) else { return };
+    let mut trees: Vec<String> = w.objects.values().filter(|o| o.scatter.is_some_and(|s| s.intact(o))).map(|o| o.name.clone()).collect();
+    trees.sort();
+    let named = |w: &VoxelWorld, name: &str| w.objects.values().filter(|o| o.name == name).count();
+    for (k, name) in trees.into_iter().take(2).enumerate() {
+        // (as it came back with its column, the second time)
+        let id = w.objects.iter().find(|(_, o)| o.name == name).unwrap().0;
+        w.apply_command(Command::RemoveObject { object: id, undo: UndoMode::Strict });
+        assert_eq!(w.take_gone_scatter().iter().map(|g| g.0.clone()).collect::<Vec<_>>(), [name.clone()], "told to the picture");
+        go(&mut w, FOREST + DVec3::X * 90.0);
+        go(&mut w, FOREST);
+        assert_eq!(named(&w, &name), 0, "{name} grew again");
+        if k == 1 {
+            assert!(matches!(w.apply_command(Command::Undo { mode: UndoMode::Strict }), CommandOutcome::Undone(_)));
+            assert_eq!(named(&w, &name), 1);
+            let back = w.objects.values().find(|o| o.name == name).unwrap();
+            assert!(!back.scatter.is_some_and(|s| s.intact(back)), "drawn as an object of its own: the terrain has it no more");
+            go(&mut w, FOREST + DVec3::X * 90.0);
+            go(&mut w, FOREST);
+            assert_eq!(named(&w, &name), 1, "{name} there once");
+        }
+    }
+}
+
