@@ -1137,6 +1137,8 @@ pub struct RenderTreeLod {
     /// The scatter's variants and normals built on threads of their own (false: in the frame that needs them, as before; a bench's
     /// A-B).
     pub detach_scatter: bool,
+    /// How long one that may leave the tree waits at the most for those that share its nodes (seconds).
+    pub together_s: f32,
     /// The atlas's rows free and still to grow (set by the renderer each frame): the generator is asked for no more children than
     /// they hold past a reserve (`planner.ts`: replies taken within `rows − 256 − modified`).
     pub rows_room: usize,
@@ -1312,6 +1314,7 @@ impl RenderTreeLod {
             prefetch_regions: false,
             step_parts: StepParts::default(),
             detach_scatter: true,
+            together_s: crate::unstamp::TOGETHER_S,
             rows_room: usize::MAX,
             cell_room: usize::MAX,
             gpu_node_cap: init_cap,

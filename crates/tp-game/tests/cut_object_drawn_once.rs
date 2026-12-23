@@ -155,13 +155,16 @@ fn blow(
         w.apply_command(cut(ModifyShape::Box { min: [x, y - 0.8, z], max: [x + 0.36, y + 0.1, z + 0.36] }, None));
     }
     let (mut told, mut waits, mut said) = (Told { gone: usize::MAX, ..Default::default() }, 0, String::new());
+    let blow = std::time::Instant::now();
     for f in 0..images {
+        let begun = std::time::Instant::now();
         frame(w, r);
         let (s, drawn) = (stands(r), of(r));
         let (p, coarse) = (drawn.len(), drawn.iter().filter(|whole| !**whole).count());
         told.rough += usize::from(r.objects.coarsest_shown(&name, &r.tree_lod.store) > 2.25);
         if told.gone == usize::MAX && s < 0.05 {
             told.gone = f;
+            println!("opened {:.2} s after the blow, {boxes} boxes dug, among plants: {among}", blow.elapsed().as_secs_f64());
         }
         told.both += usize::from(s > 0.05 && p > 0);
         told.neither += usize::from(s < 0.5 && p == 0);
@@ -172,6 +175,8 @@ fn blow(
         if f < 12 || (f % 10 == 0 && f < 200) {
             said += &format!(" {f}:{:.0}%/{p}/{coarse}/{left}", 100.0 * s);
         }
+        // (sixty images a second at the most, as a window has them)
+        std::thread::sleep(std::time::Duration::from_millis(16).saturating_sub(begun.elapsed()));
         picture(f);
     }
     println!("{name} cut among {} plants, {boxes} boxes dug: {told:?}, all drawn after {waits}\n  (image: its top still there / pieces drawn / of them not whole / bricks of the ground waiting){said}", plants.len() - 1);

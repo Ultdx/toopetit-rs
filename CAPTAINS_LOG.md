@@ -7398,6 +7398,7 @@ blows through the plants of `test-plants`, 12 m around, fifteen seconds after th
   written at each step without end. On an object that leans more than 14 degrees, what is laid stays (`GrainWorld::upright`).
 - **What held it went by itself.** A piece at rest was looked at again where a blow took its ground, never where loose matter slid or fell from under it: it hung there. Where a grain
   leaves its place under a static object, the object is told (`WorldGrains::taken_cols`, `taken_objects`).
+  In `dunes` dug for 30 s: a step of 1.7 ms (p50), 22 to 23 (p99) and 33 to 34 at the most, as without it.
 - **A trunk that lies on its leaves alone**, none of them joined to it, came down by a metre at the first blow on its foot: no anchor was found on the trunk itself. It stays, unless the
   cut took one of those leaves or parted them from it.
 - Left: a piece rests on its boxes, coarser than its matter; and a blow through a wood still costs one step of 30 to 70 ms.
@@ -7417,6 +7418,9 @@ the 73 plants about a pine of `test-plants` at once, the eye under the pine, ima
 | the last | over 4 s, 10 of them not in 4 s | 0.9 s |
 | their cells, as many times those the eye wants, at the most | 32 (63 plants over twice) | 1 to 2 |
 | missing from an image, whole or in part | not counted | none |
+
+One tree alone, sixty images a second at the most (two runs each, in turn): open 0.51 and 0.54 s after the blow before, 0.36 and 0.47 now; with 100 boxes dug under it 0.77 and
+1.07, then 0.58 and 0.72; among 14 plants cut and 400 boxes dug 2.38 and 2.59, then 1.38 and 1.87. (Before: its long waits set, for its cells to be fine too.)
 
 - **Never coarse.** What takes the place of an object cut is hidden until its cells are at most twice those the eye wants, all its pieces with it (`objects/swaps.rs`); then it is refined to
   the end. Until then the image shows the object as it was: in the terrain's tree at its first cut, by its own bricks after. `SwapWaits::most_s` (1.5 s) is the most it waits; an atlas

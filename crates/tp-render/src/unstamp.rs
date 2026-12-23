@@ -63,8 +63,8 @@ fn instance(rt: &mut crate::tree_lod::TerrainRuntime, o: &Stamped) -> RegionInst
     rt.job.instance_of(&o.id, o.rule, o.seed, o.column, o.position, DQuat::from_xyzw(q[0], q[1], q[2], q[3]), o.dims)
 }
 
-/// How long a scattered object that may leave waits at the most for those that share its nodes (seconds).
-const TOGETHER_S: f32 = 0.5;
+/// How long a scattered object that may leave waits at the most for those that share its nodes (seconds): [`RenderTreeLod::together_s`].
+pub(crate) const TOGETHER_S: f32 = 0.5;
 
 /// The objects of `list` still in the nodes, by groups whose boxes meet, in the order of the list: they leave in one image. No node is made with an object told to
 /// leave: the bushes gone first, their nodes made again took with them what a pine that still waited had there, and the image had it nowhere.
@@ -173,7 +173,7 @@ impl RenderTreeLod {
                 break;
             }
             for i in group {
-                if self.may_leave(&list[i]) && (!waits || list[i].told.elapsed().as_secs_f32() > TOGETHER_S) {
+                if self.may_leave(&list[i]) && (!waits || list[i].told.elapsed().as_secs_f32() > self.together_s) {
                     let (lo, hi) = bricks_of(&list[i].inst);
                     list[i].early = self.edit_queue.waits_within(lo, hi);
                     list[i].edited = Some(self.leave_nodes(&list[i].inst));
