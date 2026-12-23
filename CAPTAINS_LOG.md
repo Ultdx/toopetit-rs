@@ -7438,3 +7438,13 @@ One tree alone, sixty images a second at the most (two runs each, in turn): open
   there: 60 % of it gone for two images. Those whose boxes meet leave in one image once all are ready, for half a second at the most (47 plants: 5.6 ms, once), and what each needs is
   asked for at the first blow, all together (`RenderTreeLod::prepare_to_leave`).
 - Left: leaves are a little duller once they are an object's; and 200 objects cost the view's rays 7 to 12 ms more than the same plants in the terrain's tree.
+
+## A piece is held by what is under its own matter
+
+Three pieces of forty-five were still seen hanging: held by a cell 3.9 cm beside the nearest of theirs, and 0.8 cm lower. A contact is of the body's boxes, a few cells from its matter; the
+support was looked for along the contact's normal, the body's cell too, each up to 4 cm away, on a steep face one on each side.
+
+- **One bears the other.** A piece is held where one of its cells has the support under it: 2 cm aside at the most, 4 cm of air between them.
+- **Told finer, it falls.** A piece with none is told by its matter's own points and woken. Its rest was still counted from before: after one step, not yet moving, the engine put it to sleep
+  again, for good. Its rest is counted from then.
+- Sixteen hoops laid over posts, straight and flaring: held by what is under a leaf (`a_piece_never_lies_on_the_air_in_its_boxes`).

@@ -694,12 +694,25 @@ impl VoxelWorld {
                 Some((x, Mode::Static)) => RestsOn::Object(x),
                 Some(_) => continue,
             };
-            // (the support's cell under the contact, and the body's own over it: a contact is of the body's boxes, a few cells from its matter)
-            let Some(under) = (0..12).map(|k| c.point - c.normal * (0.005 + 0.01 * f64::from(k / 2 * if k & 1 == 0 { 1 } else { -1 }))).find(|p| self.support_under(rests, *p)) else { continue };
+            // (the support's cells about the contact, along its normal, and the body's own over one: a contact is of the body's boxes, a few cells from its matter)
+            let mut under = [None; 12];
+            for (k, u) in (0i32..).zip(under.iter_mut()) {
+                *u = Some(c.point - c.normal * (0.005 + 0.01 * f64::from(k / 2 * if k & 1 == 0 { 1 } else { -1 }))).filter(|p| self.support_under(rests, *p));
+            }
+            if under.iter().all(Option::is_none) {
+                continue;
+            }
+            // (one that bears a cell of the body: under it, 2 cm aside at the most, 4 cm of air between them. Each no farther than that from the contact, on a steep face one
+            // was 4 cm beside the other: a bough hung there, by nothing one could see)
+            let bears = |m: IVec3| {
+                let p = o.position + o.rotation * ((m.as_dvec3() + 0.5) * 0.01);
+                under.iter().flatten().copied().find(|u| (p - u).with_y(0.0).length() <= 0.02 && (-0.005..=0.05).contains(&(p.y - u.y)))
+            };
             let at = (o.rotation.conjugate() * (c.point + c.normal * 0.005 - o.position) * 100.0).floor().as_ivec3();
             let near = |r: i32| {
                 let n = 2 * r + 1;
-                (0..n * n * n).map(|i| at + IVec3::new(i % n, i / n % n, i / (n * n)) - r).filter(|p| o.volume.get(p.x, p.y, p.z) != 0).min_by_key(|p| (*p - at).length_squared())
+                let cells = (0..n * n * n).map(|i| at + IVec3::new(i % n, i / n % n, i / (n * n)) - r).filter(|p| o.volume.get(p.x, p.y, p.z) != 0);
+                cells.filter_map(|p| Some((bears(p)?, p))).min_by_key(|(_, p)| (*p - at).length_squared())
             };
             // (over the contact, along its normal: its matter that lies there, 4 cm at the most, and no more than a cell or two aside where that leans: at the
             // rim of a post, or on a steep face, it is beside it)
@@ -707,12 +720,12 @@ impl VoxelWorld {
             let most = (1.5 / c.normal.with_y(0.0).length().max(1e-6)).min(4.0) as i32;
             let over = || {
                 (0..=most).map(|k| (at.as_dvec3() + up * f64::from(k)).round().as_ivec3()).find_map(|m| {
-                    (0..27).map(|i| m + IVec3::new(i % 3, i / 3 % 3, i / 9) - 1).find(|p| o.volume.get(p.x, p.y, p.z) != 0)
+                    (0..27).map(|i| m + IVec3::new(i % 3, i / 3 % 3, i / 9) - 1).filter(|p| o.volume.get(p.x, p.y, p.z) != 0).find_map(|p| Some((bears(p)?, p)))
                 })
             };
             // (a corner of its boxes, its matter to the side of it or higher: nothing lies there. A bough 4 cm beside a ledge hung 19 cm over the ground on one.
             // Told by its matter already: what touches there, whatever way it lies)
-            let Some(cell) = over().or_else(|| if o.many_boxes { near(2) } else { None }) else {
+            let Some((under, cell)) = over().or_else(|| if o.many_boxes { near(2) } else { None }) else {
                 bare = true;
                 continue;
             };
@@ -742,8 +755,10 @@ impl VoxelWorld {
         self.objects[id].many_boxes = true;
         // (one with no matter left is gone then)
         self.rebuild_body(id);
-        if let Some(b) = self.objects.get(id).and_then(|o| o.body).and_then(|h| self.physics.bodies.get_mut(h)) {
-            b.wake_up(true);
+        if let Some(h) = self.objects.get(id).and_then(|o| o.body) {
+            self.physics.wake_jointed(h);
+            // (its rest counted from now: it had been still for long enough, and slept again after a step, before it had begun to fall)
+            self.physics.hold_jointed_awake(h);
         }
     }
 

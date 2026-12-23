@@ -216,23 +216,31 @@ fn a_piece_saved_in_its_fall_rests_once_loaded() {
 fn a_piece_never_lies_on_the_air_in_its_boxes() {
     let mut wrong = 0;
     // (the last ones flare at 70 degrees: a hoop lies on those where they are as wide as it is, not above, its rim beside them)
-    for (off, r, foot) in [(0.25, 0.03, 0.0), (0.0, 0.40, 0.0), (0.0, 0.43, 0.0), (0.0, 0.46, 0.0), (0.0, 0.47, 0.0), (0.0, 0.475, 0.0), (0.0, 0.30, 0.36), (0.03, 0.33, 0.36), (0.0, 0.35, 0.3), (0.06, 0.2, 0.36)] {
-        let (lo, awake) = hoop_over(off, r, foot);
+    for (off, r, foot) in [(0.25, 0.03, 0.0), (0.0, 0.40, 0.0), (0.0, 0.43, 0.0), (0.0, 0.46, 0.0), (0.0, 0.47, 0.0), (0.0, 0.475, 0.0), (0.0, 0.30, 0.36), (0.03, 0.33, 0.36), (0.0, 0.35, 0.3), (0.06, 0.2, 0.36), (0.02, 0.38, 0.3), (0.05, 0.36, 0.26), (0.08, 0.3, 0.28), (0.04, 0.4, 0.2), (0.1, 0.34, 0.3), (0.0, 0.42, 0.24)] {
+        let (w, id, ground) = hoop_laid(off, r, foot);
+        let (lo, awake) = (w.objects[id].world_aabb().0.y - ground, awake(&w));
         let there = if foot > 0.0 { 1.1 - (0.5 - r) / foot + 0.05 } else { 0.3 };
         println!("a post of {r} m, {foot} wider a metre, {off} m from its middle: the hoop ends {lo:.2} m over the ground ({there:.2} at the most), {awake} awake");
         wrong += usize::from(lo > there || awake > 0);
+        if foot > 0.0 && w.objects[id].mode == Mode::Static {
+            // (what bears it is under one of its leaves: 2 cm aside at the most, within 5 cm)
+            let (o, post) = (&w.objects[id], w.objects.values().find(|o| o.name == "post").unwrap());
+            let leaves = (0..120 * 8 * 120).map(|i| glam::IVec3::new(i % 120, i / 120 % 8, i / 960)).filter(|c| o.volume.get(c.x, c.y, c.z) != 0);
+            let least = leaves
+                .filter_map(|c| {
+                    let p = o.position + o.rotation * ((c.as_dvec3() + 0.5) * 0.01);
+                    let at = ((p - post.position) * 100.0).floor().as_ivec3();
+                    (0..11 * 11 * 7).map(|i| glam::IVec3::new(i % 11 - 5, i / 121 - 6, i / 11 % 11 - 5)).filter(|d| post.volume.get(at.x + d.x, at.y + d.y, at.z + d.z) != 0).map(|d| d.x * d.x + d.z * d.z).min()
+                })
+                .min();
+            println!("    held {:.1} cm aside", least.map_or(f64::NAN, |d| f64::from(d).sqrt()));
+            wrong += usize::from(least.is_none_or(|d| d > 8));
+        }
     }
     assert_eq!(wrong, 0);
 }
 
-/// A hoop over a post of radius `r` at its top, wider by `foot` for each metre down, `off` from its middle: how high over the ground the hoop ends (its lowest),
-/// and the bodies still awake.
-fn hoop_over(off: f64, r: f64, foot: f64) -> (f64, usize) {
-    let (w, id, ground) = hoop_laid(off, r, foot);
-    (w.objects[id].world_aabb().0.y - ground, awake(&w))
-}
-
-/// The world of [`hoop_over`], its hoop, the ground's height.
+/// A hoop laid over a post of radius `r` at its top, wider by `foot` for each metre down, `off` from its middle: its world 15 s later, the hoop, the ground's height.
 fn hoop_laid(off: f64, r: f64, foot: f64) -> (VoxelWorld, ObjectId, f64) {
     let mut w = VoxelWorld::new_empty(Palette::new());
     w.terrain.active_radius_cols = 8;
