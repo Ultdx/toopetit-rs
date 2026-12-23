@@ -228,6 +228,12 @@ fn a_piece_never_lies_on_the_air_in_its_boxes() {
 /// A hoop over a post of radius `r` at its top, wider by `foot` for each metre down, `off` from its middle: how high over the ground the hoop ends (its lowest),
 /// and the bodies still awake.
 fn hoop_over(off: f64, r: f64, foot: f64) -> (f64, usize) {
+    let (w, id, ground) = hoop_laid(off, r, foot);
+    (w.objects[id].world_aabb().0.y - ground, awake(&w))
+}
+
+/// The world of [`hoop_over`], its hoop, the ground's height.
+fn hoop_laid(off: f64, r: f64, foot: f64) -> (VoxelWorld, ObjectId, f64) {
     let mut w = VoxelWorld::new_empty(Palette::new());
     w.terrain.active_radius_cols = 8;
     w.terrain.preload_around(DVec3::ZERO, 0, 400);
@@ -262,8 +268,42 @@ fn hoop_over(off: f64, r: f64, foot: f64) -> (f64, usize) {
     for _ in 0..60 * 15 {
         w.step(FIXED_DT);
     }
-    let lo = w.objects[id].world_aabb().0.y - ground;
-    (lo, awake(&w))
+    (w, id, ground)
+}
+
+/// A piece held by what it touches, not by its lowest cells, saved and loaded: it is held as it was, and matter taken near it does not let it go.
+#[test]
+fn a_piece_held_by_its_side_is_still_held_once_loaded() {
+    let (mut w, id, ground) = hoop_laid(0.0, 0.3, 0.36);
+    let o = &w.objects[id];
+    let (at, on) = (o.position, o.rests_on);
+    assert!(o.mode == Mode::Static && at.y > ground + 0.4 && on.is_some(), "it lies on the post: {:?} at {at}, on {on:?}", o.mode);
+    let saved = w.save_object(id, true).unwrap();
+    let saved: tp_world::saved::ObjectSave = {
+        let bricks = saved.bricks.clone();
+        let told = serde_json::to_vec(&saved).unwrap();
+        tp_world::saved::ObjectSave { bricks, ..serde_json::from_slice(&told).unwrap() }
+    };
+    let rests = saved.rests_on.clone().unwrap();
+    let mut load = |id: ObjectId, saved: &tp_world::saved::ObjectSave| {
+        w.remove_object(id);
+        let id = w.load_object(saved).unwrap();
+        w.load_rests(&[(id, rests.clone())]);
+        (w.supported(id, None), id)
+    };
+    // (an older save, which does not say where: looked for under its lowest cells, where nothing is)
+    let (held, id) = load(id, &tp_world::saved::ObjectSave { feet: Vec::new(), ..saved.clone() });
+    assert!(!held);
+    let (held, id) = load(id, &saved);
+    assert!(held, "held once loaded");
+    w.apply_command(Command::Dig { center: DVec3::new(0.62, ground + 0.02, 0.0), radius_m: 0.1, material: None });
+    // (on the post itself, away from the hoop: what rests on it is looked at)
+    w.apply_command(Command::Dig { center: DVec3::new(0.0, ground + 1.1, 0.0), radius_m: 0.1, material: None });
+    for _ in 0..120 {
+        w.step(FIXED_DT);
+    }
+    let o = &w.objects[id];
+    assert!(o.mode == Mode::Static && o.position.distance(at) < 1e-6, "{:?}, moved by {:.3} m", o.mode, o.position.distance(at));
 }
 
 /// Loose matter poured on a trunk that lies as it fell, at any slant: what stays on it is laid once, and nothing is written any more. (Settled by the trunk's

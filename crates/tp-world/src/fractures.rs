@@ -733,7 +733,7 @@ impl VoxelWorld {
         let count = cells.len();
         let Some(o) = self.objects.get_mut(id) else { return false };
         o.rests_on = Some(rests);
-        o.footprint = Some(crate::supports::Footing { held: vec![true; count], cells, at, count, key });
+        o.footprint = Some(crate::supports::Footing { held: vec![true; count], cells, at, count, key, touched: true });
         self.frozen_here(id)
     }
 

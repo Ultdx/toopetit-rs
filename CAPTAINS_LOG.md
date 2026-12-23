@@ -7390,6 +7390,8 @@ blows through the plants of `test-plants`, 12 m around, fifteen seconds after th
   (at the rim of a post the normal leans: a hoop 2.5 cm beside it hung there).
   Matter within 9 cm any way was enough: a bough of 31,000 cells hung 19 cm over the ground, 4 cm beside a ledge. And it touches by its matter from then on, the outermost cells each way
   by cubes of 16 (`piece_boxes::matter_points`): by the corners of its new boxes a hoop still hung about a stump 4 cm from its rim.
+  Where a piece is held by what it touched is saved with it (`ObjectSave::feet`): looked for again under its lowest cells once loaded, it was held by nothing and fell, one to six
+  pieces a load. A save without it reads as before.
 - **Crumbs.** `VoxelWorld::least_piece`: under that many cells what a cut frees is grains (0: 64 cells, as before). A game that fells trees sets some hundreds.
 - **After a save.** The step a piece was made is not kept, so a piece saved in its fall was looked at by nobody: it is again, until it lies.
 - **Through the ground.** A body at rest half in the ground, let go when what held it went, fell through the world: a point more than 5 cm deep is no contact, and all of them were.

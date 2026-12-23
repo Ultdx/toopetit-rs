@@ -36,6 +36,8 @@ pub struct Footing {
     pub at: Vec<(i32, i32)>,
     pub count: usize,
     pub key: IVec3,
+    /// Told by what its body touched, not by its lowest cells: it can't be made again, a save keeps it.
+    pub touched: bool,
 }
 
 /// Columns of a footprint past which it takes one column in `S` a side (`FOOT_CELLS`).
@@ -259,7 +261,7 @@ impl VoxelWorld {
             let at = bottoms.iter().map(|b| (b[0] + dims.x * b[2], b[1])).collect();
             let held: Vec<bool> = cells.iter().map(|&c| self.support_under(rests, c)).collect();
             let count = held.iter().filter(|h| **h).count();
-            let f = Footing { cells, held, at, count, key: dims };
+            let f = Footing { cells, held, at, count, key: dims, touched: false };
             self.objects[oid].footprint = Some(f);
             return count > 0;
         }

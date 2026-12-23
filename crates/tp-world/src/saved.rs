@@ -13,7 +13,7 @@ use tp_physics::{MountedPart, ObjectId, VehicleControls, VehicleSpec};
 use tp_voxel::{BRICK_CELLS, BrickKey, SparseVolume};
 
 use crate::object::{Mode, ObjectLight, ScatterMark};
-use crate::supports::RestsOn;
+use crate::supports::{Footing, RestsOn};
 use crate::world::VoxelWorld;
 
 /// A world as its scene made it: what a save is the difference to (its objects' names and revisions, its actors, its vehicles, how many
@@ -82,6 +82,9 @@ pub struct ObjectSave {
     pub construction: bool,
     /// What it rests on: the terrain (`""`), an object's name.
     pub rests_on: Option<String>,
+    /// Where it is held, when that is by what it touched and not by its lowest cells: the support's places, its own column and lowest cell over each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feet: Vec<([f64; 3], (i32, i32))>,
     pub cuts: Vec<([f64; 3], [f64; 3])>,
     /// Its lights: place, colour, intensity, radius.
     pub lights: Vec<[f32; 8]>,
@@ -238,6 +241,7 @@ impl VoxelWorld {
             structure: o.structure.is_some(),
             regional: o.regional.is_some(),
             construction: o.regional.as_deref().is_some_and(|r| r.construction),
+            feet: o.footprint.as_ref().filter(|f| f.touched).map_or_else(Vec::new, |f| (0..f.cells.len()).filter(|&i| f.held[i]).map(|i| (f.cells[i].to_array(), f.at[i])).collect()),
             rests_on: o.rests_on.and_then(|r| match r {
                 RestsOn::Terrain => Some(String::new()),
                 RestsOn::Object(s) => self.objects.get(s).map(|s| s.name.clone()),
@@ -306,6 +310,8 @@ impl VoxelWorld {
             (o.label, o.fragment, o.felled, o.chunk, o.deposit) = (s.label.clone(), s.fragment, s.felled, s.chunk, s.deposit);
             // (a piece cut off too, whose step it was made is not kept: looked at again until it lies, or it moved for good)
             o.freed = (s.freed || s.fragment).then_some(0);
+            let (cells, at): (Vec<DVec3>, Vec<(i32, i32)>) = s.feet.iter().map(|(p, at)| (DVec3::from_array(*p), *at)).unzip();
+            o.footprint = (!cells.is_empty()).then(|| Footing { held: vec![true; cells.len()], count: cells.len(), cells, at, key: o.volume.dims, touched: true });
             o.cut_planes = s.cuts.iter().map(|(p, n)| (DVec3::from_array(*p), DVec3::from_array(*n))).collect();
             o.lights = s
                 .lights
@@ -393,7 +399,8 @@ impl VoxelWorld {
             let on = if on.is_empty() { Some(RestsOn::Terrain) } else { by_name.get(on).map(|&o| RestsOn::Object(o)) };
             if let Some(o) = self.objects.get_mut(*oid) {
                 o.rests_on = on;
-                o.footprint = None;
+                // (made again when it is asked for, by its lowest cells; one held by what it touched keeps what it was saved with)
+                o.footprint = o.footprint.take().filter(|f| f.touched);
             }
         }
     }
