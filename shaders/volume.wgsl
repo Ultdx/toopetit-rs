@@ -97,6 +97,11 @@ fn viewZ(q: vec2i) -> f32 {
   let d = textureLoad(sceneDepth, q, 0);
   return select(P.depthFar * P.depthNear / (P.depthFar - d * (P.depthFar - P.depthNear)), 1e5, d >= 1.0);
 }
+// The colour of the light grid's torches: the lights' in it (P.rainbow.w, a byte each from 0 to 2), or a fire's.
+fn torchTint() -> vec3f {
+  if (P.rainbow.w <= 0.0) { return vec3f(1.6, 1.1, 0.55); }
+  let c = u32(P.rainbow.w); return vec3f(f32(c & 255u), f32((c >> 8u) & 255u), f32(c >> 16u)) * (2.0 / 255.0);
+}
 // A light grid at p, no normal: its sky, torches and how far inside its window (gridAt of the view without the cubic read).
 fn volGrid(t: texture_3d<f32>, p: vec3f, lo: vec4f, info: vec4f, wrap: vec4f) -> vec3f {
   let q = (vec3f(P.treeEye.xyz) + P.treeEyeFrac.xyz + (p - P.eye.xyz) * 100.0) / info.w; let rel = q - lo.xyz;
@@ -144,7 +149,7 @@ fn volGrid(t: texture_3d<f32>, p: vec3f, lo: vec4f, info: vec4f, wrap: vec4f) ->
       let m = vec2f(dot(d, P.sunMapU.xyz), dot(d, P.sunMapV.xyz)) / P.sunMapO.w + size * 0.5;
       if (all(m >= vec2f(0.0)) && all(m < vec2f(size))) { lit = select(0.0, 1.0, -dot(d, P.sunMapL.xyz) - P.sunMapO.w <= textureLoad(sunMap, vec2i(m), 0).r); }
     }
-    let base = P.fogColor.xyz * sky + vec3f(1.6, 1.1, 0.55) * torch * torch;
+    let base = P.fogColor.xyz * sky + torchTint() * torch * torch;
     // (the share of the segment's light that reaches the eye, its own fog in front of it counted)
     let k = T * (1.0 - exp(-sigma * ds)) / sigma;
     sum += k * (fog * (base + sun * (lit * P.scattering.x) - fogL) + haze * (base + sun * lit));

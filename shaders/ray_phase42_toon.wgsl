@@ -1367,6 +1367,11 @@ fn gridOcclusion(p: vec3f, n: vec3f) -> f32 {
   full += textureSampleLevel(skyGrid, skySampler, (at + t2) / dims, 0.0).a + textureSampleLevel(skyGrid, skySampler, (at - t2) / dims, 0.0).a;
   return 1.0 - P.skyGridInfo.w * edge * full / 5.0;
 }
+// The colour of the light grid's torches: the lights' in it (P.rainbow.w, a byte each from 0 to 2), or a fire's.
+fn torchTint() -> vec3f {
+  if (P.rainbow.w <= 0.0) { return vec3f(1.6, 1.1, 0.55); }
+  let c = u32(P.rainbow.w); return vec3f(f32(c & 255u), f32((c >> 8u) & 255u), f32(c >> 16u)) * (2.0 / 255.0);
+}
 // Preserve the original window in dark enclosures. Let a wall that
 // receives daylight blend across a wider distance as the eye moves.
 fn distantSkyWeight(radial: f32, sky: f32, edge: f32) -> f32 {
@@ -2118,7 +2123,7 @@ fn lit(position: vec4f) -> FrameOut {
     }
   }
   // (the light grid's torches, the colour of a torch, falling off as the square of what is left of their light)
-  if (gridTorch > 0.0 && hit.id >= 0) { result += lookColor(lookAt(hit.material, hit.id)) * vec3f(1.6, 1.1, 0.55) * toonBand(gridTorch * gridTorch, T.a.y); }
+  if (gridTorch > 0.0 && hit.id >= 0) { result += lookColor(lookAt(hit.material, hit.id)) * torchTint() * toonBand(gridTorch * gridTorch, T.a.y); }
   if (hit.id >= 0) { result += lookColor(lookAt(hit.material, hit.id)) * toonColor(bounce); }
   // (what the second ray met, shaded once for every kind: the mirror's and a polished look's in full sun, the others in the view's)
   var met = vec3f(0.0);

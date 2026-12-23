@@ -3042,6 +3042,21 @@ mod torch_tests {
         assert_eq!(torch_emit(&lamp([0.0; 3]), reach), 0);
     }
 
+    /// Every shader that reads the grid's torches gives them their own colour, whatever the picture's style and whatever they light: the cartoon's, the plants', the grains' and
+    /// the mist's had a fire's for all.
+    #[test]
+    fn every_shader_lights_with_the_lights_colour() {
+        let mut read = 0;
+        for f in std::fs::read_dir(crate::ShaderLibrary::default_dir()).unwrap().map(|f| f.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "wgsl")) {
+            let text = std::fs::read_to_string(&f).unwrap();
+            for line in text.lines().filter(|l| l.contains("vec3f(1.6, 1.1, 0.55)")) {
+                assert!(line.contains("P.rainbow.w <= 0.0"), "{}: {line}", f.display());
+                read += 1;
+            }
+        }
+        assert!(read >= 8, "{read} shaders");
+    }
+
     /// The grid's torches are a fire's colour for a lamp's and a fire's lights, the lights' own for any other: a blue lamp lights blue.
     #[test]
     fn the_grid_lights_with_its_lights_colour() {

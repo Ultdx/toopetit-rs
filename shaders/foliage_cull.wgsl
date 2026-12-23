@@ -110,6 +110,11 @@ fn hash4(x: i32, z: i32, k: u32) -> vec4f {
   h = (h ^ (h >> 13u)) * 3266489917u; let b = h; h = (h ^ (h >> 16u)) * 668265263u; let c = h; h = (h ^ (h >> 15u)) * 2246822519u;
   return vec4f(f32(a >> 8u), f32(b >> 8u), f32(c >> 8u), f32(h >> 8u)) / 16777216.0;
 }
+// The colour of the light grid's torches: the lights' in it (P.rainbow.w, a byte each from 0 to 2), or a fire's.
+fn torchTint() -> vec3f {
+  if (P.rainbow.w <= 0.0) { return vec3f(1.6, 1.1, 0.55); }
+  let c = u32(P.rainbow.w); return vec3f(f32(c & 255u), f32((c >> 8u) & 255u), f32(c >> 16u)) * (2.0 / 255.0);
+}
 // A light grid at p, no normal: its sky, torches and how far inside its window (the volumetric light's).
 fn volGrid(t: texture_3d<f32>, p: vec3f, lo: vec4f, info: vec4f, wrap: vec4f) -> vec3f {
   let q = (vec3f(P.treeEye.xyz) + P.treeEyeFrac.xyz + (p - P.eye.xyz) * 100.0) / info.w; let rel = q - lo.xyz;
@@ -198,7 +203,7 @@ fn turn(v: vec3f, q: vec4f) -> vec3f { let t = 2.0 * cross(q.xyz, v); return v +
       let inner = 1.0 - H1.z * smoothstep(0.0, 150.0, A2.w);
       let sunL = P.sunColor.xyz * lit * (0.3 + 0.7 * max(dot(wayW, P.sunDir.xyz), 0.0));
       let skyL = P.skyLight.xyz * sky * (0.65 + 0.35 * max(wayW.y, 0.0));
-      let light = (sunL + skyL + vec3f(1.6, 1.1, 0.55) * torch * torch) * inner * (0.9 + 0.2 * r.z) * (0.92 + 0.16 * A3.w);
+      let light = (sunL + skyL + torchTint() * torch * torch) * inner * (0.9 + 0.2 * r.z) * (0.92 + 0.16 * A3.w);
       let into = max(dot(m0 / max(d, 1e-3), P.sunDir.xyz), 0.0);
       let back = select(0.0, S0.w * 0.8 * lit * into * into * into, P.sunDir.y > 0.0);
       // (the wind at its tip, a frond's own flutter over the gusts: its frequency a whole number of turns in the 1 000 s its time wraps at)

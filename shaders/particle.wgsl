@@ -91,6 +91,11 @@ fn grainAt(a0: vec4f, a1: vec4f, now: f32) -> vec3f {
   let tau = max(0.0, (now - a0.w) / 60.0);
   return a0.xyz + select(a1.xyz * tau + vec3f(0.0, -4.905, 0.0) * tau * tau, vec3f(0.0), a1.w > 0.5);
 }
+// The colour of the light grid's torches: the lights' in it (P.rainbow.w, a byte each from 0 to 2), or a fire's.
+fn torchTint() -> vec3f {
+  if (P.rainbow.w <= 0.0) { return vec3f(1.6, 1.1, 0.55); }
+  let c = u32(P.rainbow.w); return vec3f(f32(c & 255u), f32((c >> 8u) & 255u), f32(c >> 16u)) * (2.0 / 255.0);
+}
 @vertex fn vs(@builtin(instance_index) k: u32, @location(0) corner: vec3f, @location(1) normal: vec3f, @location(2) a0: vec4f, @location(3) a1: vec4f, @location(4) a2: vec4f) -> Particle {
   let now = V.now.x; let left = (a2.x - now) / 60.0;
   let s = select(0.0, a2.z * 0.01 * clamp(left / 0.25, 0.0, 1.0), left > 0.0);
@@ -116,7 +121,7 @@ fn grainAt(a0: vec4f, a1: vec4f, now: f32) -> vec3f {
   let shade = textureLoad(shading, vec2i(i32(k % 256u), i32(k / 256u)), 0);
   var light = P.sunColor.xyz * (max(0.0, dot(normal, P.sunDir.xyz)) + 0.12) * seen.x + P.skyLight.xyz * (0.75 + 0.25 * normal.y) * (0.15 + 0.85 * seen.y) + vec3f(P.lighting.x);
   // (the light grids, P.skyGridLo.w > 0: no floor nor least light, black where nothing reaches; the torches' light (z))
-  if (P.skyGridLo.w > 0.0) { light = P.sunColor.xyz * max(0.0, dot(normal, P.sunDir.xyz)) * seen.x + P.skyLight.xyz * (0.75 + 0.25 * normal.y) * seen.y + vec3f(1.6, 1.1, 0.55) * shade.z * shade.z; }
+  if (P.skyGridLo.w > 0.0) { light = P.sunColor.xyz * max(0.0, dot(normal, P.sunDir.xyz)) * seen.x + P.skyLight.xyz * (0.75 + 0.25 * normal.y) * seen.y + torchTint() * shade.z * shade.z; }
   for (var i = 0; i < 16; i++) {
     if (i >= P.lightCount) { break; }
     let L = P.lightPos[i].xyz - w; let d = length(L); let a = clamp(1.0 - d / P.lightPos[i].w, 0.0, 1.0);

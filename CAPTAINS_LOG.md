@@ -7596,3 +7596,9 @@ An audit's list of what is seen in a game, each looked at first, then a test tha
 - **A great fall one goes through.** Past 6,000 grains in the air, what a fracture leaves is laid at once, and the columns it was written in were not told (invariant 12): bodies went through it.
 - **A full graphics memory.** A brick the card has no room for was given a row all the same and showed another's cells, unless the engine shared the memory out by itself. It waits, its parent
   drawn, and comes when others leave. The memory is no longer sent whole to the card each time it cannot grow.
+
+## A lamp's own colour in every style
+
+The light grids' torches have the colour of the lights in them since 18/12 (`P.rainbow.w`, `torchTint`), in four of the shaders that read them. The cartoon's, the plants near the eye's
+(`foliage_cull`), the grains' (`particle`) and the mist's (`volume`) still had a fire's: a blue lamp lit them orange. They read it now; a fire's and a lamp's own are as before.
+Test: `every_shader_lights_with_the_lights_colour` (the text of each shader: that colour is told in `torchTint` alone).
