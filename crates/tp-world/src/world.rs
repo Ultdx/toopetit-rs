@@ -1955,16 +1955,7 @@ impl VoxelWorld {
                 }
                 let oid = self.add_object(name.clone(), mode, vol, origin, rotation);
                 if undo != UndoMode::None {
-                    let tx_id = self.transactions.allocate_id();
-                    self.transactions.push(TransactionEntry {
-                        id: tx_id,
-                        label: format!("create-structure:{name}"),
-                        deltas: Vec::new(),
-                        created_object: Some(oid),
-                        slice: None,
-                        objects: None,
-                        bytes: 0,
-                    });
+                    self.note_objects(&format!("create-structure:{name}"), crate::transactions::ObjectsEdit { there: vec![oid], gone: Vec::new() }, undo);
                 }
                 CommandOutcome::Spawned(oid)
             }
@@ -2413,7 +2404,7 @@ impl VoxelWorld {
                 (n, deltas, taken, col.y_min_cm)
             };
             for (&key, (n, parts, taken, base)) in keys.iter().zip(self.terrain.each_column(&keys, cut)) {
-                deltas.extend(parts);
+                deltas.extend(parts.into_iter().map(|d| crate::transactions::BrickDelta { base, ..d }));
                 self.terrain_taken.append(taken, IVec3::new(key.0 * side, base, key.1 * side));
                 if n > 0 {
                     report.cells_changed += n;
@@ -2431,7 +2422,6 @@ impl VoxelWorld {
                 id: tx_id,
                 label: "modify-volume".into(),
                 deltas,
-                created_object: None,
                 slice: None,
                 objects: None,
                 bytes: 0,
@@ -2445,6 +2435,7 @@ impl VoxelWorld {
         let Some(entry) = self.transactions.pop_undo_of(&player) else {
             return CommandOutcome::Refused("Nothing to undo".into());
         };
+        self.load_edited(&entry);
         if mode == UndoMode::Strict {
             for d in &entry.deltas {
                 let cur_rev = match d.target {
@@ -2474,9 +2465,6 @@ impl VoxelWorld {
                 return CommandOutcome::Refused("The slice can't be undone: one of its pieces has changed".into());
             }
         }
-        if let Some(created) = entry.created_object {
-            self.remove_object(created);
-        }
         for d in entry.deltas.iter().rev() {
             match d.target {
                 TargetVolume::Object(oid) => {
@@ -2488,9 +2476,9 @@ impl VoxelWorld {
                     }
                 }
                 TargetVolume::Column(cx, cz) => {
-                    if let Some(col) = self.terrain.columns.get_mut(&(cx, cz)) {
-                        d.before.put_back(&d.after, col.volume_mut(), d.key);
-                        let [bx, by, bz] = d.key.coords();
+                    if let Some((col, key)) = self.terrain.columns.get_mut(&(cx, cz)).and_then(|c| d.key_in(c.y_min_cm, c.volume.dims.y).map(|k| (c, k))) {
+                        d.before.put_back(&d.after, col.volume_mut(), key);
+                        let [bx, by, bz] = key.coords();
                         let at = col.world_origin() + DVec3::new(bx as f64 + 0.5, by as f64 + 0.5, bz as f64 + 0.5) * 0.16;
                         self.terrain.mark_written((cx, cz));
                         self.note_water_edit(at, 0.18);
@@ -2504,6 +2492,16 @@ impl VoxelWorld {
         }
         self.transactions.push_redo(entry);
         CommandOutcome::Undone(id)
+    }
+
+    /// The columns an edit changed loaded again, with what was dug in them since: far from where the player is they had left, and the edit
+    /// was told as taken back while the hole stayed.
+    fn load_edited(&mut self, entry: &TransactionEntry) {
+        let mut keys: Vec<(i32, i32)> = entry.deltas.iter().filter_map(|d| if let TargetVolume::Column(x, z) = d.target { Some((x, z)) } else { None }).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        keys.retain(|k| !self.terrain.columns.contains_key(k));
+        self.terrain.ensure_columns(&keys, self.tick);
     }
 
     fn redo(&mut self) -> CommandOutcome {
@@ -2526,6 +2524,7 @@ impl VoxelWorld {
                 Err(why) => CommandOutcome::Refused(why.into()),
             };
         }
+        self.load_edited(&entry);
         for d in &entry.deltas {
             match d.target {
                 TargetVolume::Object(oid) => {
@@ -2537,9 +2536,9 @@ impl VoxelWorld {
                     }
                 }
                 TargetVolume::Column(cx, cz) => {
-                    if let Some(col) = self.terrain.columns.get_mut(&(cx, cz)) {
-                        d.after.put_back(&d.before, col.volume_mut(), d.key);
-                        let [bx, by, bz] = d.key.coords();
+                    if let Some((col, key)) = self.terrain.columns.get_mut(&(cx, cz)).and_then(|c| d.key_in(c.y_min_cm, c.volume.dims.y).map(|k| (c, k))) {
+                        d.after.put_back(&d.before, col.volume_mut(), key);
+                        let [bx, by, bz] = key.coords();
                         let at = col.world_origin() + DVec3::new(bx as f64 + 0.5, by as f64 + 0.5, bz as f64 + 0.5) * 0.16;
                         self.terrain.mark_written((cx, cz));
                         self.note_water_edit(at, 0.18);

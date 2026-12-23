@@ -7579,3 +7579,11 @@ boxes, met thirty boxes of leaves it went through, and each leaf met had the slo
 - **Saves.** A save writes what changed since the last one. One its store could not write (a full disk) was held as written: what had changed then was missing from the file for good.
   The store now writes nothing after a failure until it is asked, `WorldSaver` then writes all of the world again and says why (`trouble`), and the last save, as a game or a server
   closes, is tried twice. What each file holds is as before. `crates/tp-net/tests/save_failed.rs`, with the store on its thread and without.
+
+## What a player saw go wrong
+
+An audit's list of what is seen in a game, each looked at first, then a test that failed. All seven were true (`tests/mends.rs` for five of them).
+
+- **An edit taken back far from it.** Its columns had left: told as undone, the hole stayed. They are loaded again first, and each brick is found where its column stands now (a column may
+  come back over another base). In `Strict` mode it is still refused, its column counted anew.
+- **A block made again.** Undone, `AddBlock` was forgotten: its redo made nothing. It is kept as any object placed is.

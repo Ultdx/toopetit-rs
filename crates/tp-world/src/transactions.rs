@@ -92,9 +92,20 @@ pub enum TargetVolume {
 pub struct BrickDelta {
     pub target: TargetVolume,
     pub key: BrickKey,
+    /// The base (voxels from the terrain's origin) of the column `key` counts from: one that left comes back over another, sometimes.
+    pub base: i32,
     pub before: BrickState,
     pub after: BrickState,
     pub expected_revision_after: u64,
+}
+
+impl BrickDelta {
+    /// Its brick in its column as it stands now, over `base` and `height` voxels high; `None` when it goes no more so far.
+    pub(crate) fn key_in(&self, base: i32, height: i32) -> Option<BrickKey> {
+        let [x, y, z] = self.key.coords();
+        let y = y as i32 + (self.base - base).div_euclid(16);
+        (y >= 0 && y * 16 < height).then(|| BrickKey::new(x, y as u32, z))
+    }
 }
 
 /// Reversible transaction log entry.
@@ -103,7 +114,6 @@ pub struct TransactionEntry {
     pub id: u64,
     pub label: String,
     pub deltas: Vec<BrickDelta>,
-    pub created_object: Option<ObjectId>,
     /// A slice's: what it parted.
     pub slice: Option<Box<crate::cut_body::SliceUndo>>,
     /// Objects put down together, or taken out.
@@ -164,6 +174,7 @@ impl TransactionLog {
                 if layers > 0 {
                     let [x, y, z] = d.key.coords();
                     d.key = BrickKey::new(x, y + layers, z);
+                    d.base -= layers as i32 * 16;
                 }
                 if d.expected_revision_after == revision_before {
                     d.expected_revision_after = revision_after;
@@ -516,6 +527,7 @@ pub fn apply_shape_to_volume(
                     changed += brick_changed;
                     if let (Some(ref mut out), Some(b_state)) = (deltas.as_mut(), before) {
                         out.push(BrickDelta {
+                            base: 0,
                             target,
                             key,
                             before: b_state,

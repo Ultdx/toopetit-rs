@@ -413,7 +413,7 @@ impl VoxelWorld {
                 Some(c) => v.replace_brick_cells(key, c, None),
                 None => v.replace_brick_uniform(key, 0),
             }
-            deltas.push(BrickDelta { target: TargetVolume::Object(oid), key, before, after: BrickState::capture(v, key), expected_revision_after: 0 });
+            deltas.push(BrickDelta { target: TargetVolume::Object(oid), key, base: 0, before, after: BrickState::capture(v, key), expected_revision_after: 0 });
         }
         // (cut free: damped as rubble once it lies, `damp_rubble`. Not felled: with their crowns' airy boxes left out, as a felled tree's, a
         // tree's halves lay on their trunks and rolled three times as far)
@@ -463,6 +463,6 @@ impl VoxelWorld {
         undo.parts = report.pieces.iter().filter_map(|&id| Some((id, self.objects.get(id)?.volume.solid_count))).collect();
         let revision = self.objects.get(oid).map_or(0, |o| o.revision);
         deltas.iter_mut().for_each(|d| d.expected_revision_after = revision);
-        Ok((report, TransactionEntry { id: 0, label: "slice".into(), deltas, created_object: None, slice: Some(Box::new(undo)), objects: None, bytes: 0 }))
+        Ok((report, TransactionEntry { id: 0, label: "slice".into(), deltas, slice: Some(Box::new(undo)), objects: None, bytes: 0 }))
     }
 }

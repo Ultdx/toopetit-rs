@@ -115,14 +115,14 @@ impl VoxelWorld {
         VoxelObject { body: None, damped: None, rest_at: None, rest_tried: None, ..o }
     }
 
-    fn note_objects(&mut self, label: &str, edit: ObjectsEdit, undo: UndoMode) {
+    pub(crate) fn note_objects(&mut self, label: &str, edit: ObjectsEdit, undo: UndoMode) {
         if undo == UndoMode::None {
             return;
         }
         // (what it keeps alive: the cells of the objects taken out)
         let bytes = edit.gone.iter().map(|o| 4096 * o.volume.bricks.len() + 256).sum();
         let id = self.transactions.allocate_id();
-        self.transactions.push(TransactionEntry { id, label: label.into(), deltas: Vec::new(), created_object: None, slice: None, objects: Some(Box::new(edit)), bytes });
+        self.transactions.push(TransactionEntry { id, label: label.into(), deltas: Vec::new(), slice: None, objects: Some(Box::new(edit)), bytes });
     }
 
     /// An edit of whole objects the other way: those it left taken out, those it took out put back; what undoes that again.
