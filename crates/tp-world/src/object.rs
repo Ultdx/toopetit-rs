@@ -124,6 +124,8 @@ pub struct VoxelObject {
     /// where solid matter satisfies `(x - point) · outward_normal <= 0`. Used to clip Rapier colliders
     /// flush to angled cut faces so sliced pieces never overhang or jitter against each other.
     pub cut_planes: Vec<(DVec3, DVec3)>,
+    /// What a cut left lay on a corner of its boxes, none of its matter there: its body is of many (`piece_boxes.rs`).
+    pub(crate) many_boxes: bool,
     pub lights: Vec<ObjectLight>,
     pub anchors: Vec<ObjectAnchor>,
 }
@@ -177,6 +179,7 @@ impl VoxelObject {
             soft: None,
             regional: None,
             cut_planes: Vec::new(),
+            many_boxes: false,
             lights: Vec::new(),
             anchors: Vec::new(),
         }

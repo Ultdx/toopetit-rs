@@ -12,13 +12,17 @@ const WOOD: usize = 24;
 const BARE: usize = 48;
 const LEAVES: usize = 6;
 
-/// `shapes` as few boxes, their mass, its middle and its inertia kept.
-pub(crate) fn few_boxes(shapes: Vec<Shape>) -> Vec<Shape> {
+/// How many times as many for a piece that lay on a corner of them, none of its matter there: held in the air by a box of leaves half a metre from the next leaf.
+const MANY: usize = 8;
+
+/// `shapes` as few boxes, their mass, its middle and its inertia kept. `few`: or [`MANY`] times as many.
+pub(crate) fn few_boxes(shapes: Vec<Shape>, few: bool) -> Vec<Shape> {
+    let most = |n: usize| if few { n } else { MANY * n };
     let (airy, solid): (Vec<Shape>, Vec<Shape>) = shapes.into_iter().partition(|s| airy_box(s.mass, s.min, s.max));
     if solid.is_empty() {
-        return gather(airy, LEAVES);
+        return gather(airy, most(LEAVES));
     }
-    let mut out = gather(solid, if airy.is_empty() { BARE } else { WOOD });
+    let mut out = gather(solid, most(if airy.is_empty() { BARE } else { WOOD }));
     for a in airy {
         let near = |s: &Shape| (s.com - a.com).length_squared();
         if let Some(s) = out.iter_mut().min_by(|x, y| near(x).total_cmp(&near(y))) {
@@ -111,18 +115,18 @@ mod tests {
         let sum = |l: &[Shape]| l.iter().map(|s| s.mass).sum::<f64>();
         let whole = |l: &[Shape]| l[1..].iter().fold(l[0].clone(), |a, s| joined(&a, s));
         let all: Vec<Shape> = wood.iter().chain(&tufts).cloned().collect();
-        let few = few_boxes(all.clone());
+        let few = few_boxes(all.clone(), true);
         assert!((2..=WOOD).contains(&few.len()), "{} boxes", few.len());
         assert!((sum(&few) - sum(&all)).abs() < 1e-9);
         let (a, b) = (whole(&all), whole(&few));
         assert!(a.com.distance(b.com) < 1e-9 && a.inertia.distance(b.inertia) < 1e-9 * a.inertia.length());
         assert_eq!((b.min, b.max), (IVec3::ZERO, IVec3::new(320, 47, 8)), "about its wood");
-        let few = few_boxes(tufts.clone());
+        let few = few_boxes(tufts.clone(), true);
         assert!((1..=LEAVES).contains(&few.len()) && (sum(&few) - sum(&tufts)).abs() < 1e-9, "{} boxes", few.len());
-        assert_eq!(few_boxes(wood[..5].to_vec()).len(), 5, "few already: as they are");
+        assert_eq!(few_boxes(wood[..5].to_vec(), true).len(), 5, "few already: as they are");
         // (a slanted bough: its boxes stay by its wood, in less than three times its room)
         let slanted: Vec<Shape> = (0..120).map(|k| cube(IVec3::new(4 * k, 3 * k, k), 8, 600.0)).chain(tufts).collect();
-        let few = few_boxes(slanted);
+        let few = few_boxes(slanted, true);
         let room: i64 = few.iter().map(|s| (s.max - s.min).as_i64vec3().element_product()).sum();
         assert!(few.len() <= WOOD && room < 3 * 120 * 512, "{} boxes, {room}", few.len());
     }

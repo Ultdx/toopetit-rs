@@ -686,6 +686,7 @@ impl VoxelWorld {
         let Some(o) = self.objects.get(id).filter(|o| o.broken_of.is_none()) else { return false };
         let Some(last) = o.body.and_then(|h| self.physics.contacts.last.get(&h)) else { return false };
         let mut on: Vec<(RestsOn, Vec<(DVec3, (i32, i32))>)> = Vec::new();
+        let mut bare = false;
         for c in last.samples.iter().filter(|c| c.normal.y > UP) {
             // (a column of the terrain is told by an id of its own, no object's)
             let rests = match c.object.and_then(|x| self.objects.get(x).map(|o| (x, o.mode))) {
@@ -700,14 +701,23 @@ impl VoxelWorld {
                 let n = 2 * r + 1;
                 (0..n * n * n).map(|i| at + IVec3::new(i % n, i / n % n, i / (n * n)) - r).filter(|p| o.volume.get(p.x, p.y, p.z) != 0).min_by_key(|p| (*p - at).length_squared())
             };
-            let cell = near(2).or_else(|| near(9)).unwrap_or(at.clamp(IVec3::ZERO, o.volume.dims - 1));
+            // (a corner of its boxes, none of its matter within 9 cm: nothing lies there)
+            let Some(cell) = near(2).or_else(|| near(9)) else {
+                bare = true;
+                continue;
+            };
             let held = (under, (cell.x + o.volume.dims.x * cell.z, cell.y));
             match on.iter_mut().find(|e| e.0 == rests) {
                 Some(e) => e.1.push(held),
                 None => on.push((rests, vec![held])),
             }
         }
-        let Some((rests, held)) = on.into_iter().max_by_key(|e| e.1.len()) else { return false };
+        let Some((rests, held)) = on.into_iter().max_by_key(|e| e.1.len()) else {
+            if bare && !o.many_boxes {
+                self.told_finer(id);
+            }
+            return false;
+        };
         let key = o.volume.dims;
         let (cells, at): (Vec<DVec3>, Vec<(i32, i32)>) = held.into_iter().unzip();
         let count = cells.len();
@@ -715,6 +725,16 @@ impl VoxelWorld {
         o.rests_on = Some(rests);
         o.footprint = Some(crate::supports::Footing { held: vec![true; count], cells, at, count, key });
         self.frozen_here(id)
+    }
+
+    /// The body of a piece that lay on the corners of its boxes alone made of more of them: it falls on until its matter lies on something.
+    fn told_finer(&mut self, id: ObjectId) {
+        self.objects[id].many_boxes = true;
+        // (one with no matter left is gone then)
+        self.rebuild_body(id);
+        if let Some(b) = self.objects.get(id).and_then(|o| o.body).and_then(|h| self.physics.bodies.get_mut(h)) {
+            b.wake_up(true);
+        }
     }
 
     /// A body whose support is known, static matter from here on.

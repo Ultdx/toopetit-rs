@@ -7368,12 +7368,12 @@ blows through the plants of `test-plants`, 12 m around, fifteen seconds after th
 
 | Six blows | Before | Now |
 | --- | --- | --- |
-| parts nothing holds | 7,629 (270,000 cells, up to 2.8 m up) | 173 (293 cells: crumbs of 9 at most) |
+| parts nothing holds | 7,629 (270,000 cells, up to 2.8 m up) | 173 to 310 (300 to 540 cells: crumbs of 9 at most) |
 | bodies awake at the end | 5 crumbs, the rest hung | 0 |
 | boxes of a body | up to 574 | 24 (48 without leaves) |
-| step while they fall, its mean over a second | | 1.7 to 5.8 ms |
+| step while they fall, its mean (three runs, machine shared) | | 2.4 to 4.1 ms |
 | step once calm | | 0.2 to 0.3 ms |
-| longest step at a blow (busy machine) | 145 ms | 26 to 71 ms, for ten times the bodies |
+| longest step at a blow (busy machine) | 145 ms | 66 to 80 ms, for ten times the bodies |
 
 - **What hung.** A part cut off that lies within 5 cells of what stands is held by it (a roof on its walls). A pine's needles are drawn apart from their twigs and join
   nothing: 285 of the 290 boughs kept in the air lay on such needles. `loose_parts.rs` tells them: they bear nothing, and go with the branch they are nearest to.
@@ -7386,6 +7386,7 @@ blows through the plants of `test-plants`, 12 m around, fifteen seconds after th
 - **Boxes, then.** Fewer bodies, each of up to 574 boxes, cost a game as much as many small ones (24 ms a step for 46 bodies of 4,730 boxes). `piece_boxes.rs`: what a cut left has
   24 boxes at most about its wood, 48 where it has no leaves, 6 where it is leaves alone; its leaves weigh and hold nothing. Boxes are joined two by two, the two whose common
   box adds the least room first: gathered by the cubes of a grid, a slanted bough's stood 40 cm out of its wood, where a ray met them.
+  A piece that would lie on a corner of its boxes, none of its matter within 9 cm, takes eight times as many and falls on (`told_finer`).
 - **Crumbs.** `VoxelWorld::least_piece`: under that many cells what a cut frees is grains (0: 64 cells, as before). A game that fells trees sets some hundreds.
 - **After a save.** The step a piece was made is not kept, so a piece saved in its fall was looked at by nobody: it is again, until it lies.
 - **Through the ground.** A body at rest half in the ground, let go when what held it went, fell through the world: a point more than 5 cm deep is no contact, and all of them were.

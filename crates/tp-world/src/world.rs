@@ -187,13 +187,13 @@ pub(crate) struct BoxesOf {
     scale: f64,
     felled: bool,
     vehicle: bool,
-    /// What a cut left (`piece_boxes.rs`).
-    few: bool,
+    /// What a cut left (`piece_boxes.rs`): its boxes few, or not so few (`many_boxes`).
+    few: Option<bool>,
 }
 
 impl BoxesOf {
     pub(crate) fn new(o: &VoxelObject) -> Self {
-        Self { volume: Arc::clone(&o.volume), scale: o.density_scale, felled: o.felled, vehicle: o.vehicle_id.is_some(), few: o.felled || o.fragment && o.broken_of.is_none() }
+        Self { volume: Arc::clone(&o.volume), scale: o.density_scale, felled: o.felled, vehicle: o.vehicle_id.is_some(), few: (o.felled || o.fragment && o.broken_of.is_none()).then_some(!o.many_boxes) }
     }
 
     pub(crate) fn read(&self, palette: &Palette, boxes: usize, hint: i32) -> Vec<tp_voxel::Shape> {
@@ -211,7 +211,10 @@ impl BoxesOf {
         } else {
             chunk_shapes(v, IVec3::ZERO, v.dims, boxes, &mass_fn, hint).shapes
         };
-        if self.few { crate::piece_boxes::few_boxes(shapes) } else { shapes }
+        match self.few {
+            Some(few) => crate::piece_boxes::few_boxes(shapes, few),
+            None => shapes,
+        }
     }
 }
 
