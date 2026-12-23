@@ -7593,3 +7593,4 @@ An audit's list of what is seen in a game, each looked at first, then a test tha
   stayed. It breaks where the body goes through (`struck.rs`, the oracle's rule: 15 cm about it and more with the blow's energy, 2 m at most), its shards thrown, the body slowed by what it
   takes along. A plant's boughs let it through as they are.
 - **A hand twice as strong.** The pull of what is held was applied by the world's step, then by the physics': twice `max_force`. Once now: a game that was tuned on it may want twice the force.
+- **A great fall one goes through.** Past 6,000 grains in the air, what a fracture leaves is laid at once, and the columns it was written in were not told (invariant 12): bodies went through it.

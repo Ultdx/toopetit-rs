@@ -826,8 +826,14 @@ impl VoxelWorld {
                 lumps += 1;
             }
         }
+        // (what was laid at once, the grains having no room: the static matter told of it, or bodies went through it)
+        let written = std::mem::take(&mut host.written_cols);
         let grown = std::mem::take(&mut host.grown);
+        drop(host);
         self.granular = g;
+        for key in written {
+            self.terrain.mark_written(key);
+        }
         for c in grown {
             self.transactions.shift_column(c.key.0, c.key.1, c.layers_below, c.revision_before, c.revision_after);
         }
@@ -1002,5 +1008,46 @@ impl VoxelWorld {
         let mut r = Mulberry32::new((self.tick as i32).wrapping_mul(17) ^ slotmap::Key::data(&oid).as_ffi() as i32);
         let spin = DVec3::new(r.next_f64() - 0.5, r.next_f64() - 0.5, r.next_f64() - 0.5) * 6.0;
         self.relaunch_chunk(oid, d * speed, spin);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The grains having no room, what a fracture leaves small is laid at once: the static matter has it, or bodies went through it.
+    #[test]
+    fn what_a_great_fall_lays_is_met() {
+        let mut w = VoxelWorld::new_empty(tp_voxel::Palette::new());
+        w.terrain.active_radius_cols = 8;
+        w.terrain.preload_around(DVec3::ZERO, 0, 400);
+        let ground = w.terrain.ground_height_m(0.0, 0.0);
+        let gravel = w.palette.material_index("gravel").unwrap();
+        // (as many grains as there is room for, in the air for a while)
+        for n in 0..tp_physics::MAX_GRAINS as i32 {
+            let at = DVec3::new(f64::from(n % 40) * 0.2 - 4.0, ground + 60.0 + f64::from(n / 1600) * 0.3, f64::from(n / 40 % 40) * 0.2 - 4.0);
+            w.granular.spawn_grain(at, DVec3::ZERO, w.tick, gravel, 1, 0);
+        }
+        w.fractures.lumps.push_back(Lumps {
+            parent: GrainParentOf { position: DVec3::new(-0.32, ground + 0.3, -0.32), rotation: DQuat::IDENTITY, velocity: DVec3::ZERO },
+            bricks: (0..64).map(|i| (BrickKey::new(i % 4, i / 16, i / 4 % 4), None, gravel)).collect(),
+            next: 0,
+            count: 0,
+            blast: None,
+            sides: Sides::default(),
+            free: DVec3::Y,
+            rng: Mulberry32::new(1),
+        });
+        w.refresh_statics();
+        for _ in 0..60 {
+            w.step(crate::FIXED_DT);
+            w.refresh_statics();
+            assert_eq!(w.static_view_problem(), None);
+        }
+        let from = DVec3::new(0.0, ground + 3.0, 0.0);
+        let mut c = w.static_matter.cursor();
+        c.prepare(from - DVec3::Y * 4.0, from, true, |_| false, false);
+        let laid = c.ray(from, DVec3::NEG_Y, 4.0, false).expect("the ground, or what lies on it");
+        assert!(3.0 - laid.t > 0.05, "{:.2} m of it lies there", 3.0 - laid.t);
     }
 }
