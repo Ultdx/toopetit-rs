@@ -106,21 +106,24 @@ pub fn volume_parts(v: &SparseVolume, key: BrickKey, memo: &mut PartsMemo) -> Op
     p
 }
 
-/// `f` of each of `items` on every thread (one on the web), in their order.
-pub(crate) fn on_threads<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
+/// `f` of each of `items` on every thread (one on the web), `least` at a time, in their order.
+pub fn on_threads<T: Sync, R: Send>(items: &[T], least: usize, f: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         use rayon::prelude::*;
-        items.par_iter().with_min_len(8).map(f).collect()
+        items.par_iter().with_min_len(least).map(f).collect()
     }
     #[cfg(target_arch = "wasm32")]
-    items.iter().map(f).collect()
+    {
+        let _ = least;
+        items.iter().map(f).collect()
+    }
 }
 
 /// The parts of every brick of `v`, read on every thread.
-pub(crate) fn read_parts(v: &SparseVolume) -> PartsMemo {
+pub fn read_parts(v: &SparseVolume) -> PartsMemo {
     let bricks: Vec<_> = v.bricks.iter().collect();
-    let parts = on_threads(&bricks, |(_, b)| Arc::new(brick_parts(&b.cells)));
+    let parts = on_threads(&bricks, 8, |(_, b)| Arc::new(brick_parts(&b.cells)));
     let mut memo: PartsMemo = bricks.iter().zip(parts).map(|((k, _), p)| (k.0, Some(p))).collect();
     memo.extend(v.uniform.iter().filter(|e| *e.1 != 0).map(|e| (e.0.0, Some(full_parts()))));
     memo
@@ -133,7 +136,7 @@ pub fn node_of(key: BrickKey, label: u16) -> u64 {
 }
 
 #[inline]
-fn split(node: u64) -> (BrickKey, u16) {
+pub fn split(node: u64) -> (BrickKey, u16) {
     (BrickKey((node / 65536) as u32), (node % 65536) as u16)
 }
 
@@ -222,23 +225,39 @@ impl<'a> PartSearch<'a> {
         a.nodes.extend_from_slice(&b.nodes);
     }
 
+    /// The parts the sides left open have reached, once the search has run.
+    pub fn open_nodes(&self) -> impl Iterator<Item = u64> + '_ {
+        let open = self.searches.iter().enumerate().filter(|(i, s)| self.parent[*i] == *i && !s.done).map(|(_, s)| s);
+        open.flat_map(|s| s.nodes.iter().chain(&s.queue[s.head..]).copied())
+    }
+
     /// The search to its end (`step()`): its closed pieces and the sides left open.
     pub fn run(&mut self) -> PartIslands {
         let v = self.volume;
         let ex = (v.dims.x + 15) >> 4;
         let ey = (v.dims.y + 15) >> 4;
         let ez = (v.dims.z + 15) >> 4;
+        // (the bricks last read: a cut's cells come side by side)
+        let mut near: [(u32, Option<Arc<BrickParts>>); 8] = std::array::from_fn(|_| (u32::MAX, None));
+        let mut last = u64::MAX;
         for r in 0..self.seeds.len() {
             let s = self.seeds[r];
             for d in AROUND {
                 let p = s + d;
-                if v.get(p.x, p.y, p.z) == 0 {
+                if p.cmplt(IVec3::ZERO).any() || p.cmpge(v.dims).any() {
                     continue;
                 }
                 let key = BrickKey::from_voxel(p.x, p.y, p.z);
-                let parts = volume_parts(v, key, &mut self.memo).expect("a cell with matter has its brick");
-                let label = parts.labels[((p.x & 15) + 16 * (p.y & 15) + 256 * (p.z & 15)) as usize];
-                self.reach(None, node_of(key, label));
+                let slot = &mut near[((key.0 ^ (key.0 >> 10) ^ (key.0 >> 20)) & 7) as usize];
+                if slot.0 != key.0 {
+                    *slot = (key.0, volume_parts(v, key, &mut self.memo));
+                }
+                let label = slot.1.as_ref().map_or(0, |b| b.labels[((p.x & 15) + 16 * (p.y & 15) + 256 * (p.z & 15)) as usize]);
+                let node = node_of(key, label);
+                if label != 0 && node != last {
+                    last = node;
+                    self.reach(None, node);
+                }
             }
         }
         let mut active: Vec<usize> = (0..self.searches.len()).collect();
@@ -420,6 +439,32 @@ pub fn part_piece(v: &SparseVolume, nodes: &[u64], memo: &mut PartsMemo) -> Part
     piece
 }
 
+/// `f` with each part of the six bricks around that touches part `node` of `v` by a face.
+pub fn joined(v: &SparseVolume, node: u64, memo: &mut PartsMemo, mut f: impl FnMut(u64)) {
+    let (key, label) = split(node);
+    let Some(mine) = volume_parts(v, key, memo) else { return };
+    let base = (label as usize - 1) * 48;
+    let b = IVec3::from_array(key.coords().map(|c| c as i32));
+    for (i, d) in AROUND.iter().enumerate() {
+        if mine.faces[base + i * 8..base + i * 8 + 8].iter().all(|w| *w == 0) {
+            continue;
+        }
+        let n = b + *d;
+        if n.min_element() < 0 || n.max_element() > 1023 {
+            continue;
+        }
+        let k2 = BrickKey::new(n.x as u32, n.y as u32, n.z as u32);
+        let Some(theirs) = volume_parts(v, k2, memo) else { continue };
+        let (a, g) = (base + i * 8, i ^ 1);
+        for q in 0..theirs.n {
+            let other = q * 48 + g * 8;
+            if (0..8).any(|w| mine.faces[a + w] & theirs.faces[other + w] != 0) {
+                f(node_of(k2, q as u16 + 1));
+            }
+        }
+    }
+}
+
 /// Every connected part of a volume: the nodes of each, by the lowest key met.
 pub fn all_parts(v: &SparseVolume, memo: &mut PartsMemo) -> Vec<Vec<u64>> {
     let mut keys: Vec<BrickKey> = v.bricks.keys().copied().chain(v.uniform.iter().filter(|e| *e.1 != 0).map(|e| *e.0)).collect();
@@ -435,26 +480,13 @@ pub fn all_parts(v: &SparseVolume, memo: &mut PartsMemo) -> Vec<Vec<u64>> {
             let mut nodes = vec![node_of(key, label)];
             let mut at = 0;
             while at < nodes.len() {
-                let (k, l) = split(nodes[at]);
+                let node = nodes[at];
                 at += 1;
-                let Some(mine) = volume_parts(v, k, memo) else { continue };
-                let base = (l as usize - 1) * 48;
-                let b = IVec3::from_array(k.coords().map(|c| c as i32));
-                for (f, d) in AROUND.iter().enumerate() {
-                    let n = b + *d;
-                    if n.min_element() < 0 || n.max_element() > 1023 {
-                        continue;
+                joined(v, node, memo, |n| {
+                    if met.insert(n) {
+                        nodes.push(n);
                     }
-                    let k2 = BrickKey::new(n.x as u32, n.y as u32, n.z as u32);
-                    let Some(theirs) = volume_parts(v, k2, memo) else { continue };
-                    let (a, g) = (base + f * 8, f ^ 1);
-                    for q in 0..theirs.n {
-                        let other = q * 48 + g * 8;
-                        if (0..8).any(|w| mine.faces[a + w] & theirs.faces[other + w] != 0) && met.insert(node_of(k2, q as u16 + 1)) {
-                            nodes.push(node_of(k2, q as u16 + 1));
-                        }
-                    }
-                }
+                });
             }
             out.push(nodes);
         }

@@ -7360,3 +7360,29 @@ game. Seen in `tests/cut_object_drawn_once.rs` (a tree of 9 m cut by a blade, 0 
 - Two tests: two blows half a second apart, 14 then 1 plants cut with the tree and 400 boxes dug, 15,000 bricks and more still waiting (before: 6 images with both;
   after: none, the tree gone at image 12 then 8); and `a_tree_cut_among_bushes_does_not_wait_for_them` (before: the 12 bushes out first, 13 calls; after: the tree first).
 - The ground dug still takes its own time (the edits' 4 ms a frame): 100 boxes were all drawn after some 100 images here. Not changed.
+
+## What a cut leaves comes to rest
+
+Playing in a wood, several long blows brought the picture from 60 to 20 a second for good, and boughs hung in the air. Seen without a picture by `tp-bench fell` (six long upright
+blows through the plants of `test-plants`, 12 m around, fifteen seconds after the last): who is awake and why, which parts nothing holds.
+
+| Six blows | Before | Now |
+| --- | --- | --- |
+| parts nothing holds | 7,629 (270,000 cells, up to 2.8 m up) | 573 (6,400 cells, 8 to 20 cm from what holds them) |
+| bodies awake at the end | 5 crumbs, the rest hung | 0 |
+| step once calm | | 0.2 to 0.3 ms |
+| longest step at a blow (busy machine) | 145 ms | 76 to 127 ms, for ten times the bodies |
+
+- **What hung.** A part cut off that lies within 5 cells of what stands is held by it (a roof on its walls). A pine's needles are drawn apart from their twigs and join
+  nothing: 285 of the 290 boughs kept in the air lay on such needles. `loose_parts.rs` tells them: they bear nothing, and go with the branch they are nearest to.
+  And what bears must be 5 cells deep, of a part that holds, a column of it for each 400 cells laid on it.
+- **What never slept.** A piece cut off was looked at by nobody (`damp_rubble` looked at fractures' and felled ones), nor one that rested then fell again. And a contact with the
+  ground names the column's own id, which is no object's: `settle_piece` took it for an object gone and refused, every second. A piece held by its side alone, a
+  bough hooked on a trunk, rests on its contacts (`settle_on_contacts`). A fracture's pieces go on as the oracle's.
+- **What the blow costs.** A pine cut in two makes some forty bodies: their boxes are read on every thread, at the end of the pass (`make_bodies`); the parts of a long cut
+  too; and what falls of the objects cut is found 150,000 cells of them a step, the others at the next steps, their cells already gone (`CUT_CELLS`).
+- What costs with twenty bodies awake is Rapier's contacts between pieces of many boxes (up to 80 ms for 20 bodies in a heap), not the ground's: it stops when they rest.
+- Left: a piece rests on its boxes, coarser than its matter: up to 20 cm of air under one.
+- Tests, counts alone: `cut_trees_rest.rs` (a bough and its leaves are one body, nothing of it stays; a grove cut six times, 24 bodies at the last blow, none awake 20 s
+  later). Changed: a sawn plank's half is at rest when it is cut again; and what is left of the lab's cushion is told by its middle (39 cm through the 4 cm floor at step 80 before
+  this work as after it, where it stops is chance).

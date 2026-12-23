@@ -653,15 +653,17 @@ impl VoxelWorld {
                 let samples = o.body.and_then(|h| self.physics.contacts.last.get(&h)).map(|l| l.samples.as_slice()).unwrap_or_default();
                 let mut count: Vec<(Option<ObjectId>, usize)> = Vec::new();
                 for s in samples {
-                    match count.iter_mut().find(|c| c.0 == s.object) {
+                    // (a column of the terrain is told by an id of its own, no object's)
+                    let on = s.object.filter(|x| self.objects.contains_key(*x));
+                    match count.iter_mut().find(|c| c.0 == on) {
                         Some(c) => c.1 += 1,
-                        None => count.push((s.object, 1)),
+                        None => count.push((on, 1)),
                     }
                 }
                 match count.iter().max_by_key(|c| c.1) {
                     Some((Some(on), _)) if self.objects.get(*on).is_some_and(|x| x.mode == Mode::Static) => RestsOn::Object(*on),
                     Some((None, _)) => RestsOn::Terrain,
-                    _ => return false,
+                    _ => return self.settle_on_contacts(id),
                 }
             }
         };
@@ -672,8 +674,51 @@ impl VoxelWorld {
             if let Some(o) = self.objects.get_mut(id) {
                 (o.rests_on, o.footprint) = (None, None);
             }
-            return false;
+            return self.settle_on_contacts(id);
         }
+        self.frozen_here(id)
+    }
+
+    /// [`Self::settle_piece`] for a body nothing holds from under its lowest cells: a bough hooked by its side, a trunk across another. Its footprint is where
+    /// static matter holds it up (its contacts, their normals upward), on the support most of them are on. A fracture's piece goes on, as the oracle's.
+    fn settle_on_contacts(&mut self, id: ObjectId) -> bool {
+        const UP: f64 = 0.3;
+        let Some(o) = self.objects.get(id).filter(|o| o.broken_of.is_none()) else { return false };
+        let Some(last) = o.body.and_then(|h| self.physics.contacts.last.get(&h)) else { return false };
+        let mut on: Vec<(RestsOn, Vec<(DVec3, (i32, i32))>)> = Vec::new();
+        for c in last.samples.iter().filter(|c| c.normal.y > UP) {
+            // (a column of the terrain is told by an id of its own, no object's)
+            let rests = match c.object.and_then(|x| self.objects.get(x).map(|o| (x, o.mode))) {
+                None => RestsOn::Terrain,
+                Some((x, Mode::Static)) => RestsOn::Object(x),
+                Some(_) => continue,
+            };
+            // (the support's cell under the contact, and the body's own over it: a contact is of the body's boxes, a few cells from its matter)
+            let Some(under) = (0..12).map(|k| c.point - c.normal * (0.005 + 0.01 * f64::from(k / 2 * if k & 1 == 0 { 1 } else { -1 }))).find(|p| self.support_under(rests, *p)) else { continue };
+            let at = (o.rotation.conjugate() * (c.point + c.normal * 0.005 - o.position) * 100.0).floor().as_ivec3();
+            let near = |r: i32| {
+                let n = 2 * r + 1;
+                (0..n * n * n).map(|i| at + IVec3::new(i % n, i / n % n, i / (n * n)) - r).filter(|p| o.volume.get(p.x, p.y, p.z) != 0).min_by_key(|p| (*p - at).length_squared())
+            };
+            let cell = near(2).or_else(|| near(9)).unwrap_or(at.clamp(IVec3::ZERO, o.volume.dims - 1));
+            let held = (under, (cell.x + o.volume.dims.x * cell.z, cell.y));
+            match on.iter_mut().find(|e| e.0 == rests) {
+                Some(e) => e.1.push(held),
+                None => on.push((rests, vec![held])),
+            }
+        }
+        let Some((rests, held)) = on.into_iter().max_by_key(|e| e.1.len()) else { return false };
+        let key = o.volume.dims;
+        let (cells, at): (Vec<DVec3>, Vec<(i32, i32)>) = held.into_iter().unzip();
+        let count = cells.len();
+        let Some(o) = self.objects.get_mut(id) else { return false };
+        o.rests_on = Some(rests);
+        o.footprint = Some(crate::supports::Footing { held: vec![true; count], cells, at, count, key });
+        self.frozen_here(id)
+    }
+
+    /// A body whose support is known, static matter from here on.
+    fn frozen_here(&mut self, id: ObjectId) -> bool {
         let Some(o) = self.objects.get_mut(id) else { return false };
         o.mode = Mode::Static;
         (o.velocity, o.angular_velocity) = (DVec3::ZERO, DVec3::ZERO);

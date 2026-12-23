@@ -39,6 +39,10 @@ fn body_mass(w: &VoxelWorld, id: ObjectId) -> f64 {
     f64::from(w.physics.bodies[w.objects[id].body.expect("a body")].mass())
 }
 
+fn awake(w: &VoxelWorld) -> usize {
+    w.objects.values().filter(|o| o.body.and_then(|h| w.physics.body_pose(h)).is_some_and(|p| !p.4)).count()
+}
+
 fn cells(w: &VoxelWorld, ids: &[ObjectId]) -> u64 {
     ids.iter().map(|&id| w.objects[id].volume.solid_count).sum()
 }
@@ -157,13 +161,16 @@ fn a_sawn_plank_is_two_bodies_with_the_planks_motion() {
     let ((ca, va, wa), (cb, vb, wb)) = (pose(halves[0]), pose(halves[1]));
     assert!((wa - wb).length() < 0.1 && (wa.y - 2.0).abs() < 0.2, "their spins {wa:?} {wb:?}");
     assert!((va - vb - wa.cross(ca - cb)).length() < 0.05, "{:?} against {:?}", va - vb, wa.cross(ca - cb));
-    // (and the piece that fell is cut again)
+    // (and the piece that fell is cut again, at rest by then: both its ends lie on the ground, none falls)
     steps(&mut w, 200);
+    assert_eq!(awake(&w), 0);
+    let there = cells(&w, &halves);
     let (lo, hi) = w.objects[halves[1]].world_aabb();
     let dig = Command::Dig { center: (lo + hi) * 0.5, radius_m: 0.16, material: None };
     w.apply_command(dig);
     steps(&mut w, 2);
-    assert!(w.objects.values().filter(|o| o.mode == Mode::Rigid).count() > 2, "cut again");
+    assert!(cells(&w, &halves) + 1000 < there, "cut again");
+    assert_eq!(awake(&w), 0);
 }
 
 #[test]

@@ -55,7 +55,7 @@ pub fn slice(v: &SparseVolume, point: DVec3, normal: DVec3) -> Option<Sliced> {
     let reach = 7.5 * (n.x.abs() + n.y.abs() + n.z.abs());
     // (each brick's cells on the two sides, and those of them the plane parts; read on every thread)
     type Parted = ([Option<Box<[u8; BRICK_CELLS]>>; 2], [Vec<IVec3>; 2]);
-    let parted = on_threads(&keys, |&key| -> Parted {
+    let parted = on_threads(&keys, 8, |&key| -> Parted {
         let corner = IVec3::from_array(key.coords().map(|c| c as i32 * 16));
         let middle = side(corner.as_dvec3() + 8.0);
         let half = usize::from(middle > 0.0);
@@ -136,7 +136,7 @@ pub fn slice(v: &SparseVolume, point: DVec3, normal: DVec3) -> Option<Sliced> {
     all.sort_unstable();
     let (half, memo) = (&halves[side_kept], &memos[side_kept]);
     // (what each brick is now, `None` as it was)
-    let written = on_threads(&all, |&key| -> Option<Option<Box<[u8; BRICK_CELLS]>>> {
+    let written = on_threads(&all, 8, |&key| -> Option<Option<Box<[u8; BRICK_CELLS]>>> {
         let (Some(labels), Some(Some(parts))) = (stays.get(&key), memo.get(&key.0)) else { return Some(None) };
         let (was, half) = (cells_of(v, key), cells_of(half, key));
         let mut now = Box::new([0u8; BRICK_CELLS]);

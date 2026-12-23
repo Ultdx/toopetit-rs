@@ -28,6 +28,7 @@ pub mod fractures;
 mod soft_world;
 mod grain_world;
 pub mod loose;
+mod loose_parts;
 pub mod mirror;
 pub mod mirror_vehicles;
 pub mod saved;

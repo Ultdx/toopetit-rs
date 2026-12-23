@@ -18,10 +18,11 @@
 use glam::{DQuat, DVec3, IVec3};
 use rustc_hash::{FxHashMap, FxHashSet};
 use tp_math::{hypot2, hypot3, js_cos, js_sin};
-use tp_physics::parts::{PartSearch, PartsMemo, node_of, part_cells, part_count, part_piece, volume_parts};
+use tp_physics::parts::{PartSearch, PartsMemo, node_of, part_cells, part_count, part_piece, read_parts, split, volume_parts};
 use tp_physics::{CollisionFilterMeta, ObjectId};
 use tp_voxel::{BrickKey, SparseVolume};
 
+use crate::loose_parts::{LooseParts, Of};
 use crate::object::{Mode, VoxelObject, piece_name};
 use crate::supports::{RestsOn, SupportRegion};
 use crate::world::{RUBBLE_VOXELS, VoxelWorld};
@@ -30,6 +31,24 @@ use crate::world::{RUBBLE_VOXELS, VoxelWorld};
 pub const PIECE_CELLS: usize = 4096;
 /// An object of more than this many cells is split by its parts' bricks when every side closed (`HEAVY_CELLS`).
 pub const HEAVY_CELLS: u64 = 262_144;
+
+/// Cells removed past which the parts of the whole object are read at once.
+const LONG_CUT: usize = 4096;
+/// The cells of the objects cut shared out in a step (the first one always): a blow through a grove takes a few steps, not one long one.
+const CUT_CELLS: u64 = 150_000;
+
+/// A crumb cut off with the loose leaves it takes along is grains up to this many cells.
+const CRUMB_CELLS: usize = 512;
+
+/// The boxes of a piece's body at most, a chunk (`attach_dynamic_body`'s for a piece).
+const PIECE_BUDGET: usize = 24;
+
+/// A piece cut off whose body is made with the others of its pass.
+pub(crate) struct BodyToMake {
+    id: ObjectId,
+    parent: ObjectId,
+    group: u64,
+}
 
 /// A point of an object to the world (`rotate` written out, then the position: `toWorld`).
 fn to_world(o: &VoxelObject, l: DVec3) -> DVec3 {
@@ -110,8 +129,21 @@ impl VoxelWorld {
         // its generated bricks only, a cut would end where they end and the building be released)
         let ids: Vec<ObjectId> =
             self.objects.iter().filter(|(_, o)| !o.removed.is_empty() && o.regional.is_none()).map(|(id, _)| id).collect();
+        self.stats.cuts_ms = 0.0;
+        if ids.is_empty() {
+            return;
+        }
+        let begun = web_time::Instant::now();
         let mut regions: Vec<SupportRegion> = Vec::new();
+        self.bodies_to_make = Some(Vec::new());
+        let mut read = 0u64;
         for oid in ids {
+            let Some(cells) = self.objects.get(oid).map(|o| o.volume.solid_count) else { continue };
+            // (the others at the next steps, their cells already gone)
+            if read > 0 && read + cells > CUT_CELLS {
+                continue;
+            }
+            read += cells;
             let body = self.objects.get(oid).is_some_and(|o| self.cut_body(oid, o));
             let Some(o) = self.objects.get_mut(oid) else { continue };
             let removed = std::mem::take(&mut o.removed);
@@ -133,15 +165,21 @@ impl VoxelWorld {
             regions.push(SupportRegion { support: RestsOn::Object(oid), lo: a, hi: b });
             self.split_resting_object(oid, &removed, &mut regions);
         }
+        self.make_bodies();
         if !regions.is_empty() {
             self.check_supports(regions);
         }
+        self.stats.cuts_ms = begun.elapsed().as_secs_f64() * 1e3;
     }
 
     fn split_resting_object(&mut self, oid: ObjectId, removed: &[IVec3], regions: &mut Vec<SupportRegion>) {
         let volume = std::sync::Arc::clone(&self.objects[oid].volume);
         let v: &SparseVolume = &volume;
         let mut search = PartSearch::new(v, removed, false, usize::MAX);
+        // (a long cut: every brick's parts read at once, on every thread)
+        if removed.len() > LONG_CUT {
+            search.memo = read_parts(v);
+        }
         let found = search.run();
         let mut memo = std::mem::take(&mut search.memo);
         // (its anchors prepared at its first search, cut or not)
@@ -164,78 +202,107 @@ impl VoxelWorld {
                 }
             }
         }
-        // (a part that lies on the rest of it, on matter of no part that may fall, a few cells over it: held by it too)
-        let loose: FxHashSet<u64> = found.closed.iter().filter(|n| !n.iter().any(|x| anchored.contains(x))).flatten().copied().collect();
-        let cut: FxHashSet<IVec3> = removed.iter().copied().collect();
-        for nodes in &found.closed {
-            if !nodes.iter().any(|n| anchored.contains(n)) && lies_on_rest(v, nodes, &loose, &cut, &mut memo) {
-                anchored.insert(nodes[0]);
+        // (a side with no anchor that lies on what holds, a few cells over it: held by it too)
+        let closed = found.closed;
+        let anchor = |nodes: &[u64]| nodes.iter().any(|n| anchored.contains(n));
+        let mut held: Vec<bool> = closed.iter().map(|n| anchor(n)).collect();
+        let mut others = LooseParts::new(v, &closed, search.open_nodes());
+        // (an anchor out of every closed side: on the side left open, or a leaf's that touches the ground by itself)
+        let mut rest_held = false;
+        let mut apart: Vec<u64> = Vec::new();
+        for &n in &anchored {
+            match others.what(n, &mut memo) {
+                Of::Side(_) => {}
+                Of::Loose(_) => apart.push(n),
+                Of::Rest => rest_held = true,
+            }
+        }
+        let cut = CutCells::new(removed);
+        let bears = held.clone();
+        let mut lying = vec![false; closed.len()];
+        for (i, nodes) in closed.iter().enumerate() {
+            if !bears[i] && lies_on_rest(v, nodes, &bears, &mut others, rest_held || found.open_count == 0, &cut, &mut memo) {
+                (held[i], lying[i]) = (true, true);
             }
         }
         let by_bricks = self.falls_whole(v);
-        let holds = |nodes: &[u64]| nodes.iter().any(|n| anchored.contains(n));
-        let mut falling: Vec<Vec<[i32; 4]>> = Vec::new();
-        let mut release = false;
-        if found.open_count > 0 {
-            // (one side left open, `splitResting`: decided part by part, the standing side moved by bricks)
-            let mut in_closed: FxHashSet<u64> = FxHashSet::default();
-            let (mut standing, mut drops): (Vec<&Vec<u64>>, Vec<&Vec<u64>>) = (Vec::new(), Vec::new());
-            for nodes in &found.closed {
-                in_closed.extend(nodes.iter().copied());
-                if holds(nodes) {
-                    standing.push(nodes);
-                } else if by_bricks && part_count(v, nodes, &mut memo) > PIECE_CELLS {
-                    drops.push(nodes);
-                } else {
-                    falling.push(part_cells(v, nodes, &mut memo));
-                }
-            }
-            let rest_held = anchored.iter().any(|n| !in_closed.contains(n));
-            self.take_parts(oid, &volume, &standing, &drops, &mut memo, regions);
-            release = !rest_held;
-        } else {
-            let count = v.solid_count as usize;
-            if v.solid_count > HEAVY_CELLS && by_bricks {
-                // (a heavy object: its islands sized by their parts, the large ones moved by bricks)
-                let mut sized: Vec<(usize, &Vec<u64>)> =
-                    found.closed.iter().filter(|n| !holds(n)).map(|n| (part_count(v, n, &mut memo), n)).collect();
-                sized.sort_by(|a, b| b.0.cmp(&a.0));
-                let falls: usize = sized.iter().map(|e| e.0).sum();
-                let freed = !sized.is_empty() && sized[0].0 > count - falls;
-                let mut drops: Vec<&Vec<u64>> = Vec::new();
-                for &(n, nodes) in if freed { &sized[1..] } else { &sized[..] } {
-                    if n > PIECE_CELLS {
-                        drops.push(nodes);
-                    } else {
-                        falling.push(part_cells(v, nodes, &mut memo));
-                    }
-                }
-                let standing: Vec<&Vec<u64>> = if freed { found.closed.iter().filter(|n| holds(n)).collect() } else { Vec::new() };
-                self.take_parts(oid, &volume, &standing, &drops, &mut memo, regions);
-                release = freed;
-            } else {
-                let mut loose: Vec<Vec<[i32; 4]>> =
-                    found.closed.iter().filter(|n| !holds(n)).map(|n| part_cells(v, n, &mut memo)).collect();
-                loose.sort_by(|a, b| b.len().cmp(&a.len()));
-                let falls: usize = loose.iter().map(|p| p.len()).sum();
-                // (the largest piece stays the object: when it falls, what still stands becomes a static piece of its own)
-                if !loose.is_empty() && loose[0].len() > count - falls {
-                    let gone: FxHashSet<(i32, i32, i32)> = loose.iter().flatten().map(|c| (c[0], c[1], c[2])).collect();
-                    let mut standing: Vec<[i32; 4]> = Vec::new();
-                    for_each_cell(v, |x, y, z, m| {
-                        if !gone.contains(&(x, y, z)) {
-                            standing.push([x, y, z, m as i32]);
-                        }
-                    });
-                    if !standing.is_empty() {
-                        self.standing_piece(oid, &standing, regions);
-                    }
-                    loose.remove(0);
-                    release = true;
-                }
-                falling = loose;
+        let sizes: Vec<usize> = closed.iter().map(|n| part_count(v, n, &mut memo)).collect();
+        // (what stays the object: the side left open; else what stands, unless a side that falls outweighs it all the same)
+        let falls: usize = (0..closed.len()).filter(|&i| !held[i]).map(|i| sizes[i]).sum();
+        let largest = (0..closed.len()).filter(|&i| !held[i]).max_by_key(|&i| (sizes[i], std::cmp::Reverse(i)));
+        let freed = largest.filter(|&i| found.open_count == 0 && sizes[i] > v.solid_count as usize - falls);
+        let release = if found.open_count > 0 { !rest_held } else { freed.is_some() };
+        // (the sides that leave it: those that fall; those that stand when it falls, or is left on the other side of the cut)
+        let leaves: Vec<bool> = (0..closed.len())
+            .map(|i| if held[i] { if lying[i] || found.open_count == 0 { release } else { true } } else { freed != Some(i) })
+            .collect();
+        let mut place: Vec<Option<usize>> = vec![None; closed.len()];
+        let mut leaving: Vec<Vec<u64>> = Vec::new();
+        let mut stands: Vec<bool> = Vec::new();
+        let mut own: Vec<usize> = Vec::new();
+        for (i, nodes) in closed.into_iter().enumerate() {
+            if leaves[i] {
+                place[i] = Some(leaving.len());
+                leaving.push(nodes);
+                stands.push(held[i]);
+                own.push(sizes[i]);
             }
         }
+        // (with each the loose leaves nearer it than the rest; the sides a same leaf holds together fall as one)
+        let glued = others.go_with(&mut leaving, &place, &mut memo);
+        let mut with: Vec<usize> = (0..leaving.len()).collect();
+        fn root(with: &[usize], mut i: usize) -> usize {
+            while with[i] != i {
+                i = with[i];
+            }
+            i
+        }
+        for (a, b) in glued {
+            let (a, b) = (root(&with, a), root(&with, b));
+            if a != b && !stands[a] && !stands[b] {
+                let (a, b) = (a.min(b), a.max(b));
+                with[b] = a;
+            }
+        }
+        for i in 0..leaving.len() {
+            let r = root(&with, i);
+            if r != i {
+                let nodes = std::mem::take(&mut leaving[i]);
+                leaving[r].extend(nodes);
+                own[r] = own[r].max(own[i]);
+            }
+        }
+        let (mut standing, mut drops): (Vec<&Vec<u64>>, Vec<&Vec<u64>>) = (Vec::new(), Vec::new());
+        let mut falling: Vec<(Vec<[i32; 4]>, bool)> = Vec::new();
+        for (i, nodes) in leaving.iter().enumerate().filter(|(_, n)| !n.is_empty()) {
+            if stands[i] {
+                standing.push(nodes);
+            } else if by_bricks && part_count(v, nodes, &mut memo) > PIECE_CELLS {
+                drops.push(nodes);
+            } else {
+                falling.push((part_cells(v, nodes, &mut memo), own[i] <= RUBBLE_VOXELS));
+            }
+        }
+        if found.open_count == 0 && release && v.solid_count <= HEAVY_CELLS {
+            // (what still stands becomes one static piece of its own: with it the parts apart that hold to the ground by themselves)
+            let mut nodes: FxHashSet<u64> = standing.iter().flat_map(|n| n.iter().copied()).collect();
+            for &n in &apart {
+                if let Of::Loose(k) = others.what(n, &mut memo) {
+                    nodes.extend(others.parts[k as usize].iter().copied());
+                }
+            }
+            let mut cells: Vec<[i32; 4]> = Vec::new();
+            for_each_cell(v, |x, y, z, m| {
+                if node_at(x, y, z, &mut memo).is_some_and(|n| nodes.contains(&n)) {
+                    cells.push([x, y, z, m as i32]);
+                }
+            });
+            if !cells.is_empty() {
+                self.standing_piece(oid, &cells, regions);
+            }
+            standing.clear();
+        }
+        self.take_parts(oid, &volume, &standing, &drops, &mut memo, regions);
         if release {
             // (what rested on it checked over its whole box, as the oracle's release does: `voxel-world.ts`, "what rested on it")
             if let Some(o) = self.objects.get(oid) {
@@ -244,8 +311,8 @@ impl VoxelWorld {
             }
             self.release_cut(oid, removed, &bottom);
         }
-        for part in falling {
-            self.drop_cells(oid, part, regions);
+        for (part, rubble) in falling {
+            self.drop_cells_as(oid, part, rubble, regions);
         }
     }
 
@@ -402,6 +469,11 @@ impl VoxelWorld {
     /// rubble (`RUBBLE_VOXELS`; nothing while the grains are full), nothing more for decor (its particles), else a body with its parent's
     /// velocity (`makeFragment`).
     pub(crate) fn drop_cells(&mut self, oid: ObjectId, cells: Vec<[i32; 4]>, regions: &mut Vec<SupportRegion>) {
+        self.drop_cells_as(oid, cells, false, regions);
+    }
+
+    /// [`Self::drop_cells`]; `rubble`: a crumb with the loose leaves about it, grains up to `CRUMB_CELLS`.
+    fn drop_cells_as(&mut self, oid: ObjectId, cells: Vec<[i32; 4]>, rubble: bool, regions: &mut Vec<SupportRegion>) {
         if cells.is_empty() {
             return;
         }
@@ -423,7 +495,7 @@ impl VoxelWorld {
         if decor {
             return;
         }
-        if cells.len() <= RUBBLE_VOXELS {
+        if cells.len() <= if rubble { CRUMB_CELLS } else { RUBBLE_VOXELS } {
             // (no room for its grains: gone, never a body: a crown shot to pieces made one of every cell, thousands a step)
             if self.granular.grains.len() + 4 >= tp_physics::MAX_GRAINS {
                 return;
@@ -474,7 +546,29 @@ impl VoxelWorld {
         });
         let group = self.spawn_group_seq;
         self.spawn_group_seq += 1;
-        if self.attach_dynamic_body(id, vel, ang, true).is_some() {
+        if let Some(later) = &mut self.bodies_to_make {
+            later.push(BodyToMake { id, parent, group });
+            return;
+        }
+        let shapes = self.body_shapes(id, PIECE_BUDGET, 1);
+        self.fragment_body(BodyToMake { id, parent, group }, shapes);
+    }
+
+    /// The bodies of the pieces cut off in this pass: their boxes read on every thread, then each joined to the world in its order.
+    fn make_bodies(&mut self) {
+        let Some(mut later) = self.bodies_to_make.take() else { return };
+        later.retain(|b| self.objects.contains_key(b.id));
+        let palette = std::sync::Arc::clone(&self.palette);
+        let of: Vec<_> = later.iter().filter_map(|b| self.objects.get(b.id)).map(crate::world::BoxesOf::new).collect();
+        let shapes = tp_physics::parts::on_threads(&of, 1, |o| o.read(&palette, PIECE_BUDGET, 1));
+        for (b, shapes) in later.into_iter().zip(shapes) {
+            self.fragment_body(b, shapes);
+        }
+    }
+
+    fn fragment_body(&mut self, BodyToMake { id, parent, group }: BodyToMake, shapes: Vec<tp_voxel::Shape>) {
+        let Some((vel, ang)) = self.objects.get(id).map(|o| (o.velocity, o.angular_velocity)) else { return };
+        if self.attach_body_with(id, vel, ang, true, shapes).is_some() {
             self.physics.filter_meta.insert(
                 id,
                 CollisionFilterMeta {
@@ -523,40 +617,87 @@ impl VoxelWorld {
     }
 }
 
+/// The cells a cut removed, a bit each, by brick.
+struct CutCells(FxHashMap<u32, Box<[u64; 64]>>);
+
+impl CutCells {
+    fn new(removed: &[IVec3]) -> Self {
+        let mut bricks: FxHashMap<u32, Box<[u64; 64]>> = FxHashMap::default();
+        let of = |c: IVec3| BrickKey::from_voxel(c.x, c.y, c.z).0;
+        let mut from = 0;
+        while from < removed.len() {
+            let key = of(removed[from]);
+            let n = removed[from..].iter().take_while(|c| of(**c) == key).count();
+            let bits = bricks.entry(key).or_insert_with(|| Box::new([0; 64]));
+            for c in &removed[from..from + n] {
+                bits[((c.y & 15) + 16 * (c.z & 15)) as usize >> 2] |= 1 << ((c.x & 15) + 16 * (c.y & 3));
+            }
+            from += n;
+        }
+        Self(bricks)
+    }
+
+    fn has(&self, x: i32, y: i32, z: i32) -> bool {
+        let bits = self.0.get(&BrickKey::from_voxel(x, y, z).0);
+        bits.is_some_and(|b| b[((y & 15) + 16 * (z & 15)) as usize >> 2] >> ((x & 15) + 16 * (y & 3)) & 1 != 0)
+    }
+}
+
 /// How far under a part (cells) the matter it lies on may be: a roof 3 cm over its walls lies on them.
 const LIE_GAP: i32 = 5;
 /// The cells of a part read at most to find what it lies on.
 const LIE_CELLS: usize = 1 << 20;
+/// What bears a part is this deep under it (cells), or goes down to the object's bottom: no leaf, no twig. And one column of it bears this many of its cells.
+const BEARS_DEEP: i32 = 5;
+const BEARS_CELLS: usize = 400;
 
-/// Whether part `nodes` of `v` lies on its other matter, of none of the parts that may fall (`loose`): one of its cells with matter of
-/// another part at most `LIE_GAP` cells under it, over air that was there before the cut (`cut`: a part sawn off falls). A roof laid on its walls without touching them (the cabin of `mountains`, 3 cm over
-/// its walls' tops at the nearest: two parts from the start) is held by them; dropped whole, as the oracle's search drops it, a body of
-/// a few boxes over a hollow, it fell through the walls at the first blast near them. Its lowest bricks first: the first such cell ends it.
-fn lies_on_rest(v: &SparseVolume, nodes: &[u64], loose: &FxHashSet<u64>, cut: &FxHashSet<IVec3>, memo: &mut PartsMemo) -> bool {
-    let own: FxHashSet<u64> = nodes.iter().copied().collect();
-    let standing = |n: u64| !own.contains(&n) && !loose.contains(&n);
+/// Whether part `nodes` of `v` lies on its other matter that holds: enough of its cells with solid matter of another part at most `LIE_GAP` cells under them, over
+/// air that was there before the cut (`cut`: a part sawn off falls). That matter: a closed side with an anchor (`bears`), or the rest where it holds (`rest`);
+/// never a loose part (`loose_parts.rs`). A roof laid on its walls without touching them (the cabin of `mountains`, 3 cm over its walls' tops at the nearest: two
+/// parts from the start) is held by them; dropped whole, as the oracle's search drops it, a body of a few boxes over a hollow, it fell through the walls at the
+/// first blast near them. Its lowest bricks first.
+fn lies_on_rest(
+    v: &SparseVolume,
+    nodes: &[u64],
+    bears: &[bool],
+    others: &mut LooseParts,
+    rest: bool,
+    cut: &CutCells,
+    memo: &mut PartsMemo,
+) -> bool {
+    let need = part_count(v, nodes, memo).div_ceil(BEARS_CELLS);
     let mut order: Vec<u64> = nodes.to_vec();
-    order.sort_by_key(|&n| (BrickKey((n / 65536) as u32).coords()[1], n));
+    order.sort_by_key(|&n| (split(n).0.coords()[1], n));
+    let mut holds = |n: u64, memo: &mut PartsMemo| match others.what(n, memo) {
+        Of::Side(i) => bears[i as usize],
+        Of::Rest => rest,
+        Of::Loose(_) => false,
+    };
     // (the cells read, counted: a building's part is millions of them; past `LIE_CELLS`, it does not lie on anything)
-    let mut read = 0usize;
+    let (mut read, mut borne) = (0usize, 0usize);
+    let mut columns: FxHashSet<(i32, i32)> = FxHashSet::default();
     for n in order {
-        let (key, label) = (BrickKey((n / 65536) as u32), (n % 65536) as u16);
+        let (key, label) = split(n);
         let Some(parts) = volume_parts(v, key, memo) else { continue };
         let [cx, cy, cz] = key.coords();
-        // (what may hold it there: a standing part of its own brick, or of the brick under it; else nothing to read in this brick)
-        let beside = (1..=parts.n as u16).any(|l| l != label && standing(node_of(key, l)));
+        // (what may hold it there: a part that holds in its own brick, or in the brick under it; else nothing to read in this brick)
+        let of: Vec<bool> = (1..=parts.n as u16).map(|l| l != label && holds(node_of(key, l), memo)).collect();
+        let beside = of.iter().any(|h| *h);
         let under_key = (cy > 0).then(|| BrickKey::new(cx, cy - 1, cz));
         let under = under_key.and_then(|k| volume_parts(v, k, memo).map(|p| (k, p)));
-        let below = under.as_ref().is_some_and(|(k, p)| (1..=p.n as u16).any(|l| standing(node_of(*k, l))));
-        if !beside && !below {
+        let under = under.map(|(k, p)| {
+            let of: Vec<bool> = (1..=p.n as u16).map(|l| holds(node_of(k, l), memo)).collect();
+            (p, of)
+        });
+        if !beside && !under.as_ref().is_some_and(|u| u.1.iter().any(|h| *h)) {
             continue;
         }
         // (with only the brick under it to lie on, its lowest rows alone)
         let rows = if beside { 16 } else { LIE_GAP as usize };
         let [bx, by, bz] = [cx, cy, cz].map(|c| c as i32 * 16);
         for z in 0..16usize {
-            for y in 0..rows {
-                for x in 0..16usize {
+            for x in 0..16usize {
+                for y in 0..rows {
                     let i = x + 16 * y + 256 * z;
                     if parts.labels[i] != label {
                         continue;
@@ -570,24 +711,27 @@ fn lies_on_rest(v: &SparseVolume, nodes: &[u64], loose: &FxHashSet<u64>, cut: &F
                         if yy < 0 {
                             break;
                         }
-                        let (k, p): (BrickKey, &tp_physics::parts::BrickParts) = if yy >= by {
-                            (key, &parts)
-                        } else if let Some((k, p)) = &under {
-                            (*k, p)
+                        let (p, of) = if yy >= by {
+                            (&parts, &of)
+                        } else if let Some((p, of)) = &under {
+                            (p, of)
                         } else {
                             break;
                         };
                         let l = p.labels[((gx & 15) + 16 * (yy & 15) + 256 * (gz & 15)) as usize];
                         if l == 0 {
                             // (air the cut made: a part sawn off lies over its gap, it falls)
-                            if cut.contains(&IVec3::new(gx, yy, gz)) {
+                            if cut.has(gx, yy, gz) {
                                 break;
                             }
                             continue;
                         }
-                        let under_node = node_of(k, l);
-                        if standing(under_node) {
-                            return true;
+                        let deep = |d: i32| yy - d < 0 || v.get(gx, yy - d, gz) != 0;
+                        if of[l as usize - 1] && (1..BEARS_DEEP).all(deep) && columns.insert((gx, gz)) {
+                            borne += 1;
+                            if borne >= need {
+                                return true;
+                            }
                         }
                         break;
                     }
@@ -774,7 +918,11 @@ impl VoxelWorld {
         let mut settle: Vec<ObjectId> = Vec::new();
         for (id, o) in self.objects.iter_mut() {
             // (a fracture's large piece, as the oracle's; anything cut free, small or not: crumbs of a sliced crown rolled for 30 s)
-            let freed = o.freed.filter(|_| !o.fragment);
+            // (a piece cut off, a fragment of no fracture: since it was made. Looked at by nobody, crumbs touching each other never slept)
+            let cut_off = o.fragment && o.broken_of.is_none();
+            let made = self.physics.filter_meta.get(&id).map(|m| m.born_tick);
+            // (or since what held it went: one that rested, then fell again, has no step it was made any more)
+            let freed = if cut_off { made.max(o.freed) } else { o.freed.filter(|_| !o.fragment) };
             if o.mode != Mode::Rigid || !(freed.is_some() || (o.broken_of.is_some() && o.volume.solid_count > RUBBLE_LEAST)) {
                 continue;
             }
@@ -794,7 +942,6 @@ impl VoxelWorld {
             // oracle's (`settlePiece`, phase 33.4, session 86). Pieces of a tree crept down a slope at 4 cm/s and never slept)
             // (never one a hand holds)
             // (the step it was made or cut free known: a piece with neither is not looked at)
-            let made = self.physics.filter_meta.get(&id).map(|m| m.born_tick);
             if on_ground && (freed.is_some() || made.is_some()) && !self.physics.grabs.values().any(|g| g.body == h) {
                 let since = freed.unwrap_or(born).max(made.unwrap_or(0));
                 if let Some((p, q, v, _, _)) = self.physics.body_pose(h) {

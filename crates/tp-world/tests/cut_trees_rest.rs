@@ -1,0 +1,141 @@
+//! What a cut leaves: the leaves drawn apart go with the branch they dress and hold nothing up, and all of it comes to rest. Counted, never timed.
+
+use std::path::Path;
+
+use glam::{DQuat, DVec3};
+use tp_physics::ObjectId;
+use tp_scene::{FsAssetSource, load_scene};
+use tp_voxel::{Palette, SparseVolume};
+use tp_world::supports::RestsOn;
+use tp_world::{Command, CommandOutcome, FIXED_DT, Mode, ModifyOp, ModifyShape, UndoMode, VoxelWorld};
+
+fn cut(w: &mut VoxelWorld, lo: DVec3, hi: DVec3, targets: Option<Vec<ObjectId>>) -> u64 {
+    let shape = ModifyShape::Box { min: lo.to_array(), max: hi.to_array() };
+    let undo = UndoMode::None;
+    match w.apply_command(Command::ModifyVolume { shape, op: ModifyOp::Remove, material: 0, only_materials: None, undo, targets }) {
+        CommandOutcome::Modify(r) => r.cells_changed,
+        _ => 0,
+    }
+}
+
+fn awake(w: &VoxelWorld) -> usize {
+    w.objects.values().filter(|o| o.mode == Mode::Rigid && o.body.and_then(|h| w.physics.body_pose(h)).is_some_and(|p| !p.4)).count()
+}
+
+/// A trunk 3 m high, a bough 1.2 m long out of it 1.5 m up, and leaves apart from it: four rows under and over it, 3 cells from it, none touching anything.
+fn sapling(w: &mut VoxelWorld) -> (ObjectId, DVec3) {
+    let dims = [150, 300, 40];
+    let wood = w.palette.material_index("wood").unwrap();
+    let mut v = SparseVolume::new(dims.into());
+    let mut fill = |lo: [i32; 3], hi: [i32; 3]| {
+        for z in lo[2]..hi[2] {
+            for y in lo[1]..hi[1] {
+                for x in lo[0]..hi[0] {
+                    v.set(x, y, z, wood);
+                }
+            }
+        }
+    };
+    fill([0, 0, 15], [12, 300, 27]);
+    fill([12, 150, 17], [130, 158, 25]);
+    for x in (20..124).step_by(8) {
+        fill([x, 143, 18], [x + 5, 147, 23]);
+        fill([x, 161, 18], [x + 5, 165, 23]);
+    }
+    let (x, z) = (0.31, 0.47);
+    let at = DVec3::new(x, w.terrain.ground_height_m(x, z), z);
+    let id = w.add_object("sapling", Mode::Static, v, at, DQuat::IDENTITY);
+    w.objects[id].rests_on = Some(RestsOn::Terrain);
+    w.refresh_statics();
+    (id, at)
+}
+
+#[test]
+fn a_sawn_bough_falls_with_its_leaves_and_never_hangs_on_them() {
+    let mut w = VoxelWorld::new_empty(Palette::new());
+    w.terrain.active_radius_cols = 8;
+    w.terrain.preload_around(DVec3::ZERO, 0, 400);
+    let (id, at) = sapling(&mut w);
+    let whole = w.objects[id].volume.solid_count;
+    let gone = cut(&mut w, at + DVec3::new(0.14, 1.4, 0.0), at + DVec3::new(0.18, 1.7, 0.4), Some(vec![id]));
+    assert_eq!(gone, 4 * 8 * 8);
+    for _ in 0..4 {
+        w.step(FIXED_DT);
+    }
+    // (the trunk and the bough's stump stand, and nothing past the cut)
+    let left = &w.objects[id];
+    assert_eq!(left.mode, Mode::Static);
+    assert_eq!(left.volume.solid_count, 12 * 300 * 12 + 2 * 8 * 8, "of {whole}");
+    let pieces: Vec<ObjectId> = w.objects.iter().filter(|(k, o)| *k != id && o.name.starts_with("sapling")).map(|(k, _)| k).collect();
+    let fallen: u64 = pieces.iter().map(|k| w.objects[*k].volume.solid_count).sum();
+    assert_eq!(fallen, whole - gone - w.objects[id].volume.solid_count, "in {} pieces", pieces.len());
+    assert_eq!(pieces.len(), 1, "the bough and its leaves are one body");
+    for _ in 0..60 * 12 {
+        w.step(FIXED_DT);
+    }
+    assert_eq!(awake(&w), 0);
+}
+
+/// Six long blows through the pines and bushes of `test-plants`, whose leaves are drawn apart, a second and a half between them; then twenty seconds.
+#[test]
+fn a_grove_cut_again_and_again_comes_to_rest() {
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
+    let scene = load_scene("test-plants", &FsAssetSource::new(scenes)).unwrap();
+    let mut w = VoxelWorld::from_loaded_scene(&scene);
+    w.focus = DVec3::from_array(scene.description.camera.as_ref().unwrap().target);
+    w.terrain.stream_radius = 10.0;
+    let (mut last, mut still) = (0, 0);
+    for _ in 0..1200 {
+        w.step(FIXED_DT);
+        still = if w.terrain.columns.len() == last { still + 1 } else { 0 };
+        last = w.terrain.columns.len();
+        if still > 90 {
+            break;
+        }
+    }
+    let mut trees: Vec<(DVec3, u64)> = w
+        .objects
+        .values()
+        .filter(|o| o.scatter.is_some() && o.volume.solid_count > 60_000)
+        .map(|o| {
+            let (lo, hi) = o.world_aabb();
+            (DVec3::new((lo.x + hi.x) * 0.5, lo.y, (lo.z + hi.z) * 0.5), o.volume.solid_count)
+        })
+        .collect();
+    trees.sort_by(|a, b| a.0.distance_squared(w.focus).total_cmp(&b.0.distance_squared(w.focus)));
+    assert!(trees.len() >= 3, "{} trees", trees.len());
+    let before = w.objects.len();
+    for (k, (p, _)) in trees.iter().take(3).cycle().take(6).enumerate() {
+        // (through the trunk, then beside it, a hand's width of matter gone from the foot to the top)
+        let aside = if k < 3 { 0.0 } else { 0.6 };
+        for i in -30..30 {
+            let c = *p + DVec3::new(f64::from(i) * 0.1, 0.0, aside);
+            let near: Vec<ObjectId> = w
+                .objects
+                .iter()
+                .filter(|(_, o)| {
+                    let (lo, hi) = o.world_aabb();
+                    lo.x < c.x + 0.05 && hi.x > c.x - 0.05 && lo.z < c.z + 0.18 && hi.z > c.z - 0.18
+                })
+                .map(|(id, _)| id)
+                .collect();
+            cut(&mut w, c - DVec3::new(0.05, 0.3, 0.18), c + DVec3::new(0.05, 13.0, 0.18), Some(near));
+        }
+        for _ in 0..90 {
+            w.step(FIXED_DT);
+        }
+    }
+    let bodies = w.objects.values().filter(|o| o.mode == Mode::Rigid).count();
+    assert!(w.objects.len() > before + 10, "{} pieces", w.objects.len() - before);
+    for _ in 0..60 * 20 {
+        w.step(FIXED_DT);
+    }
+    println!("{} pieces, {bodies} bodies at the last blow, {} awake at the end", w.objects.len() - before, awake(&w));
+    assert!(awake(&w) <= 2, "{} still awake of {bodies}", awake(&w));
+    // (and no step makes contacts any more, or almost)
+    let looked: u64 = (0..60).map(|_| {
+        w.step(FIXED_DT);
+        w.stats.physics.awake_bodies as u64
+    }).sum();
+    assert!(looked <= 180, "{looked} bodies looked at in a second");
+}
