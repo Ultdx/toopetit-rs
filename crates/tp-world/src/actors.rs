@@ -94,13 +94,21 @@ impl Actor {
 pub(crate) struct StaticWalkerQueries<'a> {
     pub(crate) cursor: StaticCursor<'a>,
     pub(crate) physics: &'a PhysicsEngine,
+    /// The bodies that hardly move (`still_bodies.rs`).
+    still: StaticCursor<'a>,
+}
+
+impl<'a> StaticWalkerQueries<'a> {
+    pub(crate) fn new(statics: &'a StaticMatter, still: &'a StaticMatter, physics: &'a PhysicsEngine) -> Self {
+        Self { cursor: statics.cursor(), physics, still: still.cursor() }
+    }
 }
 
 impl<'a> WalkerQueries for StaticWalkerQueries<'a> {
     fn area(&mut self, w: &WalkerState, dt: f64) -> bool {
         let (lo, hi) = walker_area(w, dt);
-        self.cursor.prepare(lo, hi, true, |_| false, true);
-        self.cursor.relief_only(lo, hi)
+        self.over(lo, hi);
+        !self.still.near_objects() && self.cursor.relief_only(lo, hi)
     }
 
     fn displacement(&self, w: &WalkerState, axis: usize, d: f64) -> f64 {
@@ -111,18 +119,24 @@ impl<'a> WalkerQueries for StaticWalkerQueries<'a> {
         let (lo, hi) = sweep_box(w, axis, d);
         // (`StaticMatter.clear`, as the oracle's `sweepClear`: its candidates widened back after, or the ground rays that follow
         // read only those over the step: a walker on a static floor fell through it)
-        self.cursor.clear(lo, hi)
+        let clear = self.cursor.clear(lo, hi);
+        self.still.clear(lo, hi) && clear
     }
 
     fn over(&mut self, lo: DVec3, hi: DVec3) {
         self.cursor.prepare(lo, hi, true, |_| false, true);
+        self.still.prepare(lo, hi, false, |_| false, true);
     }
 
     fn ray(&mut self, origin: DVec3, dir: DVec3, length: f64, include_statics: bool) -> Option<f64> {
         if !include_statics {
             return None;
         }
-        self.cursor.ray(origin, dir, length, false).map(|h| h.t)
+        let hit = self.cursor.ray(origin, dir, length, false).map(|h| h.t);
+        if !self.still.near_objects() {
+            return hit;
+        }
+        self.still.ray(origin, dir, hit.unwrap_or(length), false).map(|h| h.t).or(hit)
     }
 }
 
@@ -518,12 +532,13 @@ impl Actors {
     }
 
     /// Step all animated actors and Phase 38 active-ragdoll joint drives.
-    pub fn step(
+    pub(crate) fn step(
         &mut self,
         dt: f64,
         camera_pos: DVec3,
         objects: &mut SlotMap<ObjectId, VoxelObject>,
         static_matter: &StaticMatter,
+        still: &StaticMatter,
         physics: &mut PhysicsEngine,
     ) {
         let mut driven: Vec<DrivenJoint> = Vec::new();
@@ -553,10 +568,7 @@ impl Actors {
                         seq: None,
                         step: None,
                     };
-                    let mut q = StaticWalkerQueries {
-                        cursor: static_matter.cursor(),
-                        physics,
-                    };
+                    let mut q = StaticWalkerQueries::new(static_matter, still, physics);
                     walk_step(&mut actor.character.state, &mut q, dt);
                     actor
                         .character

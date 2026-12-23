@@ -452,6 +452,7 @@ impl VoxelWorld {
             let mut w = crate::model_actors::ActorWorld {
                 objects: &mut self.objects,
                 statics: &self.static_matter,
+                still: &self.still_bodies.matter,
                 physics: &mut self.physics,
                 palette: &self.palette,
                 seats: &seats,

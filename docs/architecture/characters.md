@@ -51,7 +51,12 @@ if let Some(body) = world.objects[id].body {
 | --- | --- |
 | `Push` (default) | Ordinary kinematic capsule. The walker can push the body. Also restores the default after a change. |
 | `Ignore` | All walking capsules pass through the body. Voxel ground contacts, other bodies, dynamic projectiles and rays still work. |
-| `Block` | A horizontal capsule sweep stops a walk 3 mm short of the body's solid shapes. Gravity, rotation and impacts on the walker still apply. |
+| `Block` | A horizontal capsule sweep stops a walk 3 mm short of the body's solid shapes. Gravity, rotation and impacts on the walker still apply. Nearly still, it is met by its cells (below). |
+
+A `Block` body no part of which moves faster than 0.3 m/s (until one does than 0.5) is met by its cells, as an object that stands: its light matter and its `bends` let one
+through, what is lower than a step is climbed, and its shapes, which fill the room between the boughs of a felled tree, neither stop, push nor bear on a walker
+(`tp_world::still_bodies`, told each step). The world's own actors do so; `walker_displacement` alone no longer stops at such a body: ask the queries of the actors' step.
+On a mirror, whose bodies are kinematic, `Block` is not taken and nothing changes.
 
 The choice survives rebuilding a body's voxel shapes. Removing a body clears it. Apply it again to new handles, including after loading.
 Walking capsules use Rapier group 32 as their sole membership. Reserve that bit when supplying custom collision groups.

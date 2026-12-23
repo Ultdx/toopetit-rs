@@ -528,6 +528,11 @@ impl<'a> StaticCursor<'a> {
         }
     }
 
+    /// Whether the last box prepared may hold an object.
+    pub fn near_objects(&self) -> bool {
+        !self.near.is_empty()
+    }
+
     /// True if `[lo, hi]` holds only unloaded generated heightfield relief (no objects, no loaded columns).
     pub fn relief_only(&self, lo: DVec3, hi: DVec3) -> bool {
         if !self.terrain || !self.near.is_empty() {

@@ -7451,3 +7451,10 @@ support was looked for along the contact's normal, the body's cell too, each up 
 - **Under a column's bottom the ground goes on.** A piece at the foot of a trench lies on a layer its column was given for it. The column left and loaded again has it no more, and the piece's
   support, read in the column's volume alone, was air: ten pieces of thirty-eight were let go once loaded, by 3 to 90 cm. It is read as the rest of the world reads the ground
   (`TerrainStream::terrain_cell`): none of twenty-five (`what_lies_under_the_bottom_of_a_column_loaded_again_is_held`).
+
+## A way out from under a tree that hardly moves
+
+A felled tree marked `Block` took up to 11.7 s to come to rest, at 0.01 to 0.13 m/s. Until then one on foot met the boxes of its body, which fill the room between its boughs: no way
+out in any of eight directions, in six falls of six, while its cells left some; and the capsule held the tree up. Such a body is now met by its cells while no part of it moves faster than
+0.3 m/s (0.5 once it is), by the rays that ask for what stands: light matter and what bends are gone through, a bough lower than a step is climbed. Moving, its boxes stop and strike as
+before (`still_bodies.rs`, `PhysicsEngine::set_walker_by_cells`).

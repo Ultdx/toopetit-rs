@@ -465,7 +465,7 @@ impl PhysicsEngine {
                 .friction(0.65)
                 .restitution(0.0)
                 .active_hooks(hooks);
-            if self.walker_bodies.ignored.contains(&body) {
+            if self.walker_bodies.through(body) {
                 let groups = rapier3d::prelude::InteractionGroups::all();
                 cb = cb.collision_groups(groups.with_filter(groups.filter - crate::walker_contacts::WALKER));
             }

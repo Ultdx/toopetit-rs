@@ -1489,6 +1489,8 @@ pub fn glued_parts(d: &ModelData, r: i32) -> Vec<bool> {
 pub struct ActorWorld<'a> {
     pub objects: &'a mut SlotMap<ObjectId, VoxelObject>,
     pub statics: &'a StaticMatter,
+    /// The bodies that hardly move, met by their cells (`still_bodies.rs`).
+    pub still: &'a StaticMatter,
     pub physics: &'a mut PhysicsEngine,
     pub palette: &'a tp_voxel::Palette,
     /// Where the seats the actors ride are (`seatAt`, by vehicle and seat: the seat's point in the world, the vehicle's heading in
@@ -2227,7 +2229,7 @@ impl ModelActors {
         }
         // (its body's own step: the walker; its feet read at the next)
         if let Some(b) = a.body.as_mut() {
-            let mut q = StaticWalkerQueries { cursor: w.statics.cursor(), physics: w.physics };
+            let mut q = StaticWalkerQueries::new(w.statics, w.still, w.physics);
             b.state.max_slope = a.max_slope.map_or(f64::INFINITY, |d| d.to_radians().tan());
             let m = &mut b.state.moves;
             (m.hoist, m.climb, m.swim, m.traverse, m.rise) = (a.moves.hoist, a.moves.climb, a.moves.swim, a.moves.traverse, a.rise);

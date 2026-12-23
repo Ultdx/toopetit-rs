@@ -225,6 +225,8 @@ pub struct VoxelWorld {
     pub objects: SlotMap<ObjectId, VoxelObject>,
     pub terrain: TerrainStream,
     pub static_matter: StaticMatter,
+    /// The bodies that hardly move, as one on foot meets them.
+    pub(crate) still_bodies: crate::still_bodies::StillBodies,
     pub physics: PhysicsEngine,
     pub granular: Granular,
     /// The share of a blast's crater thrown as loose matter that lands and is laid again (the oracle's command `loose`: 0 by
@@ -400,6 +402,7 @@ impl VoxelWorld {
             objects: SlotMap::with_key(),
             terrain,
             static_matter,
+            still_bodies: Default::default(),
             physics: PhysicsEngine::new(DVec3::ZERO),
             oracle_friction: false,
             granular_flow: false,
@@ -2164,6 +2167,7 @@ impl VoxelWorld {
                 let mut w = crate::model_actors::ActorWorld {
                     objects: &mut self.objects,
                     statics: &self.static_matter,
+                    still: &self.still_bodies.matter,
                     physics: &mut self.physics,
                     palette: &self.palette,
                     seats: &seats,
@@ -3305,12 +3309,14 @@ impl VoxelWorld {
             self.drive_rigid_joints(dt);
         }
 
+        self.tell_still_bodies();
         // 5. Actors (animated walkers + active ragdoll joint drives), then the scene's actors made of models.
         self.actors.step(
             dt,
             self.focus,
             &mut self.objects,
             &self.static_matter,
+            &self.still_bodies.matter,
             &mut self.physics,
         );
         if !self.model_actors.list.is_empty() || !self.model_actors.dropped.is_empty() {
@@ -3321,6 +3327,7 @@ impl VoxelWorld {
             let mut w = crate::model_actors::ActorWorld {
                 objects: &mut self.objects,
                 statics: &self.static_matter,
+                still: &self.still_bodies.matter,
                 physics: &mut self.physics,
                 palette: &self.palette,
                 seats: &seats,

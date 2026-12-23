@@ -59,6 +59,7 @@ pub mod taken;
 mod tints;
 pub mod vehicle_kits;
 pub mod vehicles_world;
+mod still_bodies;
 mod water_off;
 pub use water_off::WATER_SPEED;
 pub mod water_particles_world;

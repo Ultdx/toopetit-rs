@@ -4,7 +4,7 @@ use rapier3d::parry::{query::ShapeCastOptions, shape::Capsule};
 use rapier3d::prelude::{Collider, Group, Pose, QueryFilter, RigidBodyHandle, RigidBodySet, Rotation, Vector};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::{Character, PhysicsEngine, WalkerState};
+use crate::{Character, ObjectId, PhysicsEngine, WalkerState};
 
 /// Walking capsules are the only engine shapes with this sole membership.
 /// All other shapes keep their usual groups and still meet each other and the voxel proxies.
@@ -39,7 +39,9 @@ pub struct WalkerImpact {
 
 #[derive(Default)]
 pub(crate) struct WalkerBodies {
-    pub ignored: FxHashSet<RigidBodyHandle>,
+    ignored: FxHashSet<RigidBodyHandle>,
+    /// Met by their cells, which the world asks for itself ([`PhysicsEngine::set_walker_by_cells`]), not by their shapes.
+    by_cells: FxHashSet<RigidBodyHandle>,
     blocking: FxHashMap<RigidBodyHandle, Option<Motion>>,
 }
 
@@ -52,7 +54,13 @@ struct Motion {
 impl WalkerBodies {
     pub fn remove(&mut self, body: RigidBodyHandle) {
         self.ignored.remove(&body);
+        self.by_cells.remove(&body);
         self.blocking.remove(&body);
+    }
+
+    /// Whether the shapes of a body let the walkers through.
+    pub fn through(&self, body: RigidBodyHandle) -> bool {
+        self.ignored.contains(&body) || self.by_cells.contains(&body)
     }
 
     pub fn before_solve(&mut self, bodies: &RigidBodySet) {
@@ -67,20 +75,14 @@ impl PhysicsEngine {
     /// Set the response of this live dynamic body, including all its voxel shapes. Returns false for a missing or non-dynamic body.
     /// The choice survives a voxel shape rebuild and ends when the body is removed.
     pub fn set_walker_response(&mut self, body: RigidBodyHandle, response: WalkerResponse) -> bool {
-        let Some(rb) = self.bodies.get(body).filter(|b| b.is_dynamic()) else { return false };
-        let ignore = response == WalkerResponse::Ignore;
-        if self.walker_bodies.ignored.contains(&body) != ignore {
-            for &handle in rb.colliders() {
-                let col = &mut self.colliders[handle];
-                let mut groups = col.collision_groups();
-                groups.filter.set(WALKER, !ignore);
-                col.set_collision_groups(groups);
-            }
+        if self.bodies.get(body).is_none_or(|b| !b.is_dynamic()) {
+            return false;
         }
+        let before = self.walker_bodies.through(body);
         match response {
             WalkerResponse::Push => self.walker_bodies.remove(body),
             WalkerResponse::Ignore => {
-                self.walker_bodies.blocking.remove(&body);
+                self.walker_bodies.remove(body);
                 self.walker_bodies.ignored.insert(body);
             }
             WalkerResponse::Block => {
@@ -88,7 +90,40 @@ impl PhysicsEngine {
                 self.walker_bodies.blocking.entry(body).or_default();
             }
         }
+        self.let_walkers(body, before);
         true
+    }
+
+    /// The shapes of `body` told again whether they let the walkers through, where they did so (`before`) or not.
+    fn let_walkers(&mut self, body: RigidBodyHandle, before: bool) {
+        let through = self.walker_bodies.through(body);
+        let Some(rb) = self.bodies.get(body).filter(|_| through != before) else { return };
+        for &handle in rb.colliders() {
+            let col = &mut self.colliders[handle];
+            let mut groups = col.collision_groups();
+            groups.filter.set(WALKER, !through);
+            col.set_collision_groups(groups);
+        }
+    }
+
+    /// The bodies marked `Block`, the object of each.
+    pub fn blocking_bodies(&self) -> impl Iterator<Item = (RigidBodyHandle, ObjectId)> + '_ {
+        self.walker_bodies.blocking.keys().filter_map(|&h| Some((h, *self.collider_objects.get(self.bodies.get(h)?.colliders().first()?)?)))
+    }
+
+    /// A body marked `Block` met by its cells, which who steps the walkers asks for among what stands (the world's own steps do), and no more by its shapes: they neither stop
+    /// a walker, nor push it, nor bear on it. `false`: by its shapes again.
+    pub fn set_walker_by_cells(&mut self, body: RigidBodyHandle, on: bool) {
+        if on == self.walker_bodies.by_cells.contains(&body) || (on && !self.walker_bodies.blocking.contains_key(&body)) {
+            return;
+        }
+        let before = self.walker_bodies.through(body);
+        if on {
+            self.walker_bodies.by_cells.insert(body);
+        } else {
+            self.walker_bodies.by_cells.remove(&body);
+        }
+        self.let_walkers(body, before);
     }
 
     /// Limit a horizontal step along X or Z against the bodies marked for blocking. Used by the world's walker queries.
@@ -96,7 +131,7 @@ impl PhysicsEngine {
         if self.walker_bodies.blocking.is_empty() || d == 0.0 || !matches!(axis, 0 | 2) {
             return d;
         }
-        let blocks = |_, c: &Collider| c.parent().is_some_and(|b| self.walker_bodies.blocking.contains_key(&b));
+        let blocks = |_, c: &Collider| c.parent().is_some_and(|b| self.walker_bodies.blocking.contains_key(&b) && !self.walker_bodies.by_cells.contains(&b));
         let query = self.broad_phase.as_query_pipeline(
             self.narrow_phase.query_dispatcher(),
             &self.bodies,
