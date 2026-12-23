@@ -3352,9 +3352,7 @@ impl VoxelWorld {
         // 6. Vehicles: each one's autopilot, wheels on the ground (read in the voxels) and air (`vehicles_world.rs`).
         let chassis_bodies = self.vehicles_before(dt);
 
-        // 7. Grab springs, dynamic voxel-contact tasks, and Rapier step.
-        self.physics.apply_grabs(dt);
-
+        // 7. Dynamic voxel-contact tasks and Rapier step (the grabs' springs with it).
         let mut contact_tasks: Vec<ContactBodyTask> = Vec::new();
         let partners = if self.machines.rigid.is_empty() { FxHashMap::default() } else { self.joint_partners() };
         let mut live_bodies: FxHashSet<RigidBodyHandle> = FxHashSet::default();

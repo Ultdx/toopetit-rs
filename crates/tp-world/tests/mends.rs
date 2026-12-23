@@ -166,3 +166,19 @@ fn what_goes_through_a_pane_breaks_it() {
     assert!(past < 0.0 && gone == 0);
 }
 
+#[test]
+fn a_hand_pulls_no_harder_than_it_is_told() {
+    let mut w = VoxelWorld::new_empty(Palette::new());
+    let wood = w.palette.material_index("wood").unwrap();
+    let mut v = SparseVolume::new([40, 40, 40].into());
+    (0..64_000).for_each(|i| v.set(i % 40, i / 40 % 40, i / 1600, wood));
+    let id = w.add_object("crate", Mode::Rigid, v, DVec3::Y * 50.0, DQuat::IDENTITY);
+    let mass = w.physics.bodies[w.objects[id].body.unwrap()].mass() as f64;
+    // (three quarters of its weight: it falls, at a quarter of its pace)
+    w.apply_command(Command::GrabStart { object: id, local_point: DVec3::splat(0.2), target: DVec3::Y * 60.0, max_force: 0.75 * 9.81 * mass });
+    for _ in 0..30 {
+        w.step(FIXED_DT);
+    }
+    let v = w.objects[id].velocity.y;
+    assert!((v + 0.25 * 9.81 * 0.5).abs() < 0.2, "{v} m/s after half a second");
+}

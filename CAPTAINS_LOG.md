@@ -7592,3 +7592,4 @@ An audit's list of what is seen in a game, each looked at first, then a test tha
 - **A pane gone through whole.** The contacts let a body through what it strikes too fast (brittle matter, a board its energy can break), and nothing was told of it: it went through and the pane
   stayed. It breaks where the body goes through (`struck.rs`, the oracle's rule: 15 cm about it and more with the blow's energy, 2 m at most), its shards thrown, the body slowed by what it
   takes along. A plant's boughs let it through as they are.
+- **A hand twice as strong.** The pull of what is held was applied by the world's step, then by the physics': twice `max_force`. Once now: a game that was tuned on it may want twice the force.
