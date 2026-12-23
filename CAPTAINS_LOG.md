@@ -7307,6 +7307,12 @@ the whole branch in turn, twice; mean of a command, then the longest whole frame
   network and the saves). A cut kept as its shape and made into bricks when read weighs some 60 bytes at any size, 16 to 58 microseconds a brick.
 - A blast still takes one step its 126 ms: its columns made, its carving, its islands. More threads do not bring it under a frame; spreading it over steps on
   a counted budget would.
+- **Small cuts had become slower, which the bench did not show** (its strokes are large; a game cuts a layer of 10 cm by some 270 boxes of 1300 cells). Timed
+  in a game's own gallery, main and the branch in turn, twice: 31 ns a cell on main, 47 to 51 with the spans, 30 now; the search for islands 12.6 to 14.4 ms a
+  layer on main, 22.6 to 24.4 with the spans, 15.7 to 15.9 now. Three causes: every row of a box solved as any shape's is (its cells are now counted once, when
+  it lies along the grid), every loaded column gone through to find the one it touches (three or fewer are taken by their keys), a brick's edge told again at each
+  row of a cut (told once). For such cuts the branch changes nothing in the end: what it is for is the large ones.
+- The spans' test had no box that was not turned: each shape is now turned one time in two.
 - The core crates build for wasm32: rayon on the native targets alone, one after the other there.
 - What comes loose is the same as before, piece by piece, for the gallery and the blasts. The blade's three pieces have the same cells but come to rest 1 mm to 24 cm apart: main made
   80 columns the blade's box held and the blade never touched, with 15 bushes on them; they are not made any more.
