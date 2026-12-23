@@ -65,6 +65,8 @@ fn cut_tree(boxes: usize, among: bool) -> Option<Vec<Told>> {
     let cam = Camera::look_at(eye.to_array(), [foot.x, ground + 2.2, foot.z], 60.0);
     w.focus = eye;
     let aspect = f64::from(target.width) / f64::from(target.height);
+    // (a machine slow or busy: told by the images, never by the clock)
+    r.objects.waits = tp_render::objects::SwapWaits { leave_s: 60.0, fall_s: 60.0, place_s: 60.0 };
     let mut sync = WorldSync::new(&ctx, &mut r, &mut w, &cam, aspect);
     let mut frame = |w: &mut VoxelWorld, r: &mut VoxelRenderer| {
         sync.before_step(w);

@@ -7392,7 +7392,8 @@ blows through the plants of `test-plants`, 12 m around, fifteen seconds after th
   Where nothing else holds a body, 16 of its deep points push it out.
 - **Catching up.** Steps owed past one frame of them are dropped (`StepPace`): slow frames piled up seconds of them, and the picture stayed slow long after. `most_steps` (4) is the
   game's to set. The relief's top under a moving body is read once a column (`pin_tops`), not at each step.
-- **Shown late.** A cut tree waited 30 images for its pieces, 3 s at ten a second: it waits 0.3 s now, whatever the pace.
+- **Shown late.** A cut tree waited 30 images for its pieces, 3 s at ten a second: it waits 0.3 s now, whatever the pace
+  (`SwapWaits`), and is shown then in large cells if its fine ones are not there. The test of it, told by its images, sets longer waits.
 - Left: a piece rests on its boxes, coarser than its matter; and a blow through a wood still costs one step of 30 to 70 ms.
 - Tests, counts alone: `cut_trees_rest.rs` (a bough and its leaves are one body, nothing of it stays; a grove cut six times, 24 bodies at the last blow, none awake 20 s
   later, 48 boxes a body at most; a piece under the game's size; one saved in its fall; a trunk let go in the ground). Changed: a sawn plank's half is at rest when it is cut again; and what is left of the lab's cushion is told by its middle (39 cm through the 4 cm floor at step 80 before

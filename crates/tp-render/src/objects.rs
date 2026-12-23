@@ -148,7 +148,7 @@ pub struct ObjectTreeEntry {
     /// Not drawn yet: a scattered object whose own tree is not whole for the eye, the terrain's tree still showing it.
     pub(crate) hidden: bool,
     /// The scattered object whose place it takes, itself changed or a piece of it, while the terrain's tree still shows that one; and since when it waits
-    /// for it (`PLACE_S` at most).
+    /// for it ([`SwapWaits::place_s`] at most).
     in_place_of: Option<(String, Instant)>,
     /// A regional object's (`regional_trees.rs`): its nodes sampled where wanted, no pyramid built up front.
     pub regional: Option<Box<RegionalEntry>>,
@@ -1612,13 +1612,23 @@ pub struct Stamped {
 
 /// The distance told of a tile that goes with those of objects and has none (under "no box at all", over any object).
 const NO_OBJECT: f32 = 1e28;
-/// How long a scattered object leaving the terrain's tree waits for its own to be whole, at most (seconds: an atlas without rows).
-const LEAVE_S: f32 = 0.5;
-/// The same for one that moves, and for the pieces it was cut into. In seconds: counted in images, a tree cut stood whole for 3 s where a blow had brought them
-/// down to ten a second.
-const FALL_S: f32 = 0.3;
-/// And how long what takes its place waits for it to be gone from the terrain's tree, at most.
-const PLACE_S: f32 = 1.5;
+/// How long the image keeps what it shows of a scattered object that leaves the terrain's tree, at most (seconds). Counted in images, a tree cut stood whole for 3 s where a blow had
+/// brought them down to ten a second. What takes its place is shown then as it is, in large cells if its fine ones are not there.
+#[derive(Debug, Clone, Copy)]
+pub struct SwapWaits {
+    /// One that stands: until its own bricks are whole (an atlas without rows never has them).
+    pub leave_s: f32,
+    /// One that moves, and the pieces it was cut into.
+    pub fall_s: f32,
+    /// What takes its place, until it is gone from the terrain's tree.
+    pub place_s: f32,
+}
+
+impl Default for SwapWaits {
+    fn default() -> Self {
+        Self { leave_s: 0.5, fall_s: 0.3, place_s: 1.5 }
+    }
+}
 
 /// A scattered object at its first change: its tree made on a thread of its own, the terrain's tree showing it meanwhile.
 struct Leaving {
@@ -1637,6 +1647,7 @@ struct Leaving {
 /// GPU tables and BVH for all drawn voxel objects in a scene.
 pub struct SceneObjectsGpu {
     pub entries: Vec<ObjectTreeEntry>,
+    pub waits: SwapWaits,
     pub objects_tex: wgpu::Texture,
     pub hierarchy_tex: wgpu::Texture,
     pub slots_buf: wgpu::Buffer,
@@ -1801,6 +1812,7 @@ impl SceneObjectsGpu {
             temporal_eye: None,
             temporal_motion: std::env::var_os("TP_TAA_MOTION").is_none_or(|value| value != "0"),
             leaving: FxHashMap::default(),
+            waits: SwapWaits::default(),
             crowns: Vec::new(),
             crown_aliases: Vec::new(),
             left: Vec::new(),
@@ -2113,7 +2125,7 @@ impl SceneObjectsGpu {
         self.on_their_way.retain(|o| stands(&o.id));
         for e in &mut self.entries {
             let Some((id, since)) = &e.in_place_of else { continue };
-            if since.elapsed().as_secs_f32() > PLACE_S || !(self.leaving.contains_key(id) || left.iter().chain(&self.on_their_way).any(|o| o.id == *id)) {
+            if since.elapsed().as_secs_f32() > self.waits.place_s || !(self.leaving.contains_key(id) || left.iter().chain(&self.on_their_way).any(|o| o.id == *id)) {
                 e.in_place_of = None;
             }
         }
@@ -2133,6 +2145,7 @@ impl SceneObjectsGpu {
 
     /// The trees made by their threads put among the drawn objects, hidden until whole (`leave`).
     fn install_left(&mut self, store: &mut BrickTree, palette: &Palette) {
+        let waits = self.waits;
         let mut gone = Vec::new();
         for (id, l) in &mut self.leaving {
             if l.drawn {
@@ -2141,7 +2154,7 @@ impl SceneObjectsGpu {
                     continue;
                 };
                 (e.position, e.rotation) = (l.position, l.rotation);
-                e.hidden &= l.since.elapsed().as_secs_f32() < if l.moving { FALL_S } else { LEAVE_S };
+                e.hidden &= l.since.elapsed().as_secs_f32() < if l.moving { waits.fall_s } else { waits.leave_s };
                 if !Arc::ptr_eq(&l.built, &l.volume) {
                     let painted = tp_voxel::painted(&l.volume, palette);
                     let edits = brick_edits(&e.volume, painted.as_ref().map_or(&*l.volume, |p| &p.1));
@@ -2300,7 +2313,7 @@ impl SceneObjectsGpu {
         // (what is left of it whole, and the pieces cut off it too: else they show for a moment as the large cells of their coarsest nodes)
         let whole = |id: &str, l: &Leaving| {
             self.entries.iter().any(|e| e.id == id && !e.hidden)
-                && (l.since.elapsed().as_secs_f32() >= FALL_S || self.entries.iter().filter(|e| e.id != id && e.in_place_of.as_ref().is_some_and(|o| o.0 == id)).all(|e| e.whole(store)))
+                && (l.since.elapsed().as_secs_f32() >= self.waits.fall_s || self.entries.iter().filter(|e| e.id != id && e.in_place_of.as_ref().is_some_and(|o| o.0 == id)).all(|e| e.whole(store)))
         };
         let drawn: Vec<String> = self.leaving.iter().filter(|(id, l)| l.drawn && whole(id, l)).map(|(id, _)| id.clone()).collect();
         for id in drawn {
