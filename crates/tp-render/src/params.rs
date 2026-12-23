@@ -1,5 +1,5 @@
 //! Exact `< 64 KB` GPU uniform `Params` buffer (`39,408` bytes), palette tables, pattern layer
-//! tables, and blend group tables matching `shaders/bare.wgsl` and `planner.ts` byte-for-byte.
+//! tables, and blend group tables matching the shaders' and `planner.ts` byte-for-byte.
 //!
 //! Hard invariant #1 from `AGENTS.md`: `Params` MUST remain a `< 64 KB` uniform buffer
 //! (switching to a storage buffer regressed `rays` by +12% in Session 66). Verified at compile time
@@ -572,8 +572,7 @@ mod tests {
     fn gpu_params_layout_matches_wgsl_naga_reflection_byte_for_byte() {
         assert!(GPU_PARAMS_SIZE < 65_536, "Params must stay < 64 KB uniform limit");
         for shader in [
-            "bare", "beam", "normals", "particle_light", "ray_default", "ray_lit_weather", "ray_phase42", "ray_phase42_toon",
-            "ray_plain", "sky_bake", "sky_grid", "sky_grid_objects", "sun_map", "sun_map_far", "surface_fit", "torch_cube", "view_default",
+            "beam", "normals", "particle_light", "ray_phase42", "ray_phase42_toon", "sky_grid", "sun_map", "sun_map_far", "surface_fit",
         ] {
             layout_matches(shader, std::mem::offset_of!(GpuParams, partings), false);
         }

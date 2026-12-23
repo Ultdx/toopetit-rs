@@ -116,7 +116,7 @@ struct TreeWalk {
     wants: Vec<priority::Request>,
 }
 
-/// Priority score matching `tree-lod.ts:wantKey` and `shaders/select.wgsl`.
+/// Priority score matching `tree-lod.ts:wantKey`.
 #[inline]
 pub fn want_key(apparent: f64, d: f64, detail: f64, behind: bool, unseen: bool) -> f64 {
     let gross = apparent > 4.0 * detail;

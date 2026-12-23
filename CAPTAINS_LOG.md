@@ -7602,3 +7602,9 @@ An audit's list of what is seen in a game, each looked at first, then a test tha
 The light grids' torches have the colour of the lights in them since 18/12 (`P.rainbow.w`, `torchTint`), in four of the shaders that read them. The cartoon's, the plants near the eye's
 (`foliage_cull`), the grains' (`particle`) and the mist's (`volume`) still had a fire's: a blue lamp lit them orange. They read it now; a fire's and a lamp's own are as before.
 Test: `every_shader_lights_with_the_lights_colour` (the text of each shader: that colour is told in `torchTint` alone).
+
+## Ten shaders nothing loads
+
+`bare`, `clouds_5`, `ray_default`, `ray_lit_weather`, `ray_plain`, `select`, `sky_bake`, `sky_grid_objects`, `torch_cube` and `view_default` came with the first renderer and no program
+names them any more, neither as a string nor as an include: 9,700 lines, some of which a fix of the ones in use had to go through too. Only a check of the parameters' layout read seven of
+them. Taken out; what they were is in the history.

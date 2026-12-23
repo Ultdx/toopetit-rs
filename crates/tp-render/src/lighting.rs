@@ -3054,7 +3054,7 @@ mod torch_tests {
                 read += 1;
             }
         }
-        assert!(read >= 8, "{read} shaders");
+        assert!(read >= 5, "{read} shaders");
     }
 
     /// The grid's torches are a fire's colour for a lamp's and a fire's lights, the lights' own for any other: a blue lamp lights blue.
