@@ -261,7 +261,7 @@ fn a_revealed_wall_does_not_inherit_the_occluder_or_its_noise() {
     renderer.options.sun_bodies = false;
     renderer.objects.temporal_motion = true;
     let camera = Camera::look_at([0.0, 0.0, 0.36], [0.0; 3], 53.130104);
-    for scale in [0.0, 0.75] {
+    for scale in [0.0, 0.75, 0.67] {
         renderer.options.post.reconstruct = scale > 0.0;
         renderer.options.post.reconstruct_scale = if scale > 0.0 { scale } else { 1.0 };
         renderer.frame = 0;
@@ -271,7 +271,7 @@ fn a_revealed_wall_does_not_inherit_the_occluder_or_its_noise() {
             let at = [if frame < 24 { -0.06 } else { 0.35 }, -0.04, 0.12];
             assert!(renderer.sync_object_pose("screen", at, [0.0, 0.0, 0.0, 1.0]));
             renderer.render_frame(&ctx, &camera, &target.view, 320, 180, frame as f32 / 60.0).unwrap();
-            if [23, 24, 25, 30, 63].contains(&frame) {
+            if [23, 24, 25, 27, 31, 49, 63].contains(&frame) {
                 frames.push(target.read_rgba8(&ctx).unwrap());
             }
         }
@@ -281,7 +281,7 @@ fn a_revealed_wall_does_not_inherit_the_occluder_or_its_noise() {
             for y in 72..108 {
                 for x in 126..194 {
                     let i = (320 * y + x) * 4;
-                    let delta = |j| f64::from(frames[frame][j]) - f64::from(frames[4][j]);
+                    let delta = |j| f64::from(frames[frame][j]) - f64::from(frames[6][j]);
                     let v = delta(i);
                     let around = (delta(i - 4) + delta(i + 4) + delta(i - 1280) + delta(i + 1280)) / 4.0;
                     sq[0] += v * v;
@@ -291,8 +291,8 @@ fn a_revealed_wall_does_not_inherit_the_occluder_or_its_noise() {
             }
             sq.map(|v| (v / count as f64).sqrt())
         };
-        let [covered, first, second, later] = [0, 1, 2, 3].map(noise);
-        println!("scale={scale} rms and high pass: covered={covered:.2?} reveal={first:.2?} next={second:.2?} six_frames={later:.2?}");
+        let [covered, first, second, fourth, eighth, last] = [0, 1, 2, 3, 4, 5].map(noise);
+        println!("scale={scale} rms and high pass: covered={covered:.2?} reveal={first:.2?} next={second:.2?} fourth={fourth:.2?} eighth={eighth:.2?} 26th={last:.2?}");
         assert!(covered[0] > 4.0, "the screen should be visible");
         assert!(first[0] < covered[0], "the wall should appear at once");
         // The reference under daylight reached 33 RMS and 43 high pass

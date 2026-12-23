@@ -7517,3 +7517,18 @@ A cloth's node found in a limb is sent out by the cloth's own outside. A lock th
 - **Now** a strand leaves a limb by the shortest way.
 - **Measured** on a lock 25 cm deep, 2 cm before a limb of 12 cm that tips by 10 degrees and back, its middle 1 cm to the one side or the other of the limb's axis. Farthest from
   its shape, aside: 4.6 and 8.5 cm before, 4.6 and 4.6 cm now.
+
+## No grain behind a body that turns
+
+The ground a body uncovers has no light kept from the images before: it showed one image's rays, a grain that took some twenty images to go, all around a tree that turns as it falls.
+
+- **Now** a pixel with no light kept starts from the mean of the twenty-five about it, nearly even, of those at its depth alone (nearer the farther they are from it); it was of nine, the
+  middle one worth four. What the first image leaves of its grain is averaged at a tenth of each image after, and lasts some twenty.
+- **Measured** on the card (`a_revealed_wall_does_not_inherit_the_occluder_or_its_noise`), a wall a screen leaves, how far from the wall lit for long, in levels of 255:
+
+  | after it is uncovered | first image | second | fourth | eighth | 26th |
+  | --- | --- | --- | --- | --- | --- |
+  | before | 4.7 | 4.3 | 3.7 | 3.4 | 2.4 |
+  | now | 2.5 | 2.3 | 2.5 | 2.4 | 2.4 |
+
+  The same at 0.75 and at 0.67 of the image's size. The pass costs what it did (0.02 ms on the test's image), and what stands still is the same to the pixel.

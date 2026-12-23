@@ -194,11 +194,12 @@ fn sharpHistory(uv: vec2f) -> vec3f {
 fn revealed(q: vec2i, c: vec4f) -> vec4f {
   let size = vec2i(textureDimensions(current));
   var sum = vec4f(0.0);
-  for (var y = -1; y <= 1; y++) {
-    for (var x = -1; x <= 1; x++) {
-      let v = textureLoad(current, clamp(q + vec2i(x, y), vec2i(0), size - 1), 0);
-      if (abs(v.a - c.a) <= 0.008 * abs(c.a) + 0.012) {
-        let w = select(1.0, 2.0, x == 0) * select(1.0, 2.0, y == 0);
+  // (five by five, nearly even: some twenty rays' worth. Its grain is averaged at a tenth of each frame after, so what this one leaves of it lasts some twenty frames)
+  for (var y = -2; y <= 2; y++) {
+    for (var x = -2; x <= 2; x++) {
+      let v = textureLoad(current, clamp(q + vec2i(x, y), vec2i(0), size - 1), 0); let far = f32(max(abs(x), abs(y)));
+      if (abs(v.a - c.a) <= 0.006 * far * abs(c.a) + 0.012) {
+        let w = select(2.0, 1.0, abs(x) == 2) * select(2.0, 1.0, abs(y) == 2);
         sum += w * vec4f(v.rgb / (1.0 + luma(v.rgb)), 1.0);
       }
     }
