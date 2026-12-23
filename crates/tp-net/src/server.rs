@@ -1347,7 +1347,8 @@ impl NetServer {
         let nickname = clean_nickname(&hello.nickname, &format!("player {handle}"));
         // (who it is: the transport's word, else its secret, kept as a hash of it; one already playing is another instance of it, a
         // guest then, unless it has not been heard for 3 s: its connection was lost, this is it coming back)
-        let mut identity = token_key(&s.conn.identity().unwrap_or(hello.token.clone())).unwrap_or_default();
+        let who = s.conn.identity().or_else(|| Some(hello.token.clone()).filter(|t| !crate::transport::VOUCHED.iter().any(|v| t.starts_with(v))));
+        let mut identity = who.and_then(|w| token_key(&w)).unwrap_or_default();
         if let Some(k) = (0..self.slots.len()).find(|&k| k != i && !identity.is_empty() && self.slots[k].joined && self.slots[k].identity == identity) {
             if self.slots[k].heard.elapsed().as_secs_f64() > 3.0 || !self.slots[k].conn.is_open() {
                 self.remember(k, world);
@@ -1461,6 +1462,12 @@ impl NetServer {
             };
             if matches!(cmd, Command::SetTimeScale { .. }) && !self.options.allow_time_scale {
                 s.replies.push((request, "the time scale is the server's".into()));
+                self.stats.refused += 1;
+                continue;
+            }
+            // (refused too when it is no number)
+            if let Some(m) = cmd.span_m().filter(|m| m.partial_cmp(&self.options.limits.edit_most_m).is_none_or(|o| o.is_gt())) {
+                s.replies.push((request, format!("too large ({m:.1} m, {} at most)", self.options.limits.edit_most_m)));
                 self.stats.refused += 1;
                 continue;
             }
@@ -2141,11 +2148,10 @@ impl NetServer {
             });
             s.vehicle_sent.extend(changed);
         }
+        let fires = fires_shown(&j.fire, &points, limits.interest_m, limits.fires_per_state);
         w.section(server_tag::FIRE, |w| {
-            w.varint(j.fire.len() as u64);
-            for v in &j.fire {
-                w.f32(*v);
-            }
+            w.varint(fires.len() as u64 * 4);
+            fires.iter().flatten().for_each(|v| w.f32(*v));
         });
         // (the reliable pieces, under the budget)
         let mut pieces = 0;
@@ -2176,6 +2182,25 @@ impl NetServer {
 /// Where the walking character `whose` says stands (its feet, its heading); one that rides, its seat.
 fn standing(world: &VoxelWorld, whose: impl Fn(&str) -> bool) -> Option<([f64; 3], f64)> {
     world.model_actors.list.iter().find(|a| whose(&a.id)).map(|a| (a.p, a.yaw)).filter(|(p, _)| p.iter().all(|v| v.is_finite()))
+}
+
+/// The fires (x, y, z, heat each) told to one who looks from `points`: those within `reach` m (all of them without a point), one a cell
+/// of a grid just coarse enough for `most` of them.
+fn fires_shown(fires: &[f32], points: &[DVec3], reach: f64, most: usize) -> Vec<[f32; 4]> {
+    let at = |f: &[f32; 4]| DVec3::new(f64::from(f[0]), f64::from(f[1]), f64::from(f[2]));
+    let mut near: Vec<[f32; 4]> = fires.as_chunks().0.to_vec();
+    near.retain(|f| points.is_empty() || points.iter().any(|p| p.distance_squared(at(f)) <= reach * reach));
+    let mut cell = 0.32;
+    while near.len() > most {
+        // (the first of each cell in the fires' own order: the same from one state to the next while it burns)
+        let mut seen: FxHashSet<[i32; 3]> = FxHashSet::default();
+        near.retain(|f| seen.insert((at(f) / cell).floor().as_ivec3().to_array()));
+        if cell > 4.0 * reach {
+            near.truncate(most);
+        }
+        cell *= 1.5;
+    }
+    near
 }
 
 /// What a player's secret is kept as: 128 bits of its hash, never itself (a save read by another gives no one's place).

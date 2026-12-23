@@ -212,6 +212,10 @@ pub struct NetLimits {
     pub frame_most: usize,
     /// commands a second a player may send (more are refused)
     pub commands_per_second: f64,
+    /// the longest side (m) of the matter one command of a player may change or make (`Command::span_m`; a larger one is refused)
+    pub edit_most_m: f64,
+    /// fires a client is told of per state at most: those of its surroundings, thinned evenly beyond
+    pub fires_per_state: usize,
     /// bytes a connection may hold written and not gone before the next state waits (the latest values are made again)
     pub buffered_most: usize,
     /// bytes a client may have waiting in its reliable queue before it is dropped (too slow)
@@ -252,6 +256,8 @@ impl Default for NetLimits {
             bytes_per_client: 512_000.0,
             frame_most: 16_384,
             commands_per_second: 480.0,
+            edit_most_m: 8.0,
+            fires_per_state: 256,
             buffered_most: 256 << 10,
             queue_most: 64 << 20,
             poses_per_state: 512,

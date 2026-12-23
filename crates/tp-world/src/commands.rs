@@ -100,6 +100,22 @@ pub struct VelocityBody {
     pub angular: Option<DVec3>,
 }
 
+impl Command {
+    /// The longest side (m) of the box of matter it may change or make, `None` for one that does neither or is held elsewhere (a throw's
+    /// ball, a fire, `place/v1`).
+    pub fn span_m(&self) -> Option<f64> {
+        Some(match self {
+            Self::Dig { radius_m, .. } | Self::Bullet { radius_m, .. } | Self::Explode { radius_m, .. } | Self::Recolor { radius_m, .. } => radius_m.abs() * 2.0,
+            Self::ModifyVolume { shape, .. } => {
+                let (lo, hi) = crate::transactions::shape_world_aabb(shape);
+                (hi - lo).to_array().into_iter().fold(0.0, |a, b| if b.is_nan() { b } else { b.max(a) })
+            }
+            Self::AddBlock { dims_cm, .. } => f64::from(dims_cm.iter().copied().max().unwrap_or(0)) * tp_voxel::VOXEL,
+            _ => return None,
+        })
+    }
+}
+
 /// Strongly-typed command dispatched to [`crate::VoxelWorld::apply_command`].
 #[derive(Debug, Clone)]
 pub enum Command {

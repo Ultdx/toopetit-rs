@@ -23,10 +23,14 @@ pub trait Connection: Send {
     /// Where it comes from (an address, a Steam id), for the logs.
     fn remote(&self) -> String;
     /// Who the transport itself says is there (Steam's: checked by it), by which a server knows a player again; none for an address.
+    /// It starts by one of [`VOUCHED`].
     fn identity(&self) -> Option<String> {
         None
     }
 }
+
+/// How what a transport itself says of who is there starts: a player's own secret that starts so is no one's (a guest).
+pub const VOUCHED: &[&str] = &["steam:"];
 
 /// Where a server's connections come from.
 pub trait Listener: Send {

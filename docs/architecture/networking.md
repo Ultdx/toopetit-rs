@@ -146,7 +146,9 @@ at every state. The terrain's changed bricks go every `bricks_every` states (4: 
   (`add_models`, `HostOptions::asset_dirs`) and is **sent those its computer lacks** (`models_ready`); the palette's fingerprint
   travels with the environment and a client whose palette differs all the same says so (`NetClient::problem`).
 - What a connection may cost: a frame of 1 MB at most (`CLIENT_FRAME_MOST`, nothing set aside for a longer one), its hello within 10 s
-  (`hello_s`), 480 commands a second (`commands_per_second`); a frame that cannot be read closes it.
+  (`hello_s`), 480 commands a second (`commands_per_second`); a frame that cannot be read closes it. A command makes or changes matter over 8 m at the most
+  (`edit_most_m`, `Command::span_m`), a block 64 million cells anywhere; larger it is refused, the player told. What a server's own rules do has no such bound.
+- **Fires told**: 256 a state to each client (`fires_per_state`), those within its interest, evenly fewer the more there are.
 - A player may not take away, walk or seat another's character (`server.rs:may`): its tools may knock it down, push it, cut it.
 - A game that adds models to its world (`character_model`) does it the same way on the server and its clients: their palettes grow
   alike. `NetServer::start` takes the world as the scene made it, before a listen server's own game adds anything.
@@ -160,6 +162,7 @@ at every state. The terrain's changed bricks go every `bricks_every` states (4: 
 - **Who it is**: a random secret its computer keeps (`%APPDATA%/toopetit/player-<nickname>.id`), or what Steam says; the server keeps a
   hash of it, never itself. One who comes back starts where it left, with what its game kept (`GameContext::keep`, `Start::kept`). The same
   identity twice at once: the second is a guest, unless the first has not been heard for 3 s (its connection was lost).
+  What a transport says of who is there starts by a word of its own (`transport::VOUCHED`), which no secret may.
 - **One who leaves**, or whose connection is lost: what it held dropped, its vehicle braked and its seat freed, its character gone.
 - **What is no more**: a client makes the scene's and the scattered objects itself; those gone are told by name (`gone`).
 

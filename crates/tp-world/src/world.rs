@@ -1941,6 +1941,10 @@ impl VoxelWorld {
                 undo,
             } => {
                 let dims = IVec3::new(dims_cm[0].max(1), dims_cm[1].max(1), dims_cm[2].max(1));
+                let most = crate::transactions::MAX_REGIONAL_CELLS;
+                if dims.as_dvec3().element_product() > most {
+                    return CommandOutcome::Refused(format!("block too large (more than {most} cells)"));
+                }
                 let mut vol = SparseVolume::new(dims);
                 for z in 0..dims.z {
                     for y in 0..dims.y {

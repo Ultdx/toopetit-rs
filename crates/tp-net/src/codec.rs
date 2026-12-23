@@ -155,7 +155,7 @@ impl<'a> Reader<'a> {
         self.pos >= self.buf.len()
     }
     fn need(&self, n: usize) -> Read<()> {
-        if self.pos + n > self.buf.len() { Err(FrameError("truncated")) } else { Ok(()) }
+        if n > self.left() { Err(FrameError("truncated")) } else { Ok(()) }
     }
     pub fn u8(&mut self) -> Read<u8> {
         self.need(1)?;
@@ -357,6 +357,20 @@ pub fn quantized_quat(q: [f64; 4], wide: bool) -> [f64; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_length_beyond_the_frame_is_refused() {
+        for n in [4, 1 << 20, u64::from(u32::MAX), u64::MAX - 9, u64::MAX] {
+            let mut w = Writer::new();
+            w.u8(7);
+            w.varint(n);
+            w.raw(&[1, 2, 3]);
+            let mut r = Reader::new(&w.buf);
+            r.u8().unwrap();
+            assert!(r.clone().bytes().is_err() && r.clone().text().is_err() && r.clone().json().is_err() && r.clone().count(1).is_err(), "{n}");
+            assert!(Reader::new(&w.buf).section().is_err(), "{n}");
+        }
+    }
 
     #[test]
     fn varints_round_trip() {
