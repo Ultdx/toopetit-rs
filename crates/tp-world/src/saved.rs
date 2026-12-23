@@ -643,6 +643,6 @@ impl VoxelWorld {
 
     /// Whether nothing is on its way that a save would lose: no grain in flight, no blast being carved, no object being broken.
     pub fn is_quiet(&self) -> bool {
-        self.granular.grains.is_empty() && self.terrain.active_blasts.is_empty() && !self.fractures.busy() && self.flying_chunks.is_empty()
+        self.granular.grains.is_empty() && self.terrain.active_blasts.is_empty() && !self.fractures.busy() && self.cuts_shared.is_empty() && self.flying_chunks.is_empty()
     }
 }

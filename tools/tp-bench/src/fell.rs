@@ -4,7 +4,7 @@
 //! Told each second: the bodies awake, the bodies there, the pieces at rest, the step's mean and longest. At the end: who is still awake and why, and the pieces
 //! at rest that nothing holds.
 //!
-//! `tp-bench fell [--blows=4] [--every=240] [--seconds=40] [--scene=test-plants] [--at=x,z] [--radius=12] [--list=12]`
+//! `tp-bench fell [--blows=4] [--every=240] [--seconds=40] [--scene=test-plants] [--at=x,z] [--radius=12] [--list=12] [--beside]` (`cuts_beside`; its steps then a 60th of a second apart, as in a game)
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -178,6 +178,7 @@ pub fn run(args: &[String]) -> ExitCode {
     };
     let c = scene.description.camera.as_ref().expect("a scene with a camera");
     let mut w = VoxelWorld::from_loaded_scene(&scene);
+    w.cuts_beside = args.iter().any(|a| a == "--beside");
     (w.blast_loose, w.granular_flow, w.terrain.snow_on_edits) = (0.1, true, true);
     let at = flag_value(args, "at").map_or(DVec3::from_array(c.target), |s| {
         let v: Vec<f64> = s.split(',').filter_map(|v| v.parse().ok()).collect();
@@ -211,7 +212,11 @@ pub fn run(args: &[String]) -> ExitCode {
             let (met, cells, ms) = blow(&mut w, p - way * 7.0, way, 18.0);
             println!("blow {k}: {met} plants cut, {cells} cells, {ms:.0} ms of commands");
         }
+        let begun = Instant::now();
         w.step(FIXED_DT);
+        if w.cuts_beside {
+            std::thread::sleep(std::time::Duration::from_secs_f64((FIXED_DT - begun.elapsed().as_secs_f64()).max(0.0)));
+        }
         let _ = (w.take_terrain_edits(), w.take_effects());
         if w.stats.step_ms > sum.1 {
             let (s, p) = (&w.stats, &w.stats.physics);

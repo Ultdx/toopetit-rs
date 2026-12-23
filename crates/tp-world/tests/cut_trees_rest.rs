@@ -455,3 +455,65 @@ fn what_lies_under_the_bottom_of_a_column_loaded_again_is_held() {
     assert!(laid(ground), "on the ground");
     assert!(!laid(ground + 0.5), "in the air");
 }
+
+/// A trunk sawn through is shared out beside the steps where the game asks for it: whole in the steps right after the blow, then the same pieces as at once. A blow in the
+/// meantime counts too, and a world about to be saved waits for none of it.
+#[test]
+fn a_large_cut_is_shared_out_beside_the_steps() {
+    let felled = |beside: bool, twice: bool, saved: bool| {
+        let mut w = VoxelWorld::new_empty(Palette::new());
+        w.terrain.active_radius_cols = 8;
+        w.terrain.preload_around(DVec3::ZERO, 0, 400);
+        w.cuts_beside = beside;
+        let (id, at) = sapling(&mut w);
+        assert!(cut(&mut w, at + DVec3::new(-0.1, 0.8, 0.0), at + DVec3::new(0.2, 0.84, 0.4), Some(vec![id])) > 0);
+        w.step(FIXED_DT);
+        // (the stump is a piece of its own once the trunk falls)
+        assert_eq!(w.objects[id].mode == Mode::Static, beside, "shared out in the step of the blow: {}", !beside);
+        if twice {
+            assert!(cut(&mut w, at + DVec3::new(-0.1, 2.4, 0.0), at + DVec3::new(0.2, 2.44, 0.4), Some(vec![id])) > 0);
+        }
+        let mut steps = 1;
+        if saved {
+            w.finish_cuts();
+        }
+        while w.objects[id].mode == Mode::Static && steps < 60 {
+            w.step(FIXED_DT);
+            steps += 1;
+        }
+        // (the second blow's own, a step later at most)
+        w.step(FIXED_DT);
+        let mut cells: Vec<u64> = w.objects.values().filter(|o| o.name.starts_with("sapling")).map(|o| o.volume.solid_count).collect();
+        cells.sort_unstable();
+        assert!(w.objects.values().filter(|o| o.mode == Mode::Rigid).all(|o| o.body.is_some()));
+        (cells, steps)
+    };
+    let (at_once, one) = felled(false, false, false);
+    let (later, steps) = felled(true, false, false);
+    println!("{at_once:?} at once in {one} step, beside {later:?} in {steps}");
+    assert_eq!(at_once, later);
+    assert!(at_once.len() == 2 && steps <= 6, "{steps} steps");
+    assert_eq!(felled(true, true, false).0, felled(false, true, false).0);
+    let (now, steps) = felled(true, false, true);
+    assert_eq!((now, steps), (at_once, 1));
+}
+
+/// A blade that takes a little more of the trunk at each step: what it has cut through is shared out all the same, not once it has stopped alone.
+#[test]
+fn a_trunk_cut_at_every_step_is_shared_out() {
+    let mut w = VoxelWorld::new_empty(Palette::new());
+    w.terrain.active_radius_cols = 8;
+    w.terrain.preload_around(DVec3::ZERO, 0, 400);
+    w.cuts_beside = true;
+    let (id, at) = sapling(&mut w);
+    assert!(cut(&mut w, at + DVec3::new(-0.1, 0.8, 0.0), at + DVec3::new(0.2, 0.84, 0.4), Some(vec![id])) > 0);
+    let mut steps = 0;
+    while w.objects[id].mode == Mode::Static && steps < 60 {
+        let y = 0.84 + 0.01 * f64::from(steps);
+        assert!(cut(&mut w, at + DVec3::new(-0.1, y, 0.0), at + DVec3::new(0.2, y + 0.01, 0.4), Some(vec![id])) > 0);
+        w.step(FIXED_DT);
+        steps += 1;
+    }
+    println!("shared out after {steps} steps of cutting");
+    assert!(steps <= 16, "{steps} steps");
+}

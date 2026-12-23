@@ -146,7 +146,7 @@ fn main() {
             server.publish(&mut world);
         }
         if saver.as_mut().is_some_and(|s| s.due(autosave)) {
-            save(saver.as_mut().unwrap(), &mut server, &world);
+            save(saver.as_mut().unwrap(), &mut server, &mut world);
         }
         if report.elapsed().as_secs_f64() >= 10.0 {
             steps_ms.sort_by(f64::total_cmp);
@@ -186,11 +186,11 @@ fn main() {
             }
             world.step(FIXED_DT);
         }
-        save(s, &mut server, &world);
+        save(s, &mut server, &mut world);
         // (one that could not be written: all of the world, once more)
         if let Err(e) = s.flush() {
             eprintln!("tp-server: not saved: {e}");
-            save(s, &mut server, &world);
+            save(s, &mut server, &mut world);
         }
         match s.flush() {
             Ok(()) => println!("tp-server: world saved"),
@@ -204,7 +204,9 @@ fn main() {
 }
 
 /// The world's changes since its last save written, its players with it.
-fn save(s: &mut WorldSaver, server: &mut NetServer, world: &tp_world::VoxelWorld) {
+fn save(s: &mut WorldSaver, server: &mut NetServer, world: &mut tp_world::VoxelWorld) {
+    world.finish_cuts();
+    let world = &*world;
     let players = server.players_saved(world, None);
     let done = s.save(world, &players, &|a| server.is_players(a, None));
     if let Some(e) = s.trouble.take() {

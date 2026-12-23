@@ -1427,6 +1427,7 @@ impl Running {
     /// The world written in its save, with this player's place (the character `name_tags` names) and what its game keeps.
     fn save(&mut self) {
         let Some(saver) = self.saver.as_mut() else { return };
+        self.world.finish_cuts();
         let mine = self.name_tags.as_deref();
         let players = match &mut self.net {
             Net::Host(server) => server.players_saved(&self.world, mine),

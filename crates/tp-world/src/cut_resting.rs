@@ -25,7 +25,7 @@ use tp_voxel::{BrickKey, SparseVolume};
 use crate::loose_parts::{LooseParts, Of};
 use crate::object::{Mode, VoxelObject, piece_name};
 use crate::supports::{RestsOn, SupportRegion};
-use crate::world::{RUBBLE_VOXELS, VoxelWorld};
+use crate::world::{RUBBLE_VOXELS, VoxelWorld, boxes_of};
 
 /// A part cut off of more than this many cells moves by bricks, never listed cell by cell (`PIECE_CELLS`).
 pub const PIECE_CELLS: usize = 4096;
@@ -43,11 +43,71 @@ const CRUMB_CELLS: usize = 512;
 /// The boxes of a piece's body at most, a chunk (`attach_dynamic_body`'s for a piece).
 const PIECE_BUDGET: usize = 24;
 
-/// A piece cut off whose body is made with the others of its pass.
+/// The boxes of a resting object's body once cut free (`attach_dynamic_body`'s).
+const RELEASED_BUDGET: usize = 12;
+/// Beside the steps (`cuts_beside`), objects of more than this many cells: the others take less than starting a thread for them would save.
+const BESIDE_CELLS: u64 = 20_000;
+/// How many times one is begun again whose object was cut meanwhile (a blade at work for several steps): then shared out in the step.
+const BESIDE_TRIES: u32 = 4;
+/// Shared out two steps after their cut, and one more for as many bricks as this.
+const BESIDE_BRICKS: usize = 300;
+
+/// A piece cut off whose body is made with the others of its pass (`boxes`: those of its body, when they are known).
 pub(crate) struct BodyToMake {
     id: ObjectId,
     parent: ObjectId,
     group: u64,
+    boxes: Option<Vec<tp_voxel::Shape>>,
+}
+
+/// What a resting object cut is shared out by, apart from the world: as it is when the cut is read, on whatever thread.
+struct Cut {
+    palette: std::sync::Arc<tp_voxel::Palette>,
+    least: usize,
+    scale: f64,
+    felled: bool,
+    many_boxes: bool,
+}
+
+/// A piece of an object by its bricks: its corner and its size there (cells), its matter, its body's boxes if it falls.
+struct CutPiece {
+    lo: IVec3,
+    dims: IVec3,
+    volume: SparseVolume,
+    boxes: Vec<tp_voxel::Shape>,
+}
+
+/// What becomes of a resting object cut: its matter without what leaves it by bricks (`None`: none does), the cells that stand alone, the pieces that stand and those
+/// that fall, the boxes of its own body when nothing holds it any more, the small pieces (their cells, whether they are rubble).
+struct CutPlan {
+    left: Option<SparseVolume>,
+    keep: Vec<[i32; 4]>,
+    standing: Vec<CutPiece>,
+    loose: Vec<CutPiece>,
+    whole: Option<Vec<tp_voxel::Shape>>,
+    falling: Vec<(Vec<[i32; 4]>, bool)>,
+}
+
+/// A cut shared out beside the steps (`VoxelWorld::cuts_beside`): its object and its matter as it was read, the step it is made at.
+pub(crate) struct Sharing {
+    oid: ObjectId,
+    volume: std::sync::Arc<SparseVolume>,
+    bottom: Vec<(i32, i32)>,
+    due: u64,
+    /// How many times it was begun before, its object cut again meanwhile.
+    tries: u32,
+    thread: std::thread::JoinHandle<(Vec<IVec3>, Option<CutPlan>)>,
+}
+
+/// Where cells `removed` of `o` were, for what rested on them.
+fn removed_region(oid: ObjectId, o: &VoxelObject, removed: &[IVec3]) -> SupportRegion {
+    let (mut lo, mut hi) = (IVec3::splat(i32::MAX), IVec3::splat(i32::MIN));
+    for c in removed {
+        lo = lo.min(*c);
+        hi = hi.max(*c + IVec3::ONE);
+    }
+    let (lo, hi) = world_box(o, lo, hi);
+    SupportRegion { support: RestsOn::Object(oid), lo, hi }
 }
 
 /// A point of an object to the world (`rotate` written out, then the position: `toWorld`).
@@ -127,17 +187,40 @@ impl VoxelWorld {
     pub fn split_cut_objects(&mut self) {
         // (a regional object's left for its own pass, bounded, at the next step: `regional.rs`, `split_regional`; searched here through
         // its generated bricks only, a cut would end where they end and the building be released)
-        let ids: Vec<ObjectId> =
-            self.objects.iter().filter(|(_, o)| !o.removed.is_empty() && o.regional.is_none()).map(|(id, _)| id).collect();
         self.stats.cuts_ms = 0.0;
-        if ids.is_empty() {
+        let due: Vec<Sharing> = {
+            let tick = self.tick;
+            let (due, later) = std::mem::take(&mut self.cuts_shared).into_iter().partition(|s| s.due <= tick);
+            self.cuts_shared = later;
+            due
+        };
+        let waited = |w: &Self, id: ObjectId| w.cuts_shared.iter().any(|s| s.oid == id);
+        let ids: Vec<ObjectId> =
+            self.objects.iter().filter(|(id, o)| !o.removed.is_empty() && o.regional.is_none() && !waited(self, *id)).map(|(id, _)| id).collect();
+        if ids.is_empty() && due.is_empty() {
             return;
         }
         let begun = web_time::Instant::now();
         let mut regions: Vec<SupportRegion> = Vec::new();
         self.bodies_to_make = Some(Vec::new());
         let mut read = 0u64;
-        for oid in ids {
+        // (those worked out beside the steps: applied, unless their object changed meanwhile, which is then begun again)
+        let mut again: Vec<(ObjectId, u32)> = Vec::new();
+        for s in due {
+            let Some((removed, plan)) = s.thread.join().ok() else { continue };
+            let Some(o) = self.objects.get_mut(s.oid) else { continue };
+            if std::sync::Arc::ptr_eq(&o.volume, &s.volume) && Self::cut_resting(o) {
+                drop(s.volume);
+                regions.push(removed_region(s.oid, o, &removed));
+                if let Some(plan) = plan {
+                    self.share_out(s.oid, plan, &removed, &s.bottom, &mut regions);
+                }
+            } else {
+                o.removed.extend(removed);
+                again.push((s.oid, s.tries + 1));
+            }
+        }
+        for oid in again.iter().map(|a| a.0).chain(ids.into_iter().filter(|id| !again.iter().any(|a| a.0 == *id))) {
             let Some(cells) = self.objects.get(oid).map(|o| o.volume.solid_count) else { continue };
             // (the others at the next steps, their cells already gone)
             if read > 0 && read + cells > CUT_CELLS {
@@ -155,15 +238,33 @@ impl VoxelWorld {
             if !Self::cut_resting(o) || o.volume.solid_count == 0 {
                 continue;
             }
+            let volume = std::sync::Arc::clone(&o.volume);
+            let (scale, felled, many_boxes) = (o.density_scale, o.rests_on.is_some(), o.many_boxes);
             // (the matter removed: what rests on it is checked)
-            let (mut lo, mut hi) = (IVec3::splat(i32::MAX), IVec3::splat(i32::MIN));
-            for c in &removed {
-                lo = lo.min(*c);
-                hi = hi.max(*c + IVec3::ONE);
+            let region = removed_region(oid, o, &removed);
+            // (its anchors prepared at its first search, cut or not)
+            let bottom = self.anchors_of(oid);
+            let palette = std::sync::Arc::clone(&self.palette);
+            let cut = Cut { palette, least: self.least_piece, scale, felled, many_boxes };
+            let beside = self.cuts_beside && !cfg!(target_arch = "wasm32");
+            let tries = again.iter().find(|a| a.0 == oid).map_or(0, |a| a.1);
+            if beside && tries < BESIDE_TRIES && volume.solid_count > BESIDE_CELLS {
+                read -= cells;
+                let due = self.tick + 2 + (volume.bricks.len() / BESIDE_BRICKS) as u64;
+                let (v, b) = (std::sync::Arc::clone(&volume), bottom.clone());
+                let thread = std::thread::spawn(move || {
+                    let plan = cut.plan(&v, &removed, &b);
+                    (removed, plan)
+                });
+                self.cuts_shared.push(Sharing { oid, volume, bottom, due, tries, thread });
+                continue;
             }
-            let (a, b) = world_box(o, lo, hi);
-            regions.push(SupportRegion { support: RestsOn::Object(oid), lo: a, hi: b });
-            self.split_resting_object(oid, &removed, &mut regions);
+            regions.push(region);
+            let plan = cut.plan(&volume, &removed, &bottom);
+            drop(volume);
+            if let Some(plan) = plan {
+                self.share_out(oid, plan, &removed, &bottom, &mut regions);
+            }
         }
         self.make_bodies();
         if !regions.is_empty() {
@@ -172,9 +273,11 @@ impl VoxelWorld {
         self.stats.cuts_ms = begun.elapsed().as_secs_f64() * 1e3;
     }
 
-    fn split_resting_object(&mut self, oid: ObjectId, removed: &[IVec3], regions: &mut Vec<SupportRegion>) {
-        let volume = std::sync::Arc::clone(&self.objects[oid].volume);
-        let v: &SparseVolume = &volume;
+}
+
+impl Cut {
+    /// What becomes of the resting object of matter `v`, its cells `removed` gone, held by its cells `bottom`; `None` when it is still one.
+    fn plan(&self, v: &SparseVolume, removed: &[IVec3], bottom: &[(i32, i32)]) -> Option<CutPlan> {
         let mut search = PartSearch::new(v, removed, false, usize::MAX);
         // (a long cut: every brick's parts read at once, on every thread)
         if removed.len() > LONG_CUT {
@@ -182,10 +285,8 @@ impl VoxelWorld {
         }
         let found = search.run();
         let mut memo = std::mem::take(&mut search.memo);
-        // (its anchors prepared at its first search, cut or not)
-        let bottom = self.anchors_of(oid);
         if found.closed.is_empty() {
-            return;
+            return None;
         }
         let nx = v.dims.x;
         let node_at = |x: i32, y: i32, z: i32, memo: &mut PartsMemo| -> Option<u64> {
@@ -195,7 +296,7 @@ impl VoxelWorld {
         // (the anchors still there, by their parts: read before anything is written)
         let mut anchored: FxHashSet<u64> = FxHashSet::default();
         let mut lost = false;
-        for &(c, y) in &bottom {
+        for &(c, y) in bottom {
             let (x, z) = (c % nx, c / nx);
             lost |= v.get(x, y, z) == 0;
             if v.get(x, y, z) != 0 {
@@ -230,7 +331,7 @@ impl VoxelWorld {
                 (held[i], lying[i]) = (true, true);
             }
         }
-        let by_bricks = self.falls_whole(v);
+        let by_bricks = falls_whole(&self.palette, v);
         let sizes: Vec<usize> = closed.iter().map(|n| part_count(v, n, &mut memo)).collect();
         // (what stays the object: the side left open; else what stands, unless a side that falls outweighs it all the same)
         let falls: usize = (0..closed.len()).filter(|&i| !held[i]).map(|i| sizes[i]).sum();
@@ -282,14 +383,15 @@ impl VoxelWorld {
         for (i, nodes) in leaving.iter().enumerate().filter(|(_, n)| !n.is_empty()) {
             if stands[i] {
                 standing.push(nodes);
-            } else if by_bricks && part_count(v, nodes, &mut memo) > PIECE_CELLS.max(self.least_piece) {
+            } else if by_bricks && part_count(v, nodes, &mut memo) > PIECE_CELLS.max(self.least) {
                 drops.push(nodes);
             } else {
                 let cells = part_cells(v, nodes, &mut memo);
-                let rubble = own[i] <= RUBBLE_VOXELS && cells.len() <= CRUMB_CELLS || cells.len() <= self.least_piece;
+                let rubble = own[i] <= RUBBLE_VOXELS && cells.len() <= CRUMB_CELLS || cells.len() <= self.least;
                 falling.push((cells, rubble));
             }
         }
+        let mut keep: Vec<[i32; 4]> = Vec::new();
         if found.open_count == 0 && release && v.solid_count <= HEAVY_CELLS {
             // (what still stands becomes one static piece of its own: with it the parts apart that hold to the ground by themselves)
             let mut nodes: FxHashSet<u64> = standing.iter().flat_map(|n| n.iter().copied()).collect();
@@ -298,145 +400,134 @@ impl VoxelWorld {
                     nodes.extend(others.parts[k as usize].iter().copied());
                 }
             }
-            let mut cells: Vec<[i32; 4]> = Vec::new();
             for_each_cell(v, |x, y, z, m| {
                 if node_at(x, y, z, &mut memo).is_some_and(|n| nodes.contains(&n)) {
-                    cells.push([x, y, z, m as i32]);
+                    keep.push([x, y, z, m as i32]);
                 }
             });
-            if !cells.is_empty() {
-                self.standing_piece(oid, &cells, regions);
-            }
             standing.clear();
         }
-        self.take_parts(oid, &volume, &standing, &drops, &mut memo, regions);
-        if release {
+        let (standing, loose, writes) = taken_parts(v, &standing, &drops, &mut memo);
+        // (the matter left, on a copy: the object's own is read by the picture meanwhile)
+        let left = (!keep.is_empty() || !writes.is_empty()).then(|| {
+            let mut left = v.clone();
+            for c in &keep {
+                left.set(c[0], c[1], c[2], 0);
+            }
+            for (key, w) in writes {
+                match w {
+                    None => left.replace_brick_uniform(key, 0),
+                    Some(cells) => left.replace_brick_cells(key, cells, None),
+                }
+            }
+            left
+        });
+        let palette = &self.palette;
+        // (the boxes of the large ones: a tree's crown and trunk took half the frame that felled it)
+        let piece = |p: tp_physics::parts::PartPiece| {
+            let (lo, dims) = (p.lo, p.dims);
+            CutPiece { lo, dims, volume: piece_volume(p).painted_as(v.paint_from(lo)), boxes: Vec::new() }
+        };
+        let standing = standing.into_iter().map(piece).collect();
+        let mut loose: Vec<CutPiece> = loose.into_iter().map(piece).collect();
+        let own = release.then(|| left.as_ref().unwrap_or(v));
+        let matters: Vec<(&SparseVolume, bool)> = own.iter().map(|v| (*v, true)).chain(loose.iter().map(|p| (&p.volume, false))).collect();
+        let mut boxes = tp_physics::parts::on_threads(&matters, 1, |&(v, own)| match own {
+            true => boxes_of(v, palette, self.scale, self.felled, self.felled.then_some(!self.many_boxes), RELEASED_BUDGET),
+            false => boxes_of(v, palette, 1.0, false, Some(true), PIECE_BUDGET),
+        })
+        .into_iter();
+        let whole = own.and_then(|_| boxes.next());
+        for (p, b) in loose.iter_mut().zip(boxes) {
+            p.boxes = b;
+        }
+        Some(CutPlan { left, keep, standing, loose, whole, falling })
+    }
+}
+
+impl VoxelWorld {
+    /// What was worked out of resting object `oid` made so: its standing pieces, those that fall, itself when nothing holds it any more.
+    fn share_out(&mut self, oid: ObjectId, plan: CutPlan, removed: &[IVec3], bottom: &[(i32, i32)], regions: &mut Vec<SupportRegion>) {
+        let CutPlan { left, keep, standing, loose, whole, falling } = plan;
+        {
+            let o = &self.objects[oid];
+            let boxed = |lo: IVec3, hi: IVec3| {
+                let (lo, hi) = world_box(o, lo, hi);
+                SupportRegion { support: RestsOn::Object(oid), lo, hi }
+            };
+            if !keep.is_empty() {
+                let (lo, hi) = cell_box(&keep);
+                regions.push(boxed(lo, hi));
+            }
+            for p in standing.iter().chain(&loose) {
+                regions.push(boxed(p.lo, p.lo + p.dims - IVec3::ONE));
+            }
+        }
+        if let Some(left) = left {
+            let o = &mut self.objects[oid];
+            o.volume = std::sync::Arc::new(left);
+            o.revision = o.revision.wrapping_add(1);
+            self.static_objects_dirty = true;
+        }
+        if !keep.is_empty() {
+            let (lo, hi) = cell_box(&keep);
+            let vol = cells_volume(&keep, lo, hi).painted_as(self.objects[oid].volume.paint_from(lo));
+            self.stand(oid, lo, vol);
+        }
+        for p in standing {
+            self.stand(oid, p.lo, p.volume);
+        }
+        for p in loose {
+            let o = &self.objects[oid];
+            let (at, rot, vel, ang, name) = (to_world(o, p.lo.as_dvec3() * 0.01), o.rotation, o.velocity, o.angular_velocity, o.name.clone());
+            self.add_fragment_of(oid, &name, p.volume, at, rot, vel, ang, Some(p.boxes));
+        }
+        if let Some(boxes) = whole {
             // (what rested on it checked over its whole box, as the oracle's release does: `voxel-world.ts`, "what rested on it")
             if let Some(o) = self.objects.get(oid) {
                 let (lo, hi) = o.world_aabb();
                 regions.push(SupportRegion { support: RestsOn::Object(oid), lo, hi });
             }
-            self.release_cut(oid, removed, &bottom);
+            self.release_cut(oid, removed, bottom, boxes);
         }
         for (part, rubble) in falling {
             self.drop_cells_as(oid, part, rubble, regions);
         }
     }
 
-    /// Whether an object's matter leaves it as whole pieces moved by bricks (`byBricks`): neither sand (grains) nor soil (clods) in it.
-    pub(crate) fn falls_whole(&self, v: &SparseVolume) -> bool {
-        let mut seen = [false; 256];
-        for b in v.bricks.values() {
-            for &m in b.cells.iter() {
-                seen[m as usize] = true;
-            }
-        }
-        for &m in v.uniform.values() {
-            seen[m as usize] = true;
-        }
-        (1..256).filter(|&m| seen[m]).all(|m| {
-            let p = &self.palette;
-            p.material(p.matter_of(m as u8)).is_none_or(|mat| {
-                mat.granular.as_ref().is_none_or(|g| g.repose <= 0.0) && mat.crumble.as_ref().is_none_or(|c| c.keep == Some(true))
-            })
-        })
-    }
-
-    /// Parts taken out of their object by bricks (`takeParts`): `standing` static pieces resting where it rests, `drops` bodies; the
-    /// object's bricks written once (a closed piece leaves no new neighbour), its dimensions kept.
-    fn take_parts(
-        &mut self,
-        oid: ObjectId,
-        volume: &SparseVolume,
-        standing: &[&Vec<u64>],
-        drops: &[&Vec<u64>],
-        memo: &mut PartsMemo,
-        regions: &mut Vec<SupportRegion>,
-    ) {
-        if standing.is_empty() && drops.is_empty() {
+    /// The cuts still worked out beside the steps waited for and made, for a world about to be saved: its trees cut through stand no more.
+    pub fn finish_cuts(&mut self) {
+        if self.cuts_shared.is_empty() {
             return;
         }
-        let pieces: Vec<_> = standing.iter().map(|n| part_piece(volume, n, memo)).collect();
-        let loose: Vec<_> = drops.iter().map(|n| part_piece(volume, n, memo)).collect();
-        // (every piece's bricks first, then the object's bricks written once)
-        let mut clear: FxHashMap<u32, FxHashSet<u16>> = FxHashMap::default();
-        let mut order: Vec<BrickKey> = Vec::new();
-        for nodes in standing.iter().chain(drops.iter()) {
-            for &n in nodes.iter() {
-                let key = BrickKey((n / 65536) as u32);
-                clear
-                    .entry(key.0)
-                    .or_insert_with(|| {
-                        order.push(key);
-                        FxHashSet::default()
-                    })
-                    .insert((n % 65536) as u16);
-            }
-        }
-        let mut writes: Vec<(BrickKey, Option<Box<[u8; tp_voxel::BRICK_CELLS]>>)> = Vec::new();
-        for key in order {
-            let labels = &clear[&key.0];
-            let Some(b) = volume.bricks.get(&key) else {
-                writes.push((key, None));
-                continue;
-            };
-            let p = volume_parts(volume, key, memo).expect("a node's brick has parts");
-            if labels.len() == p.n {
-                writes.push((key, None));
-                continue;
-            }
-            let mut rest = b.cells.clone();
-            for i in 0..tp_voxel::BRICK_CELLS {
-                if labels.contains(&p.labels[i]) {
-                    rest[i] = 0;
-                }
-            }
-            writes.push((key, Some(rest)));
-        }
-        {
+        self.cuts_shared.iter_mut().for_each(|s| s.due = 0);
+        let beside = std::mem::replace(&mut self.cuts_beside, false);
+        self.split_cut_objects();
+        self.cuts_beside = beside;
+    }
+
+    /// A static piece of object `oid`, its corner at `lo` in it, that rests where it does.
+    fn stand(&mut self, oid: ObjectId, lo: IVec3, vol: SparseVolume) {
+        let (at, rot, rests, name) = {
             let o = &self.objects[oid];
-            for piece in pieces.iter().chain(loose.iter()) {
-                let (a, b) = world_box(o, piece.lo, piece.lo + piece.dims - IVec3::ONE);
-                regions.push(SupportRegion { support: RestsOn::Object(oid), lo: a, hi: b });
-            }
-        }
-        {
-            let v = self.objects[oid].volume_mut();
-            for (key, w) in writes {
-                match w {
-                    None => v.replace_brick_uniform(key, 0),
-                    Some(cells) => v.replace_brick_cells(key, cells, None),
-                }
-            }
-        }
-        self.static_objects_dirty = true;
-        let (rests, rot) = {
-            let o = &self.objects[oid];
-            (o.rests_on, o.rotation)
+            (to_world(o, lo.as_dvec3() * 0.01), o.rotation, o.rests_on, o.name.clone())
         };
-        let name = self.objects[oid].name.clone();
-        for piece in pieces {
-            let at = to_world(&self.objects[oid], piece.lo.as_dvec3() * 0.01);
-            let paint = self.objects[oid].volume.paint_from(piece.lo);
-            let vol = piece_volume(piece).painted_as(paint);
-            let palette = std::sync::Arc::clone(&self.palette);
-            self.objects.insert_with_key(|id| {
-                let mut p = VoxelObject::new(id, piece_name(&name, id), Mode::Static, vol);
-                p.position = at;
-                p.rotation = rot;
-                p.fragment = true;
-                p.rests_on = rests;
-                p.mass = p.estimate_mass(&palette);
-                p
-            });
-        }
-        for piece in loose {
-            let at = to_world(&self.objects[oid], piece.lo.as_dvec3() * 0.01);
-            let paint = self.objects[oid].volume.paint_from(piece.lo);
-            let vol = piece_volume(piece).painted_as(paint);
-            let (vel, ang) = (self.objects[oid].velocity, self.objects[oid].angular_velocity);
-            self.add_fragment(oid, &name, vol, at, rot, vel, ang);
-        }
+        let palette = std::sync::Arc::clone(&self.palette);
+        self.static_objects_dirty = true;
+        self.objects.insert_with_key(|id| {
+            let mut p = VoxelObject::new(id, piece_name(&name, id), Mode::Static, vol);
+            p.position = at;
+            p.rotation = rot;
+            p.fragment = true;
+            p.rests_on = rests;
+            p.mass = p.estimate_mass(&palette);
+            p
+        });
+    }
+
+    /// Whether an object's matter leaves it as whole pieces moved by bricks (`byBricks`): neither sand (grains) nor soil (clods) in it.
+    pub(crate) fn falls_whole(&self, v: &SparseVolume) -> bool {
+        falls_whole(&self.palette, v)
     }
 
     /// Cells of a resting object that still stand once cut off from it: a static piece of its own, resting there (`standingPiece`:
@@ -454,22 +545,8 @@ impl VoxelWorld {
                 v.set(c[0], c[1], c[2], 0);
             }
         }
-        self.static_objects_dirty = true;
-        let (at, rot, rests, name) = {
-            let o = &self.objects[oid];
-            (to_world(o, lo.as_dvec3() * 0.01), o.rotation, o.rests_on, o.name.clone())
-        };
         let vol = cells_volume(cells, lo, hi).painted_as(self.objects[oid].volume.paint_from(lo));
-        let palette = std::sync::Arc::clone(&self.palette);
-        self.objects.insert_with_key(|id| {
-            let mut p = VoxelObject::new(id, piece_name(&name, id), Mode::Static, vol);
-            p.position = at;
-            p.rotation = rot;
-            p.fragment = true;
-            p.rests_on = rests;
-            p.mass = p.estimate_mass(&palette);
-            p
-        });
+        self.stand(oid, lo, vol);
     }
 
     /// Cells cut off that fall (`parts` of the pass, then `flushFragments`): out of the object, then a grain per matter when it is
@@ -540,6 +617,12 @@ impl VoxelWorld {
     /// A body cut off object `parent` (`makeFragment`'s, joined to the world): a fragment ignoring its parent while they separate.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn add_fragment(&mut self, parent: ObjectId, name: impl AsRef<str>, vol: SparseVolume, at: DVec3, rot: DQuat, vel: DVec3, ang: DVec3) {
+        self.add_fragment_of(parent, name, vol, at, rot, vel, ang, None);
+    }
+
+    /// [`Self::add_fragment`], its body's boxes already read (`boxes`).
+    #[allow(clippy::too_many_arguments)]
+    fn add_fragment_of(&mut self, parent: ObjectId, name: impl AsRef<str>, vol: SparseVolume, at: DVec3, rot: DQuat, vel: DVec3, ang: DVec3, boxes: Option<Vec<tp_voxel::Shape>>) {
         let palette = std::sync::Arc::clone(&self.palette);
         let id = self.objects.insert_with_key(|id| {
             let mut p = VoxelObject::new(id, piece_name(name.as_ref(), id), Mode::Rigid, vol);
@@ -554,11 +637,11 @@ impl VoxelWorld {
         let group = self.spawn_group_seq;
         self.spawn_group_seq += 1;
         if let Some(later) = &mut self.bodies_to_make {
-            later.push(BodyToMake { id, parent, group });
+            later.push(BodyToMake { id, parent, group, boxes });
             return;
         }
-        let shapes = self.body_shapes(id, PIECE_BUDGET, 1);
-        self.fragment_body(BodyToMake { id, parent, group }, shapes);
+        let shapes = boxes.unwrap_or_else(|| self.body_shapes(id, PIECE_BUDGET, 1));
+        self.fragment_body(BodyToMake { id, parent, group, boxes: None }, shapes);
     }
 
     /// The bodies of the pieces cut off in this pass: their boxes read on every thread, then each joined to the world in its order.
@@ -566,14 +649,15 @@ impl VoxelWorld {
         let Some(mut later) = self.bodies_to_make.take() else { return };
         later.retain(|b| self.objects.contains_key(b.id));
         let palette = std::sync::Arc::clone(&self.palette);
-        let of: Vec<_> = later.iter().filter_map(|b| self.objects.get(b.id)).map(crate::world::BoxesOf::new).collect();
-        let shapes = tp_physics::parts::on_threads(&of, 1, |o| o.read(&palette, PIECE_BUDGET, 1));
-        for (b, shapes) in later.into_iter().zip(shapes) {
+        let of: Vec<_> = later.iter().filter(|b| b.boxes.is_none()).filter_map(|b| self.objects.get(b.id)).map(crate::world::BoxesOf::new).collect();
+        let mut read = tp_physics::parts::on_threads(&of, 1, |o| o.read(&palette, PIECE_BUDGET, 1)).into_iter();
+        for mut b in later {
+            let Some(shapes) = b.boxes.take().or_else(|| read.next()) else { continue };
             self.fragment_body(b, shapes);
         }
     }
 
-    fn fragment_body(&mut self, BodyToMake { id, parent, group }: BodyToMake, shapes: Vec<tp_voxel::Shape>) {
+    fn fragment_body(&mut self, BodyToMake { id, parent, group, .. }: BodyToMake, shapes: Vec<tp_voxel::Shape>) {
         let Some((vel, ang)) = self.objects.get(id).map(|o| (o.velocity, o.angular_velocity)) else { return };
         if self.attach_body_with(id, vel, ang, true, shapes).is_some() {
             self.physics.filter_meta.insert(
@@ -594,7 +678,7 @@ impl VoxelWorld {
 
     /// A resting object cut free (`release`, then `tip`): a body, no longer resting (it leaves its column if it was scattered there),
     /// felled, tipping about its hinge.
-    pub(crate) fn release_cut(&mut self, oid: ObjectId, hinge: &[IVec3], bottom: &[(i32, i32)]) {
+    fn release_cut(&mut self, oid: ObjectId, hinge: &[IVec3], bottom: &[(i32, i32)], boxes: Vec<tp_voxel::Shape>) {
         // (a flying chunk at rest, dug from under: it flies again, no body)
         if self.objects.get(oid).is_some_and(|o| o.chunk) {
             self.relaunch_chunk(oid, DVec3::ZERO, DVec3::ZERO);
@@ -616,12 +700,80 @@ impl VoxelWorld {
         o.velocity = vel;
         o.angular_velocity = ang;
         self.static_objects_dirty = true;
-        if self.attach_dynamic_body(oid, vel, ang, false).is_none() {
+        if self.attach_body_with(oid, vel, ang, false, boxes).is_none() {
             if let Some(o) = self.objects.get_mut(oid) {
                 o.mode = Mode::Rigid;
             }
         }
     }
+}
+
+/// Whether an object's matter leaves it as whole pieces moved by bricks (`byBricks`): neither sand (grains) nor soil (clods) in it.
+fn falls_whole(palette: &tp_voxel::Palette, v: &SparseVolume) -> bool {
+    let mut seen = [false; 256];
+    for b in v.bricks.values() {
+        for &m in b.cells.iter() {
+            seen[m as usize] = true;
+        }
+    }
+    for &m in v.uniform.values() {
+        seen[m as usize] = true;
+    }
+    (1..256).filter(|&m| seen[m]).all(|m| {
+        palette.material(palette.matter_of(m as u8)).is_none_or(|mat| {
+            mat.granular.as_ref().is_none_or(|g| g.repose <= 0.0) && mat.crumble.as_ref().is_none_or(|c| c.keep == Some(true))
+        })
+    })
+}
+
+type Writes = Vec<(BrickKey, Option<Box<[u8; tp_voxel::BRICK_CELLS]>>)>;
+
+/// Parts taken out of `v` by bricks (`takeParts`): the pieces that stand, those that fall, and the bricks they leave behind, each written once (a closed piece leaves no
+/// new neighbour).
+fn taken_parts(
+    v: &SparseVolume,
+    standing: &[&Vec<u64>],
+    drops: &[&Vec<u64>],
+    memo: &mut PartsMemo,
+) -> (Vec<tp_physics::parts::PartPiece>, Vec<tp_physics::parts::PartPiece>, Writes) {
+    let pieces: Vec<_> = standing.iter().map(|n| part_piece(v, n, memo)).collect();
+    let loose: Vec<_> = drops.iter().map(|n| part_piece(v, n, memo)).collect();
+    // (every piece's bricks first, then the object's bricks written once)
+    let mut clear: FxHashMap<u32, FxHashSet<u16>> = FxHashMap::default();
+    let mut order: Vec<BrickKey> = Vec::new();
+    for nodes in standing.iter().chain(drops.iter()) {
+        for &n in nodes.iter() {
+            let key = BrickKey((n / 65536) as u32);
+            clear
+                .entry(key.0)
+                .or_insert_with(|| {
+                    order.push(key);
+                    FxHashSet::default()
+                })
+                .insert((n % 65536) as u16);
+        }
+    }
+    let mut writes: Writes = Vec::new();
+    for key in order {
+        let labels = &clear[&key.0];
+        let Some(b) = v.bricks.get(&key) else {
+            writes.push((key, None));
+            continue;
+        };
+        let p = volume_parts(v, key, memo).expect("a node's brick has parts");
+        if labels.len() == p.n {
+            writes.push((key, None));
+            continue;
+        }
+        let mut rest = b.cells.clone();
+        for i in 0..tp_voxel::BRICK_CELLS {
+            if labels.contains(&p.labels[i]) {
+                rest[i] = 0;
+            }
+        }
+        writes.push((key, Some(rest)));
+    }
+    (pieces, loose, writes)
 }
 
 /// The cells a cut removed, a bit each, by brick.

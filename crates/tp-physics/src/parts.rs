@@ -33,60 +33,86 @@ fn full_parts() -> Arc<BrickParts> {
     }))
 }
 
-/// The parts of a brick's cells (`brickParts`): labelled in the order of their first cell.
+/// The 16 cells of a row that hold matter, a bit each.
+#[inline]
+fn row_bits(row: &[u8]) -> u16 {
+    let half = |b: &[u8]| {
+        let w = u64::from_le_bytes(b.try_into().unwrap());
+        // (the high bit of each byte that is not 0, then the eight brought together)
+        let set = (((w & 0x7f7f_7f7f_7f7f_7f7f) + 0x7f7f_7f7f_7f7f_7f7f) | w) & 0x8080_8080_8080_8080;
+        ((set >> 7).wrapping_mul(0x0102_0408_1020_4080) >> 56) as u16
+    };
+    half(&row[..8]) | half(&row[8..16]) << 8
+}
+
+/// The parts of a brick's cells (`brickParts`), labelled in the order of their first cell: run of cells by run of cells, each joined to those it touches in the rows
+/// before (cell by cell, a tree cut through took 40 ms to read).
 pub fn brick_parts(cells: &[u8; BRICK_CELLS]) -> BrickParts {
-    let mut labels = Box::new([0u16; BRICK_CELLS]);
-    let mut stack: Vec<usize> = Vec::with_capacity(BRICK_CELLS);
-    let mut counts: Vec<i32> = Vec::new();
-    let mut n: u16 = 0;
-    for i in 0..BRICK_CELLS {
-        if cells[i] == 0 || labels[i] != 0 {
-            continue;
+    // (a run: its row, its cells, the run it goes with: always one before it, so that a part's first run is its root)
+    let mut runs: Vec<(u16, u16, u16)> = Vec::with_capacity(512);
+    let mut first = [0u16; 257];
+    fn root(runs: &mut [(u16, u16, u16)], mut i: u16) -> u16 {
+        while runs[i as usize].2 != i {
+            let up = runs[runs[i as usize].2 as usize].2;
+            runs[i as usize].2 = up;
+            i = up;
         }
-        n += 1;
-        labels[i] = n;
-        let mut count = 0;
-        stack.push(i);
-        while let Some(c) = stack.pop() {
-            let (x, y, z) = (c & 15, (c >> 4) & 15, c >> 8);
-            count += 1;
-            for (ok, d) in [(x > 0, c.wrapping_sub(1)), (x < 15, c + 1), (y > 0, c.wrapping_sub(16)), (y < 15, c + 16), (z > 0, c.wrapping_sub(256)), (z < 15, c + 256)] {
-                if ok && cells[d] != 0 && labels[d] == 0 {
-                    labels[d] = n;
-                    stack.push(d);
+        i
+    }
+    for row in 0..256usize {
+        first[row] = runs.len() as u16;
+        let mut bits = row_bits(&cells[16 * row..16 * row + 16]) as u32;
+        while bits != 0 {
+            let x = bits.trailing_zeros();
+            let run = ((1u32 << (bits >> x).trailing_ones()) - 1) << x;
+            bits &= !run;
+            let me = runs.len() as u16;
+            runs.push((row as u16, run as u16, me));
+            for (ok, before) in [(row & 15 != 0, row.wrapping_sub(1)), (row >= 16, row.wrapping_sub(16))] {
+                if !ok {
+                    continue;
+                }
+                for k in first[before]..first[before + 1] {
+                    if runs[k as usize].1 & run as u16 != 0 {
+                        let (a, b) = (root(&mut runs, k), root(&mut runs, me));
+                        runs[a.max(b) as usize].2 = a.min(b);
+                    }
                 }
             }
         }
-        counts.push(count);
+        first[row + 1] = runs.len() as u16;
     }
-    let mut faces = vec![0u32; n as usize * 48];
-    let mut bit = |l: u16, f: usize, b: usize| faces[(l as usize - 1) * 48 + f * 8 + (b >> 5)] |= 1 << (b & 31);
-    for i in 0..BRICK_CELLS {
-        let l = labels[i];
-        if l == 0 {
-            continue;
+    let mut labels = Box::new([0u16; BRICK_CELLS]);
+    let mut counts: Vec<i32> = Vec::new();
+    let mut faces: Vec<u32> = Vec::new();
+    let mut label_of = vec![0u16; runs.len()];
+    for i in 0..runs.len() {
+        let (row, bits, _) = runs[i];
+        let r = root(&mut runs, i as u16) as usize;
+        if r == i {
+            counts.push(0);
+            faces.resize(counts.len() * 48, 0);
+            label_of[i] = counts.len() as u16;
         }
-        let (x, y, z) = (i & 15, (i >> 4) & 15, i >> 8);
-        if x == 0 {
-            bit(l, 0, y + 16 * z);
+        let l = label_of[r];
+        let (row, x, n) = (row as usize, bits.trailing_zeros() as usize, bits.count_ones() as usize);
+        labels[16 * row + x..16 * row + x + n].fill(l);
+        counts[l as usize - 1] += n as i32;
+        let faces = &mut faces[(l as usize - 1) * 48..];
+        let (y, z) = (row & 15, row >> 4);
+        if bits & 1 != 0 {
+            faces[row >> 5] |= 1 << (row & 31);
         }
-        if x == 15 {
-            bit(l, 1, y + 16 * z);
+        if bits >> 15 != 0 {
+            faces[8 + (row >> 5)] |= 1 << (row & 31);
         }
-        if y == 0 {
-            bit(l, 2, x + 16 * z);
-        }
-        if y == 15 {
-            bit(l, 3, x + 16 * z);
-        }
-        if z == 0 {
-            bit(l, 4, x + 16 * y);
-        }
-        if z == 15 {
-            bit(l, 5, x + 16 * y);
+        for (on, face, line) in [(y == 0, 2, z), (y == 15, 3, z), (z == 0, 4, y), (z == 15, 5, y)] {
+            if on {
+                faces[face * 8 + (line >> 1)] |= u32::from(bits) << (16 * (line & 1));
+            }
         }
     }
-    BrickParts { labels, n: n as usize, counts, faces }
+    BrickParts { labels, n: counts.len(), counts, faces }
 }
 
 /// The parts already read by one search, by brick (`memo`).
@@ -492,4 +518,107 @@ pub fn all_parts(v: &SparseVolume, memo: &mut PartsMemo) -> Vec<Vec<u64>> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The same parts cell by cell, as the oracle floods them.
+    fn by_cells(cells: &[u8; BRICK_CELLS]) -> BrickParts {
+        let mut labels = Box::new([0u16; BRICK_CELLS]);
+        let mut stack: Vec<usize> = Vec::with_capacity(BRICK_CELLS);
+        let mut counts: Vec<i32> = Vec::new();
+        let mut n: u16 = 0;
+        for i in 0..BRICK_CELLS {
+            if cells[i] == 0 || labels[i] != 0 {
+                continue;
+            }
+            n += 1;
+            labels[i] = n;
+            let mut count = 0;
+            stack.push(i);
+            while let Some(c) = stack.pop() {
+                let (x, y, z) = (c & 15, (c >> 4) & 15, c >> 8);
+                count += 1;
+                for (ok, d) in [(x > 0, c.wrapping_sub(1)), (x < 15, c + 1), (y > 0, c.wrapping_sub(16)), (y < 15, c + 16), (z > 0, c.wrapping_sub(256)), (z < 15, c + 256)] {
+                    if ok && cells[d] != 0 && labels[d] == 0 {
+                        labels[d] = n;
+                        stack.push(d);
+                    }
+                }
+            }
+            counts.push(count);
+        }
+        let mut faces = vec![0u32; n as usize * 48];
+        let mut bit = |l: u16, f: usize, b: usize| faces[(l as usize - 1) * 48 + f * 8 + (b >> 5)] |= 1 << (b & 31);
+        for i in 0..BRICK_CELLS {
+            let l = labels[i];
+            if l == 0 {
+                continue;
+            }
+            let (x, y, z) = (i & 15, (i >> 4) & 15, i >> 8);
+            if x == 0 {
+                bit(l, 0, y + 16 * z);
+            }
+            if x == 15 {
+                bit(l, 1, y + 16 * z);
+            }
+            if y == 0 {
+                bit(l, 2, x + 16 * z);
+            }
+            if y == 15 {
+                bit(l, 3, x + 16 * z);
+            }
+            if z == 0 {
+                bit(l, 4, x + 16 * y);
+            }
+            if z == 15 {
+                bit(l, 5, x + 16 * y);
+            }
+        }
+        BrickParts { labels, n: n as usize, counts, faces }
+    }
+
+    #[test]
+    fn the_runs_make_the_parts_the_cells_do() {
+        let mut seed = 7u32;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        for case in 0..400 {
+            let mut cells = [0u8; BRICK_CELLS];
+            // (from nearly empty to nearly full, then thick shapes, walls and rods)
+            for (i, c) in cells.iter_mut().enumerate() {
+                let (x, y, z) = (i & 15, (i >> 4) & 15, i >> 8);
+                let full = match case % 4 {
+                    0 => next() % 100 < case / 4,
+                    1 => (x / 3 + y / 2 + z / 4 + case as usize) % 2 == 0 && next() % 8 != 0,
+                    2 => (x + case as usize) % 5 == 0 || (y == 7 && next() % 2 == 0) || (z == 15 && x > 3),
+                    _ => (x * x + y * y + z * z) as u32 % (case + 2) < case / 2,
+                };
+                *c = if full { 1 + (next() % 255) as u8 } else { 0 };
+            }
+            let (a, b) = (brick_parts(&cells), by_cells(&cells));
+            assert_eq!((a.n, &a.counts, &a.faces, &a.labels[..]), (b.n, &b.counts, &b.faces, &b.labels[..]), "case {case}");
+        }
+        // (how long both take, turn about, over a brick of leaves and one of wood)
+        for (name, full) in [("leaves", 30u32), ("wood", 100)] {
+            let cells: [u8; BRICK_CELLS] = std::array::from_fn(|_| u8::from(next() % 100 < full));
+            let time = |f: &dyn Fn(&[u8; BRICK_CELLS]) -> BrickParts| {
+                let t = std::time::Instant::now();
+                (0..300).for_each(|_| drop(std::hint::black_box(f(std::hint::black_box(&cells)))));
+                t.elapsed().as_secs_f64() * 1e6 / 300.0
+            };
+            let [a, b, c, d] = [time(&by_cells), time(&brick_parts), time(&by_cells), time(&brick_parts)];
+            println!("a brick of {name}: {a:.1} µs by cells, {b:.1} by runs, {c:.1}, {d:.1}");
+        }
+        for m in [0u8, 9] {
+            let (a, b) = (brick_parts(&[m; BRICK_CELLS]), by_cells(&[m; BRICK_CELLS]));
+            assert_eq!((a.n, &a.counts, &a.faces, &a.labels[..]), (b.n, &b.counts, &b.faces, &b.labels[..]));
+        }
+    }
 }

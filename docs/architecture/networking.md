@@ -181,6 +181,7 @@ the file holds the world of one moment. The last save, as a game closes, is trie
 | Craters; edited bricks | `craters`, `bricks` | all of them | `craters`, `col/…` |
 | Objects made or changed, fragments, placed, constructions | `objects`, `regional` | whole | `obj/…` (cells, pose, motion, sleep, supports, lights) |
 | The models' own palettes (`palette.md`), the paint of their pieces | `palette`, `paint` | both | `palette` when one was added, `paint` in `obj/…` and `part/…` |
+| Large objects cut, their pieces worked out beside the steps (`cuts_beside`, a few steps) | their pieces, as they are made | the same | made first (`finish_cuts`, before `WorldSaver::save`) |
 | Objects and actors gone | `end`, `gone` | `gone` | `gone`, `actors-gone` |
 | Vehicles (made, wheels, riders) | `vehicle`, `vehicles` | both | `vehicles` (riders with their players) |
 | Actors, limp ones, cut parts | `actors`, `poses` | spawned as they are | `actors`, `part/…`; players' characters with their players |

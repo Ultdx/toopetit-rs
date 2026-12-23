@@ -197,25 +197,35 @@ impl BoxesOf {
     }
 
     pub(crate) fn read(&self, palette: &Palette, boxes: usize, hint: i32) -> Vec<tp_voxel::Shape> {
-        let v = self.volume.as_ref();
-        let mass_fn = |m: u8| palette.material(palette.matter_of(m)).map_or(0.0, |mat| mat.density) * 1e-6 * self.scale;
-        // (a felled object: its boxes per chunk under the oracle's bound for a body cut free, `budgetOf`; its foliage's then whole
-        // boxes, sensors that hold nothing up, `airyBox`)
-        // (one of a large box, a tree's, sliced or made again: the same, its whole box read for its few boxes took 100 to 500 ms, at each hit;
-        // any piece of one: a cabin's hollow roof cut free fell through the walls it lay on, its 12 boxes filling its hollow. A vehicle's
-        // boxes stay its own)
-        let sliced = boxes == crate::cut_body::SLICE_BOXES;
-        let hint = if sliced { 0 } else { hint };
-        let shapes = if self.felled || (!self.vehicle && v.dims.as_dvec3().element_product() > 2e6) {
-            crate::cut_resting::felled_shapes(v, &mass_fn)
-        } else {
-            chunk_shapes(v, IVec3::ZERO, v.dims, boxes, &mass_fn, hint).shapes
-        };
-        match self.few {
-            Some(few) => crate::piece_boxes::few_boxes(shapes, few),
-            None => shapes,
-        }
+        read_boxes(self.volume.as_ref(), palette, self.scale, self.felled, self.vehicle, self.few, boxes, hint)
     }
+}
+
+/// The boxes of matter `v`, `boxes` at most, of a density `scale` times its matter's; `hint`: `VoxelWorld::body_shapes`'s.
+#[allow(clippy::too_many_arguments)]
+fn read_boxes(v: &SparseVolume, palette: &Palette, scale: f64, felled: bool, vehicle: bool, few: Option<bool>, boxes: usize, hint: i32) -> Vec<tp_voxel::Shape> {
+    let mass_fn = |m: u8| palette.material(palette.matter_of(m)).map_or(0.0, |mat| mat.density) * 1e-6 * scale;
+    // (a felled object: its boxes per chunk under the oracle's bound for a body cut free, `budgetOf`; its foliage's then whole
+    // boxes, sensors that hold nothing up, `airyBox`)
+    // (one of a large box, a tree's, sliced or made again: the same, its whole box read for its few boxes took 100 to 500 ms, at each hit;
+    // any piece of one: a cabin's hollow roof cut free fell through the walls it lay on, its 12 boxes filling its hollow. A vehicle's
+    // boxes stay its own)
+    let sliced = boxes == crate::cut_body::SLICE_BOXES;
+    let hint = if sliced { 0 } else { hint };
+    let shapes = if felled || (!vehicle && v.dims.as_dvec3().element_product() > 2e6) {
+        crate::cut_resting::felled_shapes(v, &mass_fn)
+    } else {
+        chunk_shapes(v, IVec3::ZERO, v.dims, boxes, &mass_fn, hint).shapes
+    };
+    match few {
+        Some(few) => crate::piece_boxes::few_boxes(shapes, few),
+        None => shapes,
+    }
+}
+
+/// The boxes of a cut's piece (`few`: [`BoxesOf`]'s), no vehicle's.
+pub(crate) fn boxes_of(v: &SparseVolume, palette: &Palette, scale: f64, felled: bool, few: Option<bool>, boxes: usize) -> Vec<tp_voxel::Shape> {
+    read_boxes(v, palette, scale, felled, false, few, boxes, 1)
 }
 
 /// Unified native voxel simulation world (`world.ts`).
@@ -235,6 +245,9 @@ pub struct VoxelWorld {
     /// What a cut frees of an object is grains up to this many cells, a body over it (0: `RUBBLE_VOXELS`). A game that fells many trees sets some
     /// hundreds: a pine's tufts are a dozen bodies of under 500 cells.
     pub least_piece: usize,
+    /// A large resting object cut (a tree) is shared out beside the steps, and what falls of it falls a few steps after the blow, a number of them its size alone tells: the
+    /// step that would have done it all took three frames' time. `false`: in the step after the cut, as the oracle.
+    pub cuts_beside: bool,
     /// The voxels an island search explores at most in a regional object of a scene (`world.regionalIslands`, `regional.rs`).
     pub regional_islands: usize,
     pub loose_laid: u64,
@@ -348,6 +361,8 @@ pub struct VoxelWorld {
     pin_tops: FxHashMap<(i32, i32), f64>,
     /// The pieces cut off in the pass under way, whose bodies wait for its end (`cut_resting.rs`).
     pub(crate) bodies_to_make: Option<Vec<crate::cut_resting::BodyToMake>>,
+    /// The cuts worked out beside the steps (`cuts_beside`).
+    pub(crate) cuts_shared: Vec<crate::cut_resting::Sharing>,
     next_vehicle_id: u32,
     /// The objects `place/v1` made (`placed-N`).
     pub(crate) placed_seq: u64,
@@ -411,6 +426,7 @@ impl VoxelWorld {
             granular,
             blast_loose: 0.0,
             least_piece: 0,
+            cuts_beside: false,
             regional_islands: crate::regional::REGIONAL_ISLANDS,
             loose_laid: 0,
             loose_lost: 0,
@@ -489,6 +505,7 @@ impl VoxelWorld {
             felling: Vec::new(),
             pin_tops: FxHashMap::default(),
             bodies_to_make: None,
+            cuts_shared: Vec::new(),
             next_vehicle_id: 1,
             placed_seq: 0,
             default_humanoid,
