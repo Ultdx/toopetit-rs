@@ -327,6 +327,8 @@ pub struct VoxelWorld {
     pub scatter_of: FxHashMap<(i32, i32), Vec<ObjectId>>,
     pub released_scatter: FxHashSet<String>,
     pub(crate) gone_scatter: Vec<(String, crate::object::ScatterMark, [i32; 3])>,
+    /// What was struck and broke lately (`struck.rs`).
+    pub(crate) struck: crate::struck::Struck,
     pub(crate) scatter_ids: FxHashMap<String, ObjectId>,
     /// Under this height a body has fallen out of the world (2 m under the lowest static matter, kept with it).
     pub kill_y: f64,
@@ -475,6 +477,7 @@ impl VoxelWorld {
             scatter_of: FxHashMap::default(),
             released_scatter: FxHashSet::default(),
             gone_scatter: Vec::new(),
+            struck: Default::default(),
             scatter_ids: FxHashMap::default(),
             kill_y: -500.0,
             scene_weather: tp_scene::weather::Weather::from_value(None, 0),
@@ -3405,7 +3408,7 @@ impl VoxelWorld {
                     skip_terrain,
                     first_placement,
                     ignored,
-                    breaking_objects: FxHashSet::default(),
+                    breaking_objects: self.struck.now(self.tick),
                 });
                 let matter = self.main_matters.get(&oid).filter(|_| obj.mode == Mode::Rigid);
                 if let Some(f) = matter.and_then(|&m| self.palette.material(m)).and_then(|m| m.fracture.as_ref()) {
@@ -3440,7 +3443,7 @@ impl VoxelWorld {
         if !self.model_actors.velocity_holds.is_empty() {
             self.build_holds();
         }
-        let (_brittle_breaks, impacts) = self.physics.step(
+        let (struck, impacts) = self.physics.step(
             dt,
             self.tick,
             &self.static_matter,
@@ -3450,6 +3453,7 @@ impl VoxelWorld {
             &chassis_bodies,
             &brittle_watch,
         );
+        self.break_struck(struck);
         self.break_by_impacts(&impacts);
 
         // 8. Sync live rigid-body poses back into `VoxelObject`s; what fell below the world goes (`physics.killY`, 2 m under the

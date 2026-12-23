@@ -124,3 +124,45 @@ fn a_tree_taken_out_does_not_grow_again() {
     }
 }
 
+/// A ball of `material`, 10 cm in radius, thrown at `speed` along x at a wall of `of`, `thick` cm, 1.5 m a side: where it ends (m past the wall), the wall's cells gone.
+fn throw(of: &str, thick: i32, speed: f64, density: f64) -> (f64, u64) {
+    let mut w = VoxelWorld::new_empty(Palette::new());
+    let [wall, iron] = [of, "steel"].map(|m| w.palette.material_index(m).expect(m));
+    let mut v = SparseVolume::new([thick, 150, 150].into());
+    (0..thick * 150 * 150).for_each(|i| v.set(i % thick, i / thick % 150, i / thick / 150, wall));
+    let whole = v.solid_count;
+    let pane = w.add_object("wall", Mode::Static, v, DVec3::new(0.0, 1.0, -0.75), DQuat::IDENTITY);
+    let mut v = SparseVolume::new([20, 20, 20].into());
+    for i in 0..8000 {
+        let c = [i % 20, i / 20 % 20, i / 400];
+        if c.iter().map(|c| (2 * c - 19i32).pow(2)).sum::<i32>() <= 400 {
+            v.set(c[0], c[1], c[2], iron);
+        }
+    }
+    let stone = w.add_object("stone", Mode::Rigid, v, DVec3::new(-0.5, 1.7, -0.1), DQuat::IDENTITY);
+    w.objects[stone].density_scale = density;
+    w.rebuild_body(stone);
+    w.refresh_statics();
+    w.apply_command(Command::SetVelocity { object: stone, linear: DVec3::X * speed, angular: None });
+    for _ in 0..30 {
+        w.step(FIXED_DT);
+    }
+    (w.objects[stone].position.x, whole - w.objects.get(pane).map_or(0, |o| o.volume.solid_count))
+}
+
+#[test]
+fn what_goes_through_a_pane_breaks_it() {
+    let (past, gone) = throw("glass", 1, 8.0, 0.1);
+    println!("glass: the stone {past:.2} m past it, {gone} cells gone");
+    assert!(past > 0.3 && gone > 200, "through it, and it broke");
+    let (past, gone) = throw("glass", 1, 1.0, 0.1);
+    println!("glass, slowly: {past:.2} m, {gone} cells gone");
+    assert!(past < 0.0 && gone == 0, "held by it");
+    let (past, gone) = throw("wood", 2, 20.0, 1.0);
+    println!("a board: the stone {past:.2} m past it, {gone} cells gone");
+    assert!(past > 0.3 && gone > 200);
+    let (past, gone) = throw("wood", 60, 20.0, 1.0);
+    println!("a beam of 60 cm: {past:.2} m, {gone} cells gone");
+    assert!(past < 0.0 && gone == 0);
+}
+

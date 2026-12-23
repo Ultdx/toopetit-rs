@@ -34,6 +34,7 @@ pub mod mirror;
 pub mod mirror_vehicles;
 pub mod saved;
 mod scattered;
+mod struck;
 pub mod supports;
 pub mod model_actors;
 pub mod models;

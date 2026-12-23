@@ -7589,3 +7589,6 @@ An audit's list of what is seen in a game, each looked at first, then a test tha
 - **A block made again.** Undone, `AddBlock` was forgotten: its redo made nothing. It is kept as any object placed is.
 - **A tree taken out.** Removed by a command, it grew again with its column, and the terrain's picture went on showing it. Any scattered object removed is told as gone, once. Put back by an undo,
   it is an object of its own.
+- **A pane gone through whole.** The contacts let a body through what it strikes too fast (brittle matter, a board its energy can break), and nothing was told of it: it went through and the pane
+  stayed. It breaks where the body goes through (`struck.rs`, the oracle's rule: 15 cm about it and more with the blow's energy, 2 m at most), its shards thrown, the body slowed by what it
+  takes along. A plant's boughs let it through as they are.
