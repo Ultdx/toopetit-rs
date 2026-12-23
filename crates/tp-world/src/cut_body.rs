@@ -127,7 +127,7 @@ impl VoxelWorld {
             let frame = ObjectFrame { position: o.position, rotation: [o.rotation.x, o.rotation.y, o.rotation.z, o.rotation.w] };
             let parent = GrainParent { frame, velocity: o.velocity };
             let left = self.throw_loose(&parent, cells);
-            if left.len() > RUBBLE_VOXELS && !self.fragment_room(parent.frame.position) {
+            if left.len() > RUBBLE_VOXELS && (left.len() <= self.least_piece || !self.fragment_room(parent.frame.position)) {
                 self.crumble(&parent, &left);
             } else if left.len() > RUBBLE_VOXELS {
                 let cells: Vec<[i32; 4]> = left.iter().map(|(c, m)| [c.x, c.y, c.z, i32::from(*m)]).collect();
@@ -272,12 +272,12 @@ impl VoxelWorld {
             self.remove_object(oid);
             return;
         }
-        let (revision, felled, dims) = (o.revision, o.felled, o.volume.dims);
+        let (revision, dims) = (o.revision, o.volume.dims);
         let cut_planes_m: Vec<(DVec3, DVec3)> = o.cut_planes.iter().map(|&(p, n)| (p * VOXEL, n)).collect();
         let shapes = self.body_shapes(oid, boxes, 0);
-        self.physics.replace_voxel_shapes_clipped(body, oid, &shapes, felled, &cut_planes_m);
+        self.physics.replace_voxel_shapes_clipped(body, oid, &shapes, false, &cut_planes_m);
         self.set_matter_friction(oid, body);
-        let members = [(&shapes[..], DVec3::ZERO, glam::DQuat::IDENTITY, dims.to_array(), crate::world::airy_crown(felled, &shapes))];
+        let members = [(&shapes[..], DVec3::ZERO, glam::DQuat::IDENTITY, dims.to_array(), false)];
         self.physics.contacts.ensure_points(body, revision, &members, false, false, true);
         // (a vehicle weighs what its scene says)
         if self.objects[oid].vehicle_id.is_some() {

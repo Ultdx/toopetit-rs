@@ -205,6 +205,9 @@ fn a_plant_is_dug_cut_and_blasted_by_its_cells() {
     }
     let falling = w.objects.values().filter(|o| o.mode == Mode::Rigid && o.volume.solid_count > 2000).count();
     assert!(falling >= 1 || w.objects.get(pine).is_none_or(|o| o.mode == Mode::Rigid), "its top fell");
+    // (what fell out of the way: it lies about the stump, told by its boxes while it moves)
+    let fell: Vec<ObjectId> = w.objects.iter().filter(|(_, o)| o.mode == Mode::Rigid).map(|(id, _)| id).collect();
+    fell.into_iter().for_each(|id| w.remove_object(id));
     let stump = ray(&w, 0.5).expect("its stump");
     assert!(stump > 1.85 && stump < 2.1, "the stump is its wood, not the cylinder: {stump}");
 

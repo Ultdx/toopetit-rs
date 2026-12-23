@@ -304,7 +304,8 @@ impl VoxelWorld {
                 o.mass = o.estimate_mass(&palette) * s.density;
             }
             (o.label, o.fragment, o.felled, o.chunk, o.deposit) = (s.label.clone(), s.fragment, s.felled, s.chunk, s.deposit);
-            o.freed = s.freed.then_some(0);
+            // (a piece cut off too, whose step it was made is not kept: looked at again until it lies, or it moved for good)
+            o.freed = (s.freed || s.fragment).then_some(0);
             o.cut_planes = s.cuts.iter().map(|(p, n)| (DVec3::from_array(*p), DVec3::from_array(*n))).collect();
             o.lights = s
                 .lights

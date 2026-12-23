@@ -7368,10 +7368,12 @@ blows through the plants of `test-plants`, 12 m around, fifteen seconds after th
 
 | Six blows | Before | Now |
 | --- | --- | --- |
-| parts nothing holds | 7,629 (270,000 cells, up to 2.8 m up) | 573 (6,400 cells, 8 to 20 cm from what holds them) |
+| parts nothing holds | 7,629 (270,000 cells, up to 2.8 m up) | 173 (293 cells: crumbs of 9 at most) |
 | bodies awake at the end | 5 crumbs, the rest hung | 0 |
+| boxes of a body | up to 574 | 24 (48 without leaves) |
+| step while they fall, its mean over a second | | 1.7 to 5.8 ms |
 | step once calm | | 0.2 to 0.3 ms |
-| longest step at a blow (busy machine) | 145 ms | 76 to 127 ms, for ten times the bodies |
+| longest step at a blow (busy machine) | 145 ms | 26 to 71 ms, for ten times the bodies |
 
 - **What hung.** A part cut off that lies within 5 cells of what stands is held by it (a roof on its walls). A pine's needles are drawn apart from their twigs and join
   nothing: 285 of the 290 boughs kept in the air lay on such needles. `loose_parts.rs` tells them: they bear nothing, and go with the branch they are nearest to.
@@ -7381,8 +7383,17 @@ blows through the plants of `test-plants`, 12 m around, fifteen seconds after th
   bough hooked on a trunk, rests on its contacts (`settle_on_contacts`). A fracture's pieces go on as the oracle's.
 - **What the blow costs.** A pine cut in two makes some forty bodies: their boxes are read on every thread, at the end of the pass (`make_bodies`); the parts of a long cut
   too; and what falls of the objects cut is found 150,000 cells of them a step, the others at the next steps, their cells already gone (`CUT_CELLS`).
-- What costs with twenty bodies awake is Rapier's contacts between pieces of many boxes (up to 80 ms for 20 bodies in a heap), not the ground's: it stops when they rest.
-- Left: a piece rests on its boxes, coarser than its matter: up to 20 cm of air under one.
+- **Boxes, then.** Fewer bodies, each of up to 574 boxes, cost a game as much as many small ones (24 ms a step for 46 bodies of 4,730 boxes). `piece_boxes.rs`: what a cut left has
+  24 boxes at most about its wood, 48 where it has no leaves, 6 where it is leaves alone; its leaves weigh and hold nothing. Boxes are joined two by two, the two whose common
+  box adds the least room first: gathered by the cubes of a grid, a slanted bough's stood 40 cm out of its wood, where a ray met them.
+- **Crumbs.** `VoxelWorld::least_piece`: under that many cells what a cut frees is grains (0: 64 cells, as before). A game that fells trees sets some hundreds.
+- **After a save.** The step a piece was made is not kept, so a piece saved in its fall was looked at by nobody: it is again, until it lies.
+- **Through the ground.** A body at rest half in the ground, let go when what held it went, fell through the world: a point more than 5 cm deep is no contact, and all of them were.
+  Where nothing else holds a body, 16 of its deep points push it out.
+- **Catching up.** Steps owed past one frame of them are dropped (`StepPace`): slow frames piled up seconds of them, and the picture stayed slow long after. `most_steps` (4) is the
+  game's to set. The relief's top under a moving body is read once a column (`pin_tops`), not at each step.
+- **Shown late.** A cut tree waited 30 images for its pieces, 3 s at ten a second: it waits 0.3 s now, whatever the pace.
+- Left: a piece rests on its boxes, coarser than its matter; and a blow through a wood still costs one step of 30 to 70 ms.
 - Tests, counts alone: `cut_trees_rest.rs` (a bough and its leaves are one body, nothing of it stays; a grove cut six times, 24 bodies at the last blow, none awake 20 s
-  later). Changed: a sawn plank's half is at rest when it is cut again; and what is left of the lab's cushion is told by its middle (39 cm through the 4 cm floor at step 80 before
-  this work as after it, where it stops is chance).
+  later, 48 boxes a body at most; a piece under the game's size; one saved in its fall; a trunk let go in the ground). Changed: a sawn plank's half is at rest when it is cut again; and what is left of the lab's cushion is told by its middle (39 cm through the 4 cm floor at step 80 before
+  this work as after it, where it stops is chance); a burnt crown leaves some fifty pieces, all on the ground, where it left under forty, half of them held up by a scrap.

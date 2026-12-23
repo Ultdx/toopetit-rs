@@ -277,10 +277,12 @@ impl VoxelWorld {
         for (i, nodes) in leaving.iter().enumerate().filter(|(_, n)| !n.is_empty()) {
             if stands[i] {
                 standing.push(nodes);
-            } else if by_bricks && part_count(v, nodes, &mut memo) > PIECE_CELLS {
+            } else if by_bricks && part_count(v, nodes, &mut memo) > PIECE_CELLS.max(self.least_piece) {
                 drops.push(nodes);
             } else {
-                falling.push((part_cells(v, nodes, &mut memo), own[i] <= RUBBLE_VOXELS));
+                let cells = part_cells(v, nodes, &mut memo);
+                let rubble = own[i] <= RUBBLE_VOXELS && cells.len() <= CRUMB_CELLS || cells.len() <= self.least_piece;
+                falling.push((cells, rubble));
             }
         }
         if found.open_count == 0 && release && v.solid_count <= HEAVY_CELLS {
@@ -472,7 +474,7 @@ impl VoxelWorld {
         self.drop_cells_as(oid, cells, false, regions);
     }
 
-    /// [`Self::drop_cells`]; `rubble`: a crumb with the loose leaves about it, grains up to `CRUMB_CELLS`.
+    /// [`Self::drop_cells`]; `rubble`: grains whatever its size (a crumb with the loose leaves about it, a piece under `least_piece`).
     fn drop_cells_as(&mut self, oid: ObjectId, cells: Vec<[i32; 4]>, rubble: bool, regions: &mut Vec<SupportRegion>) {
         if cells.is_empty() {
             return;
@@ -495,7 +497,7 @@ impl VoxelWorld {
         if decor {
             return;
         }
-        if cells.len() <= if rubble { CRUMB_CELLS } else { RUBBLE_VOXELS } {
+        if rubble || cells.len() <= RUBBLE_VOXELS {
             // (no room for its grains: gone, never a body: a crown shot to pieces made one of every cell, thousands a step)
             if self.granular.grains.len() + 4 >= tp_physics::MAX_GRAINS {
                 return;

@@ -22,11 +22,13 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use tp_voxel::{Palette, Shape};
 
 use crate::floating_origin::FloatingOrigin;
-use crate::static_matter::{ObjectId, StaticCursor, StaticMatter};
+use crate::static_matter::{ObjectId, StaticContact, StaticCursor, StaticMatter};
 
 pub const MAX_CONTACTS: usize = 96;
 pub const MARGIN: f64 = 0.012;
 pub const DEEP: f64 = 0.05;
+/// The points of a body sunk in the ground that push it out, at most.
+const SUNK_MOST: usize = 16;
 pub const PROXY_HALF: f32 = 0.03;
 pub const PROXY_THICK: f32 = 0.01;
 pub const COVERED_SQ: f64 = 0.03 * 0.03;
@@ -752,6 +754,8 @@ fn eval_body_contacts(
     let mut plane: Vec<(DVec3, DVec3)> = Vec::new();
     let mut over_skipped = 0u64;
     let mut points_checked = 0u64;
+    // (its points under the ground past what is pushed out of it: used where nothing else holds it)
+    let mut sunk: Vec<(usize, DVec3, StaticContact)> = Vec::new();
 
     let touches = !cur.is_empty()
         && cur.select(lo - DVec3::splat(MARGIN), hi + DVec3::splat(MARGIN));
@@ -879,6 +883,9 @@ fn eval_body_contacts(
                                 }
                             }
                             if !(task.skip_terrain && along > 0.35) && c.depth > deep_limit {
+                                if c.is_column && sunk.len() < SUNK_MOST && c.normal.dot(out_w) <= -0.3 {
+                                    sunk.push((i, wp, c));
+                                }
                                 continue;
                             }
                             (c.depth.min(deep_limit), c.normal, c.object, c.is_column, c.matter)
@@ -1009,6 +1016,15 @@ fn eval_body_contacts(
                     }
                 }
             }
+        }
+    }
+
+    // (a body at rest half in the ground, let go by what held it: none of its points near the surface, it fell through the world. It is pushed out by those under it)
+    if proxies.is_empty() {
+        for (i, wp, c) in sunk {
+            samples.push(ContactSample { point: wp, normal: c.normal, depth: DEEP, object: c.object });
+            held_now.insert(i);
+            proxies.push((wp + c.normal * DEEP, c.normal, c.object, c.matter));
         }
     }
 

@@ -202,7 +202,7 @@ pub fn run(args: &[String]) -> ExitCode {
     println!("{} trees: {:?}", trees.len(), trees.iter().take(8).map(|t| (t.0.round(), t.2)).collect::<Vec<_>>());
     let mut sum = (0.0, 0.0f64);
     let mut parts = String::new();
-    println!("   s  awake  bodies  at rest  objects  grains  step mean / longest ms, and what made it");
+    println!("   s  awake  bodies   boxes  at rest  objects  grains  step mean / longest ms, and what made it");
     for f in 0..blows * every + seconds * 60 {
         if f % every == 0 && f / every < blows {
             let k = f / every;
@@ -225,7 +225,8 @@ pub fn run(args: &[String]) -> ExitCode {
             if f % every == 179 {
                 tell(&w, 3);
             }
-            println!("{:>4} {:>6} {:>7} {:>8} {:>8} {:>7} {:>9.2} / {:<6.1} {parts}", f / 60 + 1, w.stats.physics.awake_bodies, bodies, rest, w.objects.len(), grains, sum.0 / 60.0, sum.1);
+            let boxes: usize = w.objects.values().filter(|o| o.mode == Mode::Rigid).filter_map(|o| w.physics.bodies.get(o.body?)).map(|b| b.colliders().len()).sum();
+            println!("{:>4} {:>6} {:>7} {boxes:>7} {:>8} {:>8} {:>7} {:>9.2} / {:<6.1} {parts}", f / 60 + 1, w.stats.physics.awake_bodies, bodies, rest, w.objects.len(), grains, sum.0 / 60.0, sum.1);
             sum = (0.0, 0.0);
         }
     }

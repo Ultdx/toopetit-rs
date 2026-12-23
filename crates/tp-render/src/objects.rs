@@ -147,9 +147,9 @@ pub struct ObjectTreeEntry {
     crown_alias: Option<u8>,
     /// Not drawn yet: a scattered object whose own tree is not whole for the eye, the terrain's tree still showing it.
     pub(crate) hidden: bool,
-    /// The scattered object whose place it takes, itself changed or a piece of it, while the terrain's tree still shows that one; and for how many more frames it
-    /// waits for it at most.
-    in_place_of: Option<(String, u32)>,
+    /// The scattered object whose place it takes, itself changed or a piece of it, while the terrain's tree still shows that one; and since when it waits
+    /// for it (`PLACE_S` at most).
+    in_place_of: Option<(String, Instant)>,
     /// A regional object's (`regional_trees.rs`): its nodes sampled where wanted, no pyramid built up front.
     pub regional: Option<Box<RegionalEntry>>,
     /// Its model's own palette, by rank (`own.rs`): its cells are that palette's (`tp_voxel::painted`).
@@ -1612,10 +1612,13 @@ pub struct Stamped {
 
 /// The distance told of a tile that goes with those of objects and has none (under "no box at all", over any object).
 const NO_OBJECT: f32 = 1e28;
-/// Frames a scattered object leaving the terrain's tree waits for its own to be whole, at most (`LEAVE_FRAMES`: an atlas without rows).
-const LEAVE_FRAMES: u32 = 90;
-/// The same for one that moves, and for the pieces it was cut into: half a second, so a tree that falls is not seen standing for long.
-const FALL_FRAMES: u32 = 30;
+/// How long a scattered object leaving the terrain's tree waits for its own to be whole, at most (seconds: an atlas without rows).
+const LEAVE_S: f32 = 0.5;
+/// The same for one that moves, and for the pieces it was cut into. In seconds: counted in images, a tree cut stood whole for 3 s where a blow had brought them
+/// down to ten a second.
+const FALL_S: f32 = 0.3;
+/// And how long what takes its place waits for it to be gone from the terrain's tree, at most.
+const PLACE_S: f32 = 1.5;
 
 /// A scattered object at its first change: its tree made on a thread of its own, the terrain's tree showing it meanwhile.
 struct Leaving {
@@ -1628,7 +1631,7 @@ struct Leaving {
     rotation: [f64; 4],
     moving: bool,
     drawn: bool,
-    frames: u32,
+    since: Instant,
 }
 
 /// GPU tables and BVH for all drawn voxel objects in a scene.
@@ -2010,7 +2013,7 @@ impl SceneObjectsGpu {
             // (a piece of a scattered object the terrain's tree still shows, named after it: drawn once that one is not)
             let of = entry.id.split('#').next().unwrap_or_default();
             if self.leaving.contains_key(of) || self.on_their_way.iter().any(|o| o.id == of) {
-                entry.in_place_of = Some((of.to_string(), LEAVE_FRAMES));
+                entry.in_place_of = Some((of.to_string(), Instant::now()));
             }
             self.entries.push(entry);
             self.slots_layout_dirty = true;
@@ -2097,7 +2100,7 @@ impl SceneObjectsGpu {
                 rotation,
                 moving,
                 drawn: false,
-                frames: 0,
+                since: Instant::now(),
             },
         );
         true
@@ -2109,9 +2112,8 @@ impl SceneObjectsGpu {
         let left = std::mem::take(&mut self.left);
         self.on_their_way.retain(|o| stands(&o.id));
         for e in &mut self.entries {
-            let Some((id, frames)) = &mut e.in_place_of else { continue };
-            *frames = frames.saturating_sub(1);
-            if *frames == 0 || !(self.leaving.contains_key(id) || left.iter().chain(&self.on_their_way).any(|o| o.id == *id)) {
+            let Some((id, since)) = &e.in_place_of else { continue };
+            if since.elapsed().as_secs_f32() > PLACE_S || !(self.leaving.contains_key(id) || left.iter().chain(&self.on_their_way).any(|o| o.id == *id)) {
                 e.in_place_of = None;
             }
         }
@@ -2133,14 +2135,13 @@ impl SceneObjectsGpu {
     fn install_left(&mut self, store: &mut BrickTree, palette: &Palette) {
         let mut gone = Vec::new();
         for (id, l) in &mut self.leaving {
-            l.frames += 1;
             if l.drawn {
                 let Some(e) = self.entries.iter_mut().find(|e| e.id == *id) else {
                     gone.push(id.clone());
                     continue;
                 };
                 (e.position, e.rotation) = (l.position, l.rotation);
-                e.hidden &= l.frames < if l.moving { FALL_FRAMES } else { LEAVE_FRAMES };
+                e.hidden &= l.since.elapsed().as_secs_f32() < if l.moving { FALL_S } else { LEAVE_S };
                 if !Arc::ptr_eq(&l.built, &l.volume) {
                     let painted = tp_voxel::painted(&l.volume, palette);
                     let edits = brick_edits(&e.volume, painted.as_ref().map_or(&*l.volume, |p| &p.1));
@@ -2154,7 +2155,7 @@ impl SceneObjectsGpu {
                 Some(Some(mut e)) if self.entries.len() < MAX_OBJECTS - 1 => {
                     (e.position, e.rotation) = (l.position, l.rotation);
                     e.hidden = true;
-                    e.in_place_of = Some((id.clone(), LEAVE_FRAMES));
+                    e.in_place_of = Some((id.clone(), Instant::now()));
                     e.install(store, palette);
                     self.entries.push(e);
                     self.slots_layout_dirty = true;
@@ -2299,7 +2300,7 @@ impl SceneObjectsGpu {
         // (what is left of it whole, and the pieces cut off it too: else they show for a moment as the large cells of their coarsest nodes)
         let whole = |id: &str, l: &Leaving| {
             self.entries.iter().any(|e| e.id == id && !e.hidden)
-                && (l.frames >= FALL_FRAMES || self.entries.iter().filter(|e| e.id != id && e.in_place_of.as_ref().is_some_and(|o| o.0 == id)).all(|e| e.whole(store)))
+                && (l.since.elapsed().as_secs_f32() >= FALL_S || self.entries.iter().filter(|e| e.id != id && e.in_place_of.as_ref().is_some_and(|o| o.0 == id)).all(|e| e.whole(store)))
         };
         let drawn: Vec<String> = self.leaving.iter().filter(|(id, l)| l.drawn && whole(id, l)).map(|(id, _)| id.clone()).collect();
         for id in drawn {

@@ -31,7 +31,7 @@ use crate::queries::{WorldRayHit, find_spawn, raycast_world};
 use crate::rules::{RenderObjectPose, RenderSnapshot};
 use crate::step_rules::{NoRules, RulesState, StepRules};
 use crate::supports::{RestsOn, SupportRegion};
-use crate::terrain_stream::{TerrainGenConfig, TerrainStream};
+use crate::terrain_stream::{COL_SIZE_M, TerrainGenConfig, TerrainStream};
 use crate::transactions::{
     BrickDelta, TargetVolume, TransactionEntry, TransactionLog, apply_shape_to_volume,
 };
@@ -81,12 +81,6 @@ pub struct GranularMatter {
     pub cohesive: bool,
 }
 
-/// Whether a felled body's airy boxes (its crown's foliage) are left out of its contact points, as its colliders leave them out
-/// (`attach_voxel_shapes`): a felled one with matter that holds it up; a bush, foliage alone, lies on its boxes.
-pub(crate) fn airy_crown(felled: bool, shapes: &[tp_voxel::Shape]) -> bool {
-    felled && shapes.iter().any(|s| !tp_physics::voxel_contacts::airy_box(s.mass, s.min, s.max))
-}
-
 /// A piece this small (cells) is rubble (`RUBBLE_VOXELS`): a falling grain laid as matter, not an object.
 pub const RUBBLE_VOXELS: usize = 64;
 /// Columns made a step at most for grains landing where none is loaded (the others wait where they landed).
@@ -117,6 +111,8 @@ pub struct StepPace {
     pub target_scale: f64,
     pub accumulator: f64,
     pub fixed_dt: f64,
+    /// The steps of a frame at most (4). With fewer, a world whose steps cost more than their time slows down sooner and its picture holds better.
+    pub most_steps: usize,
 }
 
 impl Default for StepPace {
@@ -126,21 +122,24 @@ impl Default for StepPace {
             target_scale: 1.0,
             accumulator: 0.0,
             fixed_dt: FIXED_DT,
+            most_steps: 4,
         }
     }
 }
 
 impl StepPace {
-    /// Advance accumulator by `real_dt` and return how many fixed substeps to execute (capped at 4).
+    /// Advance accumulator by `real_dt` and return how many fixed substeps to execute (capped at `most_steps`). What is owed past one more frame of them is
+    /// dropped: kept, slow frames piled up seconds of it, and the frames went on at the most steps long after what had slowed them.
     pub fn advance(&mut self, real_dt: f64) -> usize {
         self.time_scale += (self.target_scale - self.time_scale) * (real_dt * 12.0).clamp(0.0, 1.0);
         let scaled = (real_dt * self.time_scale).clamp(0.0, 0.1);
         self.accumulator += scaled;
         let mut steps = 0usize;
-        while self.accumulator >= self.fixed_dt && steps < 4 {
+        while self.accumulator >= self.fixed_dt && steps < self.most_steps {
             self.accumulator -= self.fixed_dt;
             steps += 1;
         }
+        self.accumulator = self.accumulator.min(self.fixed_dt * self.most_steps as f64);
         steps
     }
 }
@@ -188,11 +187,13 @@ pub(crate) struct BoxesOf {
     scale: f64,
     felled: bool,
     vehicle: bool,
+    /// What a cut left (`piece_boxes.rs`).
+    few: bool,
 }
 
 impl BoxesOf {
     pub(crate) fn new(o: &VoxelObject) -> Self {
-        Self { volume: Arc::clone(&o.volume), scale: o.density_scale, felled: o.felled, vehicle: o.vehicle_id.is_some() }
+        Self { volume: Arc::clone(&o.volume), scale: o.density_scale, felled: o.felled, vehicle: o.vehicle_id.is_some(), few: o.felled || o.fragment && o.broken_of.is_none() }
     }
 
     pub(crate) fn read(&self, palette: &Palette, boxes: usize, hint: i32) -> Vec<tp_voxel::Shape> {
@@ -205,11 +206,12 @@ impl BoxesOf {
         // boxes stay its own)
         let sliced = boxes == crate::cut_body::SLICE_BOXES;
         let hint = if sliced { 0 } else { hint };
-        if self.felled || (!self.vehicle && v.dims.as_dvec3().element_product() > 2e6) {
+        let shapes = if self.felled || (!self.vehicle && v.dims.as_dvec3().element_product() > 2e6) {
             crate::cut_resting::felled_shapes(v, &mass_fn)
         } else {
             chunk_shapes(v, IVec3::ZERO, v.dims, boxes, &mass_fn, hint).shapes
-        }
+        };
+        if self.few { crate::piece_boxes::few_boxes(shapes) } else { shapes }
     }
 }
 
@@ -225,6 +227,9 @@ pub struct VoxelWorld {
     /// The share of a blast's crater thrown as loose matter that lands and is laid again (the oracle's command `loose`: 0 by
     /// default as its; its grenades and thrown charges 0.1). Cells laid and lost since the world began.
     pub blast_loose: f64,
+    /// What a cut frees of an object is grains up to this many cells, a body over it (0: `RUBBLE_VOXELS`). A game that fells many trees sets some
+    /// hundreds: a pine's tufts are a dozen bodies of under 500 cells.
+    pub least_piece: usize,
     /// The voxels an island search explores at most in a regional object of a scene (`world.regionalIslands`, `regional.rs`).
     pub regional_islands: usize,
     pub loose_laid: u64,
@@ -332,6 +337,8 @@ pub struct VoxelWorld {
     pub(crate) spawn_group_seq: u64,
     /// The felled objects not yet lying (`felling`): their spin damped once they are (`damp_felled`).
     pub(crate) felling: Vec<ObjectId>,
+    /// The top of the generated relief over each column a moving body was over (`stream_pins`).
+    pin_tops: FxHashMap<(i32, i32), f64>,
     /// The pieces cut off in the pass under way, whose bodies wait for its end (`cut_resting.rs`).
     pub(crate) bodies_to_make: Option<Vec<crate::cut_resting::BodyToMake>>,
     next_vehicle_id: u32,
@@ -395,6 +402,7 @@ impl VoxelWorld {
             granular_flow: false,
             granular,
             blast_loose: 0.0,
+            least_piece: 0,
             regional_islands: crate::regional::REGIONAL_ISLANDS,
             loose_laid: 0,
             loose_lost: 0,
@@ -470,6 +478,7 @@ impl VoxelWorld {
             float_shapes: FxHashMap::default(),
             spawn_group_seq: 1,
             felling: Vec::new(),
+            pin_tops: FxHashMap::default(),
             bodies_to_make: None,
             next_vehicle_id: 1,
             placed_seq: 0,
@@ -1030,10 +1039,10 @@ impl VoxelWorld {
         is_piece: bool,
         shapes: Vec<tp_voxel::Shape>,
     ) -> Option<RigidBodyHandle> {
-        let (pos, rot, ld, ad, dims, rev, felled, cut_planes_m) = {
+        let (pos, rot, ld, ad, dims, rev, cut_planes_m) = {
             let obj = self.objects.get(oid)?;
             let planes: Vec<(DVec3, DVec3)> = obj.cut_planes.iter().map(|&(p, n)| (p * VOXEL_SIZE_M, n)).collect();
-            (obj.position, obj.rotation, obj.linear_damping, obj.angular_damping, obj.volume.dims, obj.revision, obj.felled, planes)
+            (obj.position, obj.rotation, obj.linear_damping, obj.angular_damping, obj.volume.dims, obj.revision, planes)
         };
         if let Some(old) = self.objects.get_mut(oid).and_then(|o| o.body.take()) {
             self.physics.remove_body(old);
@@ -1050,14 +1059,15 @@ impl VoxelWorld {
             &shapes,
             DVec3::ZERO,
             DQuat::IDENTITY,
-            felled,
+            // (a felled one's airy boxes are none of these already: `few_boxes`)
+            false,
             true,
             &cut_planes_m,
         );
         self.physics.contacts.ensure_points(
             handle,
             rev,
-            &[(&shapes, DVec3::ZERO, DQuat::IDENTITY, [dims.x, dims.y, dims.z], airy_crown(felled, &shapes))],
+            &[(&shapes, DVec3::ZERO, DQuat::IDENTITY, [dims.x, dims.y, dims.z], false)],
             false,
             is_piece,
             true,
@@ -1312,7 +1322,20 @@ impl VoxelWorld {
     /// beneath a body (`under`, prioritized ahead of look-ahead columns) (`voxel-world.ts:streamPins`).
     /// Animated walkers are counted by their root (not their parts), with 0.35 m margin and 0.5 s look-ahead.
     pub fn stream_pins(
+        &mut self,
+    ) -> (FxHashSet<(i32, i32)>, FxHashSet<(i32, i32)>, FxHashSet<(i32, i32)>) {
+        let mut tops = std::mem::take(&mut self.pin_tops);
+        if self.tick % 600 == 0 || tops.len() > 4096 {
+            tops.clear();
+        }
+        let out = self.pins_of(&mut tops);
+        self.pin_tops = tops;
+        out
+    }
+
+    fn pins_of(
         &self,
+        tops: &mut FxHashMap<(i32, i32), f64>,
     ) -> (FxHashSet<(i32, i32)>, FxHashSet<(i32, i32)>, FxHashSet<(i32, i32)>) {
         let mut pins = FxHashSet::default();
         let mut rides = FxHashSet::default();
@@ -1456,7 +1479,16 @@ impl VoxelWorld {
                 }
             }
             let (lo, hi) = o.world_aabb();
-            if lo.y > self.relief_top(lo, hi, DVec3::ZERO) + 6.0 {
+            // (the relief's top read once a column: at each step under each body, 122 pieces of a tree cost 3 to 4 ms)
+            let ((ax, az), (bx, bz)) = (t.col_coords(lo.x, lo.z), t.col_coords(hi.x, hi.z));
+            let mut top = f64::NEG_INFINITY;
+            for k in (az..=bz).flat_map(|cz| (ax..=bx).map(move |cx| (cx, cz))) {
+                top = top.max(*tops.entry(k).or_insert_with(|| {
+                    let a = t.origin + DVec3::new(f64::from(k.0), 0.0, f64::from(k.1)) * COL_SIZE_M;
+                    self.relief_top(a, a + DVec3::new(COL_SIZE_M, 0.0, COL_SIZE_M), DVec3::ZERO)
+                }));
+            }
+            if lo.y > top + 6.0 {
                 continue;
             }
             for k in t.columns_under(lo, hi, 0.1) {
@@ -3846,4 +3878,20 @@ fn float_shape(v: &SparseVolume) -> FloatShape {
     FloatShape { revision: v.revision, samples, area: (s as f64 * 0.01) * (s as f64 * 0.01) }
 }
 
+#[cfg(test)]
+mod pace_tests {
+    use super::StepPace;
 
+    /// Slow frames owe the world one frame of steps at most: once they are over it goes on at its own pace.
+    #[test]
+    fn slow_frames_do_not_pile_steps_up() {
+        let mut pace = StepPace::default();
+        for _ in 0..60 {
+            assert!(pace.advance(0.2) <= 4);
+        }
+        let after: usize = (0..60).map(|_| pace.advance(1.0 / 60.0)).sum();
+        assert!((60..=65).contains(&after), "{after} steps in a second");
+        pace.most_steps = 2;
+        assert!((0..20).all(|_| pace.advance(0.1) == 2));
+    }
+}

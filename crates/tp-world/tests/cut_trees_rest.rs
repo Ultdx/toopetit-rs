@@ -126,6 +126,9 @@ fn a_grove_cut_again_and_again_comes_to_rest() {
         }
     }
     let bodies = w.objects.values().filter(|o| o.mode == Mode::Rigid).count();
+    let boxes: Vec<usize> = w.objects.values().filter(|o| o.mode == Mode::Rigid).filter_map(|o| Some(w.physics.bodies.get(o.body?)?.colliders().len())).collect();
+    println!("boxes of the bodies at the last blow: {boxes:?}");
+    assert!(boxes.iter().all(|n| *n <= 48), "a piece of too many boxes: {boxes:?}");
     assert!(w.objects.len() > before + 10, "{} pieces", w.objects.len() - before);
     for _ in 0..60 * 20 {
         w.step(FIXED_DT);
@@ -138,4 +141,71 @@ fn a_grove_cut_again_and_again_comes_to_rest() {
         w.stats.physics.awake_bodies as u64
     }).sum();
     assert!(looked <= 180, "{looked} bodies looked at in a second");
+}
+
+/// A trunk at rest half in the ground, let go: pushed out of it, it lies on it. Its points were all too deep to be held, and it fell through the world.
+#[test]
+fn a_trunk_let_go_half_in_the_ground_comes_out_of_it() {
+    for deep in [0.04, 0.12, 0.25] {
+        let mut w = VoxelWorld::new_empty(Palette::new());
+        w.terrain.active_radius_cols = 8;
+        w.terrain.preload_around(DVec3::ZERO, 0, 400);
+        let wood = w.palette.material_index("wood").unwrap();
+        let mut v = SparseVolume::new([160, 30, 30].into());
+        for i in 0..160 * 30 * 30 {
+            v.set(i % 160, i / 160 % 30, i / 4800, wood);
+        }
+        let ground = w.terrain.ground_height_m(0.0, 0.0);
+        let id = w.add_object("trunk", Mode::Rigid, v, DVec3::new(-0.8, ground - deep, -0.15), DQuat::IDENTITY);
+        let mut lowest = f64::INFINITY;
+        for _ in 0..60 * 5 {
+            w.step(FIXED_DT);
+            lowest = lowest.min(w.objects[id].world_aabb().0.y - ground);
+        }
+        let (lo, _) = w.objects[id].world_aabb();
+        println!("{deep} m in the ground: {:.3} m over it at the end, {lowest:.3} at the lowest", lo.y - ground);
+        assert!((-0.06..0.05).contains(&(lo.y - ground)) && lowest > -deep - 0.05, "{deep}: {lowest} then {}", lo.y - ground);
+    }
+}
+
+/// The bough sawn off as [`a_sawn_bough_falls_with_its_leaves_and_never_hangs_on_them`]'s.
+fn sawn(least_piece: usize) -> (VoxelWorld, Vec<ObjectId>) {
+    let mut w = VoxelWorld::new_empty(Palette::new());
+    w.terrain.active_radius_cols = 8;
+    w.terrain.preload_around(DVec3::ZERO, 0, 400);
+    w.least_piece = least_piece;
+    let (id, at) = sapling(&mut w);
+    cut(&mut w, at + DVec3::new(0.14, 1.4, 0.0), at + DVec3::new(0.18, 1.7, 0.4), Some(vec![id]));
+    for _ in 0..4 {
+        w.step(FIXED_DT);
+    }
+    let pieces = w.objects.iter().filter(|(k, o)| *k != id && o.name.starts_with("sapling")).map(|(k, _)| k).collect();
+    (w, pieces)
+}
+
+/// Under the game's own size a piece is grains, one a matter, laid where they fall: never a body.
+#[test]
+fn a_piece_under_the_games_size_is_grains() {
+    let (w, pieces) = sawn(0);
+    let cells = w.objects[pieces[0]].volume.solid_count as usize;
+    assert_eq!((pieces.len(), w.granular.grains.len()), (1, 0));
+    assert_eq!(sawn(cells - 1).1.len(), 1, "one cell over it");
+    let (w, pieces) = sawn(cells);
+    assert_eq!((pieces.len(), w.granular.grains.len()), (0, 1), "of {cells} cells");
+}
+
+/// A piece saved in its fall comes to rest where it is loaded: nothing says when it was made, and it was looked at no more.
+#[test]
+fn a_piece_saved_in_its_fall_rests_once_loaded() {
+    let (w, pieces) = sawn(0);
+    let saved = w.save_object(pieces[0], true).unwrap();
+    let mut w = VoxelWorld::new_empty(Palette::new());
+    w.terrain.active_radius_cols = 8;
+    w.terrain.preload_around(DVec3::ZERO, 0, 400);
+    let id = w.load_object(&saved).unwrap();
+    assert_eq!(w.objects[id].mode, Mode::Rigid);
+    for _ in 0..60 * 12 {
+        w.step(FIXED_DT);
+    }
+    assert_eq!((w.objects[id].mode, awake(&w)), (Mode::Static, 0));
 }
