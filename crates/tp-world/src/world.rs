@@ -1075,12 +1075,23 @@ impl VoxelWorld {
             is_piece,
             true,
         );
+        self.touch_by_matter(oid, handle, &shapes);
         self.set_matter_friction(oid, handle);
         if let Some(obj) = self.objects.get_mut(oid) {
             obj.body = Some(handle);
             obj.mode = Mode::Rigid;
         }
         Some(handle)
+    }
+
+    /// The body of a piece told by many boxes (`many_boxes`) touches what stands by its matter, not by them.
+    pub(crate) fn touch_by_matter(&mut self, oid: ObjectId, body: RigidBodyHandle, shapes: &[tp_voxel::Shape]) {
+        let Some(o) = self.objects.get(oid).filter(|o| o.many_boxes) else { return };
+        let points = crate::piece_boxes::matter_points(&o.volume, shapes);
+        if !points.is_empty() {
+            let extent = f64::from(o.volume.dims.max_element()) * 0.01;
+            self.physics.contacts.set_points(body, tp_physics::BodyPoints::of_matter(o.revision, &points, extent));
+        }
     }
 
     /// A static object made to bear itself (`bearing`, the scene's `structure: true`): its [`StructureNet`] read, never calibrated

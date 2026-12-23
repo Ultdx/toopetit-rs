@@ -5,7 +5,7 @@
 use glam::{DVec3, IVec3};
 use rustc_hash::FxHashMap;
 use tp_physics::airy_box;
-use tp_voxel::Shape;
+use tp_voxel::{Shape, SparseVolume};
 
 /// The boxes at most of a piece's wood where it carries foliage, of one with none, and of one that is foliage alone.
 const WOOD: usize = 24;
@@ -30,6 +30,42 @@ pub(crate) fn few_boxes(shapes: Vec<Shape>, few: bool) -> Vec<Shape> {
         }
     }
     out
+}
+
+/// The points by which a piece told by many boxes touches what stands: on its matter itself, within `shapes` (its wood's boxes, or its leaves'). By cubes of
+/// 16 cells, or of twice, four times that until there are few enough of them, the outermost cell each way (body frame, m, with what way it faces).
+pub(crate) fn matter_points(v: &SparseVolume, shapes: &[Shape]) -> Vec<Vec<(DVec3, DVec3)>> {
+    const WAYS: [IVec3; 6] = [IVec3::NEG_X, IVec3::X, IVec3::NEG_Y, IVec3::Y, IVec3::NEG_Z, IVec3::Z];
+    let mut cubes: std::collections::BTreeMap<[i32; 3], [Option<IVec3>; 6]> = Default::default();
+    let mut add = |k: [i32; 3], c: IVec3| {
+        let e = cubes.entry(k).or_default();
+        for (e, w) in e.iter_mut().zip(WAYS) {
+            if e.is_none_or(|b| b.dot(w) < c.dot(w)) {
+                *e = Some(c);
+            }
+        }
+    };
+    v.each(|x, y, z, _| {
+        let c = IVec3::new(x, y, z);
+        // (a cell within the matter faces nothing)
+        if WAYS.iter().any(|w| v.get(x + w.x, y + w.y, z + w.z) == 0) && shapes.iter().any(|s| c.cmpge(s.min).all() && c.cmplt(s.max).all()) {
+            add(c.to_array().map(|c| c >> 4), c);
+        }
+    });
+    while 6 * cubes.len() > tp_physics::PIECE_POINTS {
+        let mut twice: std::collections::BTreeMap<[i32; 3], [Option<IVec3>; 6]> = Default::default();
+        for (k, of) in cubes {
+            let e: &mut [Option<IVec3>; 6] = twice.entry(k.map(|k| k >> 1)).or_default();
+            for ((e, c), w) in e.iter_mut().zip(of).zip(WAYS) {
+                if e.is_none_or(|b| c.is_some_and(|c| b.dot(w) < c.dot(w))) {
+                    *e = c;
+                }
+            }
+        }
+        cubes = twice;
+    }
+    let point = |(c, w): (Option<IVec3>, IVec3)| c.map(|c| ((c.as_dvec3() + 0.5 + 0.5 * w.as_dvec3()) * 0.01, w.as_dvec3()));
+    cubes.into_values().map(|of| of.into_iter().zip(WAYS).filter_map(point).collect()).collect()
 }
 
 /// Past this many boxes, those with their middles in a same cube of 16 cells are gathered first.

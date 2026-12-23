@@ -279,6 +279,7 @@ impl VoxelWorld {
         self.set_matter_friction(oid, body);
         let members = [(&shapes[..], DVec3::ZERO, glam::DQuat::IDENTITY, dims.to_array(), false)];
         self.physics.contacts.ensure_points(body, revision, &members, false, false, true);
+        self.touch_by_matter(oid, body, &shapes);
         // (a vehicle weighs what its scene says)
         if self.objects[oid].vehicle_id.is_some() {
             let wanted = self.vehicles.iter().find(|v| v.id == oid).and_then(|v| v.spec.mass);

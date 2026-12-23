@@ -180,7 +180,22 @@ impl BodyPoints {
             }
         }
         box_starts.push(local.len());
+        Self::told(signature, local, out_dir, box_starts, spacing < 0.1, extent, bounded, is_actor)
+    }
 
+    /// The points of a piece on its matter, not on its boxes: `groups` of eight at the most, each a place and what way it faces (body frame, m); `extent`: its
+    /// longest side (m).
+    pub fn of_matter(signature: u64, groups: &[Vec<(DVec3, DVec3)>], extent: f64) -> Self {
+        let mut box_starts = vec![0];
+        for g in groups {
+            box_starts.push(box_starts[box_starts.len() - 1] + g.len());
+        }
+        let (local, out_dir) = groups.iter().flatten().copied().unzip();
+        Self::told(signature, local, out_dir, box_starts, false, extent, true, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn told(signature: u64, local: Vec<DVec3>, out_dir: Vec<DVec3>, box_starts: Vec<usize>, dense: bool, extent: f64, bounded: bool, actor: bool) -> Self {
         let nb = box_starts.len().saturating_sub(1);
         let mut order = vec![0usize; nb];
         let mut taken = vec![false; nb];
@@ -205,10 +220,10 @@ impl BodyPoints {
             out_dir,
             box_starts,
             order,
-            dense: spacing < 0.1,
+            dense,
             cover_sq,
             bounded,
-            actor: is_actor,
+            actor,
         }
     }
 }
@@ -384,6 +399,12 @@ impl VoxelContacts {
         }
         let pts = BodyPoints::build(signature, members, is_actor, is_piece, bounded);
         self.points_cache.insert(body, pts);
+    }
+
+    /// `body` touches by these points from now on, whatever its boxes, its contacts looked for again.
+    pub fn set_points(&mut self, body: RigidBodyHandle, points: BodyPoints) {
+        self.points_cache.insert(body, points);
+        self.kept.remove(&body);
     }
 
     pub fn has_pool(&self, body: RigidBodyHandle) -> bool {

@@ -701,8 +701,16 @@ impl VoxelWorld {
                 let n = 2 * r + 1;
                 (0..n * n * n).map(|i| at + IVec3::new(i % n, i / n % n, i / (n * n)) - r).filter(|p| o.volume.get(p.x, p.y, p.z) != 0).min_by_key(|p| (*p - at).length_squared())
             };
-            // (a corner of its boxes, none of its matter within 9 cm: nothing lies there)
-            let Some(cell) = near(2).or_else(|| near(9)) else {
+            // (over the contact, along its normal: its matter that lies there, 4 cm at the most)
+            let up = o.rotation.conjugate() * c.normal;
+            let over = || {
+                (0..=4).map(|k| (at.as_dvec3() + up * f64::from(k)).round().as_ivec3()).find_map(|m| {
+                    (0..27).map(|i| m + IVec3::new(i % 3, i / 3 % 3, i / 9) - 1).find(|p| o.volume.get(p.x, p.y, p.z) != 0)
+                })
+            };
+            // (a corner of its boxes, its matter to the side of it or higher: nothing lies there. A bough 4 cm beside a ledge hung 19 cm over the ground on one.
+            // Told by its matter already: what is within 9 cm, or it would never rest)
+            let Some(cell) = over().or_else(|| if o.many_boxes { near(9) } else { None }) else {
                 bare = true;
                 continue;
             };
@@ -727,7 +735,7 @@ impl VoxelWorld {
         self.frozen_here(id)
     }
 
-    /// The body of a piece that lay on the corners of its boxes alone made of more of them: it falls on until its matter lies on something.
+    /// The body of a piece that lay on the corners of its boxes alone made of more of them, touching what stands by its matter: it falls on until that lies on something.
     fn told_finer(&mut self, id: ObjectId) {
         self.objects[id].many_boxes = true;
         // (one with no matter left is gone then)
