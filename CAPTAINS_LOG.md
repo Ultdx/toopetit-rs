@@ -7758,3 +7758,86 @@ Any other piece thrown again (a blast, its support gone) was in the list once mo
 White dots lay on the sea, metres away from a half-sheltered shore. As soon as a roller had any foam at all, the peaks of the foam's noise passed its threshold and were white at
 once. The threshold now starts over those peaks and comes down with the amount (`sea.wgsl`, `waterShade`). Two views from above, 36 images each, once before and once after: in a sheltered
 cove 1,575 white pixels an image in the water away from the shore, then 13; on an open coast 4,040, then 2,379, its rollers still there. A line of a shader: its cost was not measured.
+
+
+## One skeleton for the models made from one another
+
+A model's clips were copied with every model made from it, and decoded again for every actor: a character of 85 clips is 5.9 MB of text and 4.4 MB of numbers, each time. `ModelData::skeleton` is a
+`Rig` now: cloned, the same one, decoded once for all its actors (`pose::skeleton_data`); changed, a copy of its own. Alike in two models of a scene, or in one that is added, they are made one.
+The time it spares is not measured. Test: `a_model_made_from_another_has_its_skeleton_until_it_changes_it`.
+
+## A brick lit alike beside one that is not here
+
+A dotted line ran along a long low roof made by a generator, where its slope of steps crossed the top of a row of bricks. The normals of a regional object's brick read the cells past it in the
+brick beside at the same level; one that is not here (nothing in it to be split, or not sampled yet) was told by the brick's own border cells instead: a surface that stops at the top of its brick
+looked as if it went on up, and was lit from the side. The normals are kept: one that came later did not mend them.
+The generator is asked for those cells now, as it is for the brick's own (`brick_normals_of`); it tells most of these neighbours whole, empty or full, in one question. The result no more depends on
+which was sampled first. Test: `a_regional_brick_is_lit_alike_beside_one_not_here`, each brick of a slope against one with all its neighbours.
+
+## Displaced rock lit as its cells face
+
+Seen close, steep displaced rock had squares of 2 cm, light in the shade and dark in the sun, and bands piled up in its hollows. A block's normal there is the way the displaced surface rises, read two
+voxels around its middle: where the rules move the wall by several voxels from one bed or one block to the next, it was read across the step, and faced neither side of it. Where it is more than 26
+degrees (`PLANE_TRUE`) off the way out of the cells about it, these are believed now, on the card and on the processor; the ground cut from above keeps its own, read wider. Read four voxels around
+instead, it was worse. Squares of one block stay on some edges, whose cells face that way. Test: `a_rock_is_lit_as_its_cells_face` (`tp-render`), the two sides against each other and the cells.
+
+## A scene of objects alone keeps its light from one image to the next
+
+The light grids are the terrain's; a scene without one was taken to have them, so that every pixel traced its sky and its lamps whole at each image, without the memory made for that. It has it again.
+Test: `a_scene_of_objects_alone_keeps_its_light_from_one_image_to_the_next`.
+
+## A scene's haze shows, where asked
+
+A scene's `haze` was written where no shader reads it: the pass that draws it had the height fog alone. It shows with `RenderOptions::haze`, off for now, for no scene to change its look unasked.
+Test: `a_haze_is_seen`.
+
+## A metal sends back a third of the sun
+
+The colour of a light is what a matt ground sends back of it, a π-th of what falls there; the highlights took it for the whole. Summed over every direction, a metal that takes nothing
+sent back 0.31 of the sun over it at a roughness of 0.3, 0.27 at 0.5; with the π left out, 0.97 and 0.86. The sea's glint has a factor of its own (4). `RenderOptions::whole_highlights` puts it
+right for the sun and the lamps, off for now: every metal of every scene changes. Test: `a_metal_sends_the_sun_back_whole`.
+
+## The skirt of who crouches stays down behind
+
+`a_skirt_stays_down_behind_who_crouches` had failed for weeks, its hem at the height of the belt. The capsule of the hips started at their lowest cells, so that its round end was a ball of 15 cm
+under them, between the thighs: as the knees went up, the back of the skirt slid up over it and stayed there. A root's capsule starts a radius up now, its end where its cells end (`capsules_of`).
+On the card, the hem behind is 0.21 m under the belt, held for the four seconds looked at, where it was 0.00 (0.39 standing); no node of it deeper than 4 mm in a limb. The same in three runs;
+before, the test failed in each of six.
+Found on a copy of the simulation on the processor, which gave what the card gave. Tried there and left: a side of its own for each node and limb, turning with the limb, and the shortest way out of
+a limb: the hem at half height, as the four ways tried before, as long as the ball is there; nothing more without it.
+
+## A small object is smooth at once, whatever land comes
+
+In a scene drawn smooth, a brick's surface is fitted to its cells once it is on the card, 128 bricks an image. Which ones was in no order: while land came in, a small object's waited among thousands, and
+it was in cubes, or half of it, for seconds. They are taken in the order they came, half of them objects' and half the land's while both wait (`SurfaceQueue`).
+Test: `a_small_object_is_smooth_while_the_land_comes` (a ball of 40 cells ahead of an eye at 12 m/s: 21 of its 26 bricks waited for the whole two seconds before, none at any image now; one run of each
+told, and one of each looked at).
+
+## The light of a crater comes back with its last plant
+
+A crater in a thicket: once the plants the blast emptied had left the view, the shaded ground stayed black in patches for most of a second. The light grid reads the land in cells of 16 cm (level 4), and the
+edited nodes those plants leave were made again by the card a level at a time, the finest first, a trip of about four images each: the plants had gone from the cells one sees, and still
+closed the sky over the crater in those the light is worked out from.
+
+- **All the levels are asked at once** (`remake_level`): they come back the finest first, each reduced from those under it. One that comes back while another under it was asked again since is asked again
+  after that one (`parents_arrived`).
+- Measured in the bench's scene alone, a meadow with bushes added under a low sun, one run before and one after: the plants out of the 16 cm cells 22 images after the last had left the view, 10 now; the black
+  patches went in those same images, both times. It was first seen in a game, where it was not looked at again.
+- Left as it is: in the same meadow, a part of the floor a plant has just uncovered is grey for about five images. Its cause was not looked for.
+- Test: `a_crater_is_drawn_fine_at_once` counts it (`lit_at`): in its meadow, 5 images after the last plant, 13 before, the same in two runs of each.
+
+## A stem is drawn whole where it meets a wider piece
+
+An object drawn by its smooth surface, a stem one cell thick out of a flat piece: the stem's cell next to the piece was left out from many sides, the sky seen through. A block of 2³ has one normal and
+one plane; in the block where both are, matter thins out along the stem, so the plane was the piece's end, and the stem's cell stood past it. A ray from the side never met that plane, and nothing was
+behind it. A block with matter one cell thick that goes on in front of its plane has none now, its cells drawn as they are (`surface_fit.wgsl`).
+
+- Parts one cell thick lose their bevel with it: their edges are sharp. Trees, bushes and grass of two scenes are drawn as before.
+- Test: `a_stem_is_drawn_whole_where_it_meets_a_wider_piece` (72 views round an arrow: a hole in 21 before, in none now, the same in two runs of each).
+
+## A packet's numbers are checked as they are read
+
+A client's command is read with its numbers looked at (`Reader::out_of_range`, `networking.md`): each is one an `f32` holds, a place is within 10,000 km of the world's origin
+on each axis, a turn is brought to a length of 1, a vehicle's controls to their range. One out of its range is answered so, and its player plays on
+(`the_numbers_of_a_command_are_checked`). In the physics, a speed an `f32` does not hold is none, and the contacts ahead of a body too fast are looked for over the speed it is brought
+back to, as the oracle's (`a_speed_that_cannot_be_counted_is_none`).

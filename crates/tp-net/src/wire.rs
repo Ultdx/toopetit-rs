@@ -150,7 +150,24 @@ fn write_serde<T: serde::Serialize>(w: &mut Writer, v: &T) {
 }
 
 fn read_serde<T: serde::de::DeserializeOwned>(r: &mut Reader) -> Read<T> {
-    serde_json::from_slice(r.bytes()?).map_err(|_| FrameError("command field"))
+    let b = r.clone().bytes()?;
+    read_json(r)?;
+    serde_json::from_slice(b).map_err(|_| FrameError("command field"))
+}
+
+/// A JSON value, its numbers looked at as the frame's own are.
+fn read_json(r: &mut Reader) -> Read<serde_json::Value> {
+    fn counted(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::Number(n) => n.as_f64().is_none_or(|x| (x as f32).is_finite()),
+            serde_json::Value::Array(a) => a.iter().all(counted),
+            serde_json::Value::Object(o) => o.values().all(counted),
+            _ => true,
+        }
+    }
+    let v = r.json()?;
+    r.out_of_range |= !counted(&v);
+    Ok(v)
 }
 
 fn write_arr3(w: &mut Writer, a: [f64; 3]) {
@@ -170,8 +187,8 @@ fn write_opt_quat(w: &mut Writer, q: Option<DQuat>) {
     }
 }
 
-fn read_opt_quat(r: &mut Reader) -> Read<Option<DQuat>> {
-    Ok(if r.bool()? { Some(r.dquat()?) } else { None })
+fn read_opt_turn(r: &mut Reader) -> Read<Option<DQuat>> {
+    Ok(if r.bool()? { Some(r.turn()?) } else { None })
 }
 
 /// Command `c` written for a server, its objects named by `refs` (`None` for an object it cannot name: the command is not written,
@@ -531,7 +548,7 @@ fn write_place(w: &mut Writer, p: &PlaceRequest) {
 }
 
 fn read_place(r: &mut Reader, names: &dyn WireNames) -> Read<PlaceRequest> {
-    let point = r.dvec3()?;
+    let point = r.place()?;
     let prefab = read_serde::<tp_scene::PartsPrefab>(r)?;
     let design = if r.bool()? { Some(Box::new(read_serde::<tp_scene::ObjectDocument>(r)?)) } else { None };
     let material = read_opt_text(r)?;
@@ -554,23 +571,23 @@ pub fn read_command(r: &mut Reader, names: &dyn WireNames) -> Read<Option<Comman
         }};
     }
     let c = match r.u8()? {
-        0 => Command::Slice { object: obj!(), point: r.dvec3()?, normal: r.dvec3()?, apart_mps: r.f64()? },
+        0 => Command::Slice { object: obj!(), point: r.place()?, normal: r.dvec3()?, apart_mps: r.f64()? },
         1 => {
-            let (center, radius_m, some, m) = (r.dvec3()?, r.f64()?, r.bool()?, r.u8()?);
+            let (center, radius_m, some, m) = (r.place()?, r.f64()?, r.bool()?, r.u8()?);
             Command::Dig { center, radius_m, material: some.then_some(m) }
         }
-        2 => Command::Shoot { origin: r.dvec3()?, dir: r.dvec3()?, speed_mps: r.f64()?, radius_m: r.f64()?, material: r.u8()? },
+        2 => Command::Shoot { origin: r.place()?, dir: r.dvec3()?, speed_mps: r.f64()?, radius_m: r.f64()?, material: r.u8()? },
         3 => {
-            let (point, direction, radius_m, energy, impulse) = (r.dvec3()?, r.dvec3()?, r.f64()?, r.f64()?, r.f64()?);
+            let (point, direction, radius_m, energy, impulse) = (r.place()?, r.dvec3()?, r.f64()?, r.f64()?, r.f64()?);
             let object = if r.bool()? { Some(obj!()) } else { None };
             Command::Bullet { point, direction, radius_m, energy, impulse, object }
         }
-        4 => Command::Explode { center: r.dvec3()?, radius_m: r.f64()?, force: r.f64()?, ignite: r.bool()?, seed: r.u32()? },
+        4 => Command::Explode { center: r.place()?, radius_m: r.f64()?, force: r.f64()?, ignite: r.bool()?, seed: r.u32()? },
         5 => {
             let shape = match r.u8()? {
-                0 => ModifyShape::Sphere { center: read_arr3(r)?, radius_m: r.f64()? },
-                1 => ModifyShape::Box { min: read_arr3(r)?, max: read_arr3(r)? },
-                2 => ModifyShape::Blade { center: read_arr3(r)?, normal: read_arr3(r)?, half_width_m: r.f64()?, half_thickness_m: r.f64()? },
+                0 => ModifyShape::Sphere { center: r.place()?.to_array(), radius_m: r.f64()? },
+                1 => ModifyShape::Box { min: r.place()?.to_array(), max: r.place()?.to_array() },
+                2 => ModifyShape::Blade { center: r.place()?.to_array(), normal: read_arr3(r)?, half_width_m: r.f64()?, half_thickness_m: r.f64()? },
                 _ => return Err(FrameError("modify shape")),
             };
             let op = match r.u8()? {
@@ -595,25 +612,25 @@ pub fn read_command(r: &mut Reader, names: &dyn WireNames) -> Read<Option<Comman
         }
         6 => {
             let name = names.made(&r.text()?);
-            let (origin, rotation) = (r.dvec3()?, r.dquat()?);
+            let (origin, rotation) = (r.place()?, r.turn()?);
             let dims_cm = [r.svarint()? as i32, r.svarint()? as i32, r.svarint()? as i32];
             Command::AddBlock { name, origin, rotation, dims_cm, material: r.u8()?, mode: mode_of(r.u8()?), undo: undo_of(r.u8()?) }
         }
         7 => {
             let id = read_opt_text(r)?.map(|s| names.made(&s));
             let name = read_opt_text(r)?;
-            let (position, rotation) = (r.dvec3()?, r.dquat()?);
+            let (position, rotation) = (r.place()?, r.turn()?);
             let dims = [r.svarint()? as i32, r.svarint()? as i32, r.svarint()? as i32];
             Command::CreateStructure { id, name, position, rotation, dims, material: r.u8()? }
         }
         8 => Command::Undo { mode: undo_of(r.u8()?) },
         9 => Command::Redo,
-        10 => Command::Recolor { object: obj!(), center: r.dvec3()?, radius_m: r.f64()?, paint: r.u8()? },
+        10 => Command::Recolor { object: obj!(), center: r.place()?, radius_m: r.f64()?, paint: r.u8()? },
         11 => Command::Weather(read_serde::<WeatherCommand>(r)?),
-        12 => Command::Ignite { center: r.dvec3()?, radius_m: r.f64()? },
-        13 => Command::Douse { center: r.dvec3()?, radius_m: r.f64()? },
+        12 => Command::Ignite { center: r.place()?, radius_m: r.f64()? },
+        13 => Command::Douse { center: r.place()?, radius_m: r.f64()? },
         t @ (14 | 15) => {
-            let (object, impulse, point) = (obj!(), r.dvec3()?, r.opt_dvec3()?);
+            let (object, impulse, point) = (obj!(), r.dvec3()?, if r.bool()? { Some(r.place()?) } else { None });
             if t == 14 { Command::Push { object, impulse, point } } else { Command::PushSilent { object, impulse, point } }
         }
         16 => Command::SetVelocity { object: obj!(), linear: r.dvec3()?, angular: r.opt_dvec3()? },
@@ -634,18 +651,22 @@ pub fn read_command(r: &mut Reader, names: &dyn WireNames) -> Read<Option<Comman
             Command::VehicleSeat(SeatRequest { vehicle, seat, who, swap: r.bool()?, radius: r.opt_f64()?, height: r.opt_f64()? })
         }
         19 => Command::SetTimeScale { scale: r.f64()? },
-        20 => Command::WaterPour { wx: r.f64()?, wz: r.f64()?, volume_m3: r.f64()? },
-        21 => Command::WaterSource { wx: r.f64()?, wz: r.f64()?, depth_cells: r.f64()? },
-        22 => Command::WaterFlow { wx: r.f64()?, wz: r.f64()?, rate_l_per_s: r.f64()?, drain: r.bool()? },
-        23 => Command::WaterStop { wx: r.f64()?, wz: r.f64()? },
+        20 => Command::WaterPour { wx: r.along()?, wz: r.along()?, volume_m3: r.f64()? },
+        21 => Command::WaterSource { wx: r.along()?, wz: r.along()?, depth_cells: r.f64()? },
+        22 => Command::WaterFlow { wx: r.along()?, wz: r.along()?, rate_l_per_s: r.f64()?, drain: r.bool()? },
+        23 => Command::WaterStop { wx: r.along()?, wz: r.along()? },
         24 => {
             let joint_id = r.text()?;
-            let (target, aim) = (r.opt_f64()?, read_opt_quat(r)?);
+            let (target, aim) = (r.opt_f64()?, read_opt_turn(r)?);
             let tone = if r.bool()? { Some(read_serde::<JointTone>(r)?) } else { None };
             Command::SetMotor { joint_id, target, aim, tone }
         }
-        25 => Command::SetPose { object: obj!(), position: r.dvec3()?, rotation: r.dquat()? },
-        26 => Command::VehicleDrive { vehicle_id: r.varint()? as u32, controls: read_serde::<VehicleControls>(r)? },
+        25 => Command::SetPose { object: obj!(), position: r.place()?, rotation: r.turn()? },
+        26 => {
+            let (vehicle_id, c) = (r.varint()? as u32, read_serde::<VehicleControls>(r)?);
+            let [throttle, steer, pitch, roll, yaw] = [c.throttle, c.steer, c.pitch, c.roll, c.yaw].map(|v| v.clamp(-1.0, 1.0));
+            Command::VehicleDrive { vehicle_id, controls: VehicleControls { throttle, steer, pitch, roll, yaw, brake: c.brake.clamp(0.0, 1.0) } }
+        }
         27 => {
             let vehicle_id = r.varint()? as u32;
             let mut v = [None; 7];
@@ -676,7 +697,7 @@ pub fn read_command(r: &mut Reader, names: &dyn WireNames) -> Read<Option<Comman
         28 => Command::ActorRagdoll { actor_id: r.varint()? as u32, active: r.bool()?, impulse: r.opt_dvec3()? },
         29 => Command::ActorRevive { actor_id: r.varint()? as u32 },
         30 => {
-            let mut v = r.json()?;
+            let mut v = read_json(r)?;
             let spawn = v.get("type").and_then(|t| t.as_str()) == Some("actor-spawn/v1");
             if let Some(id) = v.get("id").and_then(|i| i.as_str()).map(str::to_string) {
                 v["id"] = serde_json::Value::String(if spawn { names.made(&id) } else { names.named(&id) });
@@ -687,14 +708,15 @@ pub fn read_command(r: &mut Reader, names: &dyn WireNames) -> Read<Option<Comman
             let tick = r.f64()?;
             let object = if r.bool()? { Some(obj!()) } else { None };
             let (local, energy) = (r.opt_dvec3()?, r.opt_f64()?);
-            let Some(inner) = read_command(r, names)? else { return Ok(None) };
-            if matches!(inner, Command::Aimed { .. }) {
+            // (its kind looked at before it is read)
+            if r.buf.get(r.pos) == Some(&31) {
                 return Err(FrameError("aimed within aimed"));
             }
+            let Some(inner) = read_command(r, names)? else { return Ok(None) };
             Command::Aimed { tick, object, local, energy, command: Box::new(inner) }
         }
-        32 => Command::GrabStart { object: obj!(), local_point: r.dvec3()?, target: r.dvec3()?, max_force: r.f64()? },
-        33 => Command::GrabMove { target: r.dvec3()? },
+        32 => Command::GrabStart { object: obj!(), local_point: r.dvec3()?, target: r.place()?, max_force: r.f64()? },
+        33 => Command::GrabMove { target: r.place()? },
         34 => Command::GrabRelease,
         35 => Command::Place(Box::new(read_place(r, names)?)),
         39 => {
@@ -709,7 +731,7 @@ pub fn read_command(r: &mut Reader, names: &dyn WireNames) -> Read<Option<Comman
         37 => {
             let (scene, vehicle) = (r.text()?, r.text()?);
             let name = read_opt_text(r)?.map(|n| names.made(&n));
-            Command::AddVehicle { scene, vehicle, name, near: r.dvec3()?, heading: r.f64()? }
+            Command::AddVehicle { scene, vehicle, name, near: r.place()?, heading: r.f64()? }
         }
         38 => Command::RemoveVehicle { name: names.named(&r.text()?) },
         36 => {

@@ -14,7 +14,7 @@ use tp_voxel::{BrickKey, SparseVolume};
 use tp_world::{Command, CommandOutcome, Mode, VoxelWorld};
 use web_time::Instant;
 
-use crate::codec::{Reader, Writer, packed};
+use crate::codec::{PLACE_MOST_M, Reader, Writer, packed};
 use crate::poses::{BookPose, Reckoning, SentPose, pose_rate, write_pose};
 use crate::protocol::{CROSSING, Header, Hello, NetLimits, PROTOCOL_VERSION, Welcome, client_tag, clean_nickname, kind, server_tag, single, stance_bytes, write_cross};
 use crate::transport::{Connection, Listener};
@@ -1231,7 +1231,7 @@ impl NetServer {
                             let mut f = Vec::with_capacity(n);
                             for _ in 0..n {
                                 let p = sec.dvec3()?;
-                                if p.is_finite() {
+                                if p.abs().cmple(DVec3::splat(PLACE_MOST_M)).all() {
                                     f.push(p);
                                 }
                             }
@@ -1441,15 +1441,21 @@ impl NetServer {
             let suffix = self.slots[i].suffix.clone();
             let cmd = {
                 let names = Names { world, journal: &self.journal, suffix: &suffix };
-                read_command(&mut Reader::new(&bytes), &names)
+                let mut r = Reader::new(&bytes);
+                read_command(&mut r, &names).map(|c| (c, r.out_of_range))
             };
             let s = &mut self.slots[i];
             if s.ack.is_none_or(|(c, _)| given >= c) {
                 s.ack = Some((given, world.tick));
             }
             let cmd = match cmd {
-                Ok(Some(c)) => c,
-                Ok(None) => {
+                Ok((Some(_), true)) => {
+                    s.replies.push((request, "a number out of its range".into()));
+                    self.stats.refused += 1;
+                    continue;
+                }
+                Ok((Some(c), false)) => c,
+                Ok((None, _)) => {
                     s.replies.push((request, "an object the server does not know".into()));
                     self.stats.refused += 1;
                     continue;

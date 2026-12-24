@@ -136,17 +136,22 @@ impl Writer {
 }
 
 const SECTION_LENGTH: usize = 4;
+/// The farthest place of a world from its origin on each axis (m): its cells are counted in 32 bits.
+pub const PLACE_MOST_M: f64 = 1e7;
 
 /// A frame read: bounds checked at each read.
 #[derive(Debug, Clone, Copy)]
 pub struct Reader<'a> {
     pub buf: &'a [u8],
     pub pos: usize,
+    /// Whether a number read so far is outside what the world counts in: no number, past an `f32`, a place past [`PLACE_MOST_M`], a turn
+    /// of no length. The frame reads on all the same: what to make of it is its reader's choice.
+    pub out_of_range: bool,
 }
 
 impl<'a> Reader<'a> {
     pub fn new(buf: &'a [u8]) -> Self {
-        Self { buf, pos: 0 }
+        Self { buf, pos: 0, out_of_range: false }
     }
     pub fn left(&self) -> usize {
         self.buf.len() - self.pos
@@ -179,10 +184,14 @@ impl<'a> Reader<'a> {
         Ok(u32::from_le_bytes(self.array()?))
     }
     pub fn f32(&mut self) -> Read<f32> {
-        Ok(f32::from_le_bytes(self.array()?))
+        let v = f32::from_le_bytes(self.array()?);
+        self.out_of_range |= !v.is_finite();
+        Ok(v)
     }
     pub fn f64(&mut self) -> Read<f64> {
-        Ok(f64::from_le_bytes(self.array()?))
+        let v = f64::from_le_bytes(self.array()?);
+        self.out_of_range |= !(v as f32).is_finite();
+        Ok(v)
     }
     pub fn varint(&mut self) -> Read<u64> {
         let mut v = 0u64;
@@ -222,6 +231,23 @@ impl<'a> Reader<'a> {
     }
     pub fn dquat(&mut self) -> Read<glam::DQuat> {
         Ok(glam::DQuat::from_xyzw(self.f64()?, self.f64()?, self.f64()?, self.f64()?))
+    }
+    /// One axis of a place in the world (m).
+    pub fn along(&mut self) -> Read<f64> {
+        let v = self.f64()?;
+        self.out_of_range |= v.abs() > PLACE_MOST_M;
+        Ok(v)
+    }
+    /// A place in the world (m).
+    pub fn place(&mut self) -> Read<glam::DVec3> {
+        Ok(glam::DVec3::new(self.along()?, self.along()?, self.along()?))
+    }
+    /// A turn: brought to a length of 1 when it is not.
+    pub fn turn(&mut self) -> Read<glam::DQuat> {
+        let q = self.dquat()?;
+        let long = q.length_squared();
+        self.out_of_range |= !(1e-12..1e12).contains(&long);
+        Ok(if (long - 1.0).abs() < 1e-6 { q } else { q.normalize() })
     }
     pub fn opt_dvec3(&mut self) -> Read<Option<glam::DVec3>> {
         Ok(if self.bool()? { Some(self.dvec3()?) } else { None })

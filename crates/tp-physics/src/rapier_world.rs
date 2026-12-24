@@ -812,28 +812,19 @@ impl PhysicsEngine {
             let w = rb.angvel();
             let s = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt() as f64;
             let r = (w.x * w.x + w.y * w.y + w.z * w.z).sqrt() as f64;
-            if s > self.speed_most || r > self.spin_most || !s.is_finite() || !r.is_finite() {
-                let ks = if s.is_finite() && s > 0.0 {
-                    (self.speed_most / s).min(1.0) as f32
-                } else {
-                    0.0
-                };
-                let kr = if r.is_finite() && r > 0.0 {
-                    (self.spin_most / r).min(1.0) as f32
-                } else {
-                    0.0
-                };
-                if ks < 1.0 {
-                    rb.set_linvel(v * ks, true);
-                }
-                if kr < 1.0 {
-                    rb.set_angvel(w * kr, true);
-                }
-                self.stats.too_fast += 1;
+            // (one past what an `f32` counts, or no number, is none: a part of nothing times it is no number either)
+            let held = |s: f64, most: f64| if s.is_finite() { s.min(most) } else { 0.0 };
+            let (s_held, r_held) = (held(s, self.speed_most), held(r, self.spin_most));
+            if s_held != s {
+                rb.set_linvel(if s_held > 0.0 { v * (s_held / s) as f32 } else { Vector::ZERO }, true);
             }
+            if r_held != r {
+                rb.set_angvel(if r_held > 0.0 { w * (r_held / r) as f32 } else { Vector::ZERO }, true);
+            }
+            self.stats.too_fast += u64::from(s_held != s || r_held != r);
 
             let is_chassis = chassis_bodies.contains(&h);
-            let motion = (s + r * 0.5) * dt;
+            let motion = (s_held + r_held * 0.5) * dt;
             let thresh = if is_chassis { CCD_CHASSIS } else { CCD_STEP };
             let pred = if motion > thresh { (2.0 * motion) as f32 } else { 0.0 };
             if (rb.soft_ccd_prediction() - pred).abs() > 1e-4 {
@@ -1577,5 +1568,26 @@ mod tests {
         let (pos, _, _, _, sleeping) = engine.body_pose(body).unwrap();
         assert!(pos.y > -0.02 && pos.y < 0.03, "cube should rest on floor y=0, got y={}", pos.y);
         assert!(sleeping, "cube should sleep via rest watchdog within 4s");
+    }
+
+    /// A body whose speed is past what an `f32` holds, or no number, stops: a part of nothing times zero is no number either.
+    #[test]
+    fn a_speed_that_cannot_be_counted_is_none() {
+        let mut w = PhysicsEngine::new(DVec3::ZERO);
+        let h = w.insert_body(BodyKind::Dynamic, DVec3::ZERO, DQuat::IDENTITY, DVec3::ZERO, DVec3::ZERO, 0.0, 0.0);
+        let mut wrong = Vec::new();
+        for v in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, 1e25, 500.0] {
+            let rb = &mut w.bodies[h];
+            rb.set_linvel(Vector::new(v, 1.0, 0.0), true);
+            rb.set_angvel(Vector::new(0.0, v, 1.0), true);
+            w.tame_and_ccd(1.0 / 60.0, &FxHashSet::default());
+            let rb = &w.bodies[h];
+            let (l, a, ccd) = (rb.linvel(), rb.angvel(), rb.soft_ccd_prediction());
+            let fine = |v: Vector, most: f64| v.x.is_finite() && v.y.is_finite() && v.z.is_finite() && f64::from(v.length()) <= most * 1.001;
+            if !fine(l, w.speed_most) || !fine(a, w.spin_most) || !ccd.is_finite() {
+                wrong.push(format!("{v}: {l:?}, {a:?}, predicted over {ccd} m"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

@@ -148,6 +148,9 @@ at every state. The terrain's changed bricks go every `bricks_every` states (4: 
 - What a connection may cost: a frame of 1 MB at most (`CLIENT_FRAME_MOST`, nothing set aside for a longer one), its hello within 10 s
   (`hello_s`), 480 commands a second (`commands_per_second`); a frame that cannot be read closes it. A command makes or changes matter over 8 m at the most
   (`edit_most_m`, `Command::span_m`), a block 64 million cells anywhere; larger it is refused, the player told. What a server's own rules do has no such bound.
+- **A command's numbers** are looked at as it is read (`Reader::out_of_range`): each is one an `f32` holds, a place is within `PLACE_MOST_M` of the
+  origin on each axis, a turn is brought to a length of 1, a vehicle's controls to their range. Another is refused, the player told. A new command
+  reads its places by `Reader::place` or `along`, its turns by `turn`, its JSON by `read_json`.
 - **Fires told**: 256 a state to each client (`fires_per_state`), those within its interest, evenly fewer the more there are.
 - A player may not take away, walk or seat another's character (`server.rs:may`): its tools may knock it down, push it, cut it.
 - A game that adds models to its world (`character_model`) does it the same way on the server and its clients: their palettes grow
