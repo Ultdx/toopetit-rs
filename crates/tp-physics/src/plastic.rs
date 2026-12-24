@@ -316,7 +316,7 @@ impl Lines<'_, '_> {
             Some(&i) => i,
             None => {
                 let cells = match self.vol.bricks.get(&BrickKey(kk)) {
-                    Some(b) => b.cells.clone(),
+                    Some(b) => b.cells.to_box(),
                     None => Box::new([self.vol.uniform_at(BrickKey(kk)); BRICK_CELLS]),
                 };
                 self.copies.push((kk, cells));

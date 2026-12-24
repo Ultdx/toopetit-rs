@@ -3317,7 +3317,7 @@ fn column_render_edits(col: &mut TerrainColumn, out: &mut Vec<([i32; 3], NodeCon
     for key in col.written.drain() {
         let [x, y, z] = key.coords();
         let content = match v.bricks.get(&key) {
-            Some(b) => NodeContent::Detailed(b.cells.clone()),
+            Some(b) => NodeContent::Detailed(b.cells.to_box()),
             None => match v.uniform_at(key) {
                 0 => NodeContent::Empty,
                 m => NodeContent::Uniform(m),

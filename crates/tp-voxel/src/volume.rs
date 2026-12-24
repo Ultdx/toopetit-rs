@@ -270,7 +270,7 @@ impl SparseVolume {
     /// Return a copy of one brick's `4096` cells (filled with `0` or its uniform matter).
     pub fn brick_data(&self, key: BrickKey) -> Box<[u8; BRICK_CELLS]> {
         if let Some(b) = self.bricks.get(&key) {
-            b.cells.clone()
+            b.cells.to_box()
         } else {
             Box::new([self.uniform_at(key); BRICK_CELLS])
         }

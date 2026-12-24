@@ -284,7 +284,7 @@ pub fn matter_of_volume(v: &SparseVolume, budget: usize) -> Result<Matter, Strin
     for (&k, b) in &v.bricks {
         let i = k.bx() as usize + n[0] * (k.by() as usize + n[1] * k.bz() as usize);
         mixed.push(i);
-        cells.push(b.cells.clone());
+        cells.push(b.cells.to_box());
         owner[i] = -(mixed.len() as i32);
     }
     Ok(Matter {

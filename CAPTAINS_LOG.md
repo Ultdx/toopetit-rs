@@ -7647,3 +7647,11 @@ for twenty steps in a row. A game now asks for them as the gesture begins (`want
 seen, they are kept for that long though nobody is near, and no step waits. `column_ready` tells when one is there with its plants; one that is not when a command reaches it is made in the step
 as before, `made_at_once` counts them, and what a thread brings later leaves it as it is.
 Test: `columns_wanted_ahead_come_from_the_threads` (64 columns 50 m away, there after 7 steps, one of them dug while on its way).
+
+## A volume's bricks are shared until they are written
+
+A volume read elsewhere (by the picture, by a search beside the steps, by a save) and written here was copied whole: every brick of an object or of a column for one cell dug.
+
+- **Now** each brick's cells are shared by the copies of their volume, and copied by the one that writes there, that brick alone (`tp_voxel::Cells`).
+- **Measured** (`what_a_first_write_costs`, twice each, in turn), the first cell written in a volume read elsewhere: 0.010 ms, 0.37 ms and 4.5 ms for 64, 512 and 4,096 bricks before;
+  0.001, 0.003 and 0.024 ms now. A cell written where nobody else reads: 17 to 27 ns before, 20 to 27 now.

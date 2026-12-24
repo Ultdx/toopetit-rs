@@ -375,7 +375,7 @@ impl ObjectTreeEntry {
                         if let Some(b) = vol.bricks.get(&ck) {
                             any_mixed = true;
                             all_same_uniform = false;
-                            NodeContent::Detailed(b.cells.clone())
+                            NodeContent::Detailed(b.cells.to_box())
                         } else if let Some(&u) = vol.uniform.get(&ck) {
                             child_uniforms[o] = u;
                             if u != child_uniforms[0] {
@@ -678,12 +678,12 @@ impl ObjectTreeEntry {
     }
 
     /// The cells of brick `(k, key)` as they are drawn.
-    fn cells_shown(&self, k: u8, key: BrickKey) -> Option<Cow<'_, Box<[u8; BRICK_CELLS]>>> {
-        let cells = if k == 0 { &self.volume.bricks.get(&key)?.cells } else { self.levels[(k - 1) as usize].bricks.get(&key)? };
+    fn cells_shown(&self, k: u8, key: BrickKey) -> Option<Cow<'_, [u8; BRICK_CELLS]>> {
+        let cells: &[u8; BRICK_CELLS] = if k == 0 { &self.volume.bricks.get(&key)?.cells } else { self.levels[(k - 1) as usize].bricks.get(&key)? };
         if self.crown.is_none() || (k > 1 && self.crown_alias.is_none()) {
             return Some(Cow::Borrowed(cells));
         }
-        let mut out = cells.clone();
+        let mut out = *cells;
         out.iter_mut().for_each(|m| *m = self.shown(k, *m));
         Some(Cow::Owned(out))
     }
@@ -715,7 +715,7 @@ impl ObjectTreeEntry {
             store.put_cells(id, None);
             store.normals.remove(&id);
         } else {
-            let cells = self.cells_shown(k, key).expect("a detailed brick has cells").into_owned();
+            let cells = Box::new(self.cells_shown(k, key).expect("a detailed brick has cells").into_owned());
             store.put_cells(id, Some(cells));
             // (a selection's walk: its normals made with the others it gives at its end, on all threads)
             if self.deferred.is_some() && self.smooth_mode >= 0 && !self.normals_kept(k).contains_key(&key) {
@@ -1041,7 +1041,7 @@ impl ObjectTreeEntry {
     fn content_here(&self, k: u8, key: BrickKey) -> Option<NodeContent> {
         if k == 0 {
             if let Some(b) = self.volume.bricks.get(&key) {
-                return Some(NodeContent::Detailed(b.cells.clone()));
+                return Some(NodeContent::Detailed(b.cells.to_box()));
             }
             return self.volume.uniform.get(&key).map(|&m| NodeContent::Uniform(m));
         }
@@ -1307,7 +1307,7 @@ impl ObjectTreeEntry {
         let kids: [NodeContent; 8] = std::array::from_fn(|o| {
             let ck = BrickKey::new(2 * px + OCT[o][0], 2 * py + OCT[o][1], 2 * pz + OCT[o][2]);
             let (brick, uniform, mixed) = if k == 1 {
-                (self.volume.bricks.get(&ck).map(|b| b.cells.clone()), self.volume.uniform.get(&ck).copied(), false)
+                (self.volume.bricks.get(&ck).map(|b| b.cells.to_box()), self.volume.uniform.get(&ck).copied(), false)
             } else {
                 let prev = &self.levels[(k - 2) as usize];
                 (prev.bricks.get(&ck).cloned(), prev.uniform.get(&ck).copied(), prev.mixed.contains(&ck))
@@ -1560,7 +1560,7 @@ fn brick_edits(old: &SparseVolume, new: &SparseVolume) -> Vec<(BrickKey, Option<
     let mut edits: Vec<(BrickKey, Option<NodeContent>)> = Vec::new();
     for (&key, b) in &new.bricks {
         if old.bricks.get(&key).is_none_or(|o| o.cells != b.cells) {
-            edits.push((key, Some(NodeContent::Detailed(b.cells.clone()))));
+            edits.push((key, Some(NodeContent::Detailed(b.cells.to_box()))));
         }
     }
     for (&key, &u) in &new.uniform {

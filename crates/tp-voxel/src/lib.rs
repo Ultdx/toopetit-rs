@@ -26,6 +26,7 @@ pub mod tree;
 pub mod volume;
 
 pub use brick::{
+    Cells,
     BRICK, BRICK_CELLS, Brick, BrickKey, CHUNK, CellList, ChunkKey, RevisionClock, SharedBrick,
     VOXEL, VOXEL_F32, clear_around, clear_around_u64, count_solid_cells, subblock_mask,
     subblock_mask_u64, uniform_material_of,

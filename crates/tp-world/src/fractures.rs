@@ -102,7 +102,7 @@ impl Reading {
 /// The lumps of one fracture still to throw: the bricks of its small pieces.
 struct Lumps {
     parent: GrainParentOf,
-    bricks: Vec<(BrickKey, Option<Box<[u8; 4096]>>, u8)>,
+    bricks: Vec<(BrickKey, Option<tp_voxel::Cells>, u8)>,
     next: usize,
     count: u32,
     blast: Option<(DVec3, f64)>,

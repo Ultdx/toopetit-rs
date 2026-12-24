@@ -81,10 +81,58 @@ impl ChunkKey {
     }
 }
 
+/// A brick's cells, shared by every copy of its volume until one of them writes there: a volume read elsewhere (by the picture, a search beside the steps, a save) and
+/// written here copies the bricks written alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cells(Arc<[u8; BRICK_CELLS]>);
+
+impl Cells {
+    /// Whether both are the same cells in memory, neither written since one was copied from the other.
+    #[inline]
+    pub fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// A copy of one's own.
+    #[inline]
+    pub fn to_box(&self) -> Box<[u8; BRICK_CELLS]> {
+        Box::new(*self.0)
+    }
+}
+
+impl std::ops::Deref for Cells {
+    type Target = [u8; BRICK_CELLS];
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Cells {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl From<Box<[u8; BRICK_CELLS]>> for Cells {
+    #[inline]
+    fn from(cells: Box<[u8; BRICK_CELLS]>) -> Self {
+        Self(Arc::from(cells))
+    }
+}
+
+impl From<[u8; BRICK_CELLS]> for Cells {
+    #[inline]
+    fn from(cells: [u8; BRICK_CELLS]) -> Self {
+        Self(Arc::new(cells))
+    }
+}
+
 /// Dense `16³` cell array (`x + 16 * y + 256 * z`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Brick {
-    pub cells: Box<[u8; BRICK_CELLS]>,
+    pub cells: Cells,
     pub revision: u32,
 }
 
@@ -98,7 +146,7 @@ impl Brick {
     #[inline]
     pub fn new_zeroed() -> Self {
         Self {
-            cells: Box::new([0u8; BRICK_CELLS]),
+            cells: [0u8; BRICK_CELLS].into(),
             revision: 1,
         }
     }
@@ -106,14 +154,14 @@ impl Brick {
     #[inline]
     pub fn new_filled(matter: u8) -> Self {
         Self {
-            cells: Box::new([matter; BRICK_CELLS]),
+            cells: [matter; BRICK_CELLS].into(),
             revision: 1,
         }
     }
 
     #[inline]
-    pub fn from_box(cells: Box<[u8; BRICK_CELLS]>) -> Self {
-        Self { cells, revision: 1 }
+    pub fn from_box(cells: impl Into<Cells>) -> Self {
+        Self { cells: cells.into(), revision: 1 }
     }
 
     #[inline]
@@ -256,7 +304,7 @@ pub struct SharedBrick {
 impl SharedBrick {
     pub fn from_brick(b: Brick) -> Self {
         Self {
-            cells: Arc::from(b.cells),
+            cells: b.cells.0,
             revision: b.revision,
         }
     }

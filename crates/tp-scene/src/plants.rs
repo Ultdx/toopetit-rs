@@ -328,7 +328,7 @@ pub fn retinted(v: &mut SparseVolume, pairs: &[(u8, u8)]) {
 pub(crate) fn without(v: &SparseVolume, gone: impl Fn(u8) -> bool) -> SparseVolume {
     let mut out = SparseVolume::new(v.dims);
     for (&key, b) in &v.bricks {
-        let mut cells = b.cells.clone();
+        let mut cells = b.cells.to_box();
         let mut left = false;
         for c in cells.iter_mut() {
             if *c != 0 && gone(*c) {

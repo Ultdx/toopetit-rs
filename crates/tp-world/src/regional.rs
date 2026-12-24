@@ -661,7 +661,7 @@ impl VoxelWorld {
                     return (k, c);
                 }
                 let c = if let Some(b) = o.volume.bricks.get(&k) {
-                    tp_voxel::NodeContent::Detailed(b.cells.clone())
+                    tp_voxel::NodeContent::Detailed(b.cells.to_box())
                 } else {
                     match o.volume.uniform_at(k) {
                         0 => tp_voxel::NodeContent::Empty,

@@ -657,9 +657,9 @@ impl CraterJob {
                             let b = col.volume.bricks.get(&key).unwrap();
                             let c = col.volume.brick_count_ref(key);
                             (
-                                Some(b.cells.clone()),
+                                Some(b.cells.to_box()),
                                 c,
-                                InsideBrickContent::Detailed(b.cells.clone()),
+                                InsideBrickContent::Detailed(b.cells.to_box()),
                             )
                         };
                         self.removed.count += count as u64;
@@ -675,7 +675,7 @@ impl CraterJob {
                         let before_cells = if u != 0 {
                             None
                         } else {
-                            col.volume.bricks.get(&key).map(|b| b.cells.clone())
+                            col.volume.bricks.get(&key).map(|b| b.cells.to_box())
                         };
                         let mut after = match &before_cells {
                             Some(b) => b.clone(),
@@ -973,9 +973,9 @@ impl CraterJob {
                     let b = b_ref.unwrap();
                     let c = col.volume.brick_count_ref(key);
                     (
-                        Some(b.cells.clone()),
+                        Some(b.cells.to_box()),
                         c,
-                        InsideBrickContent::Detailed(b.cells.clone()),
+                        InsideBrickContent::Detailed(b.cells.to_box()),
                     )
                 };
                 self.removed.count += count as u64;
@@ -1144,7 +1144,7 @@ pub fn carve_column_oracle(
                     let mut cells = if u != 0 {
                         Box::new([u; BRICK_CELLS])
                     } else {
-                        vol.bricks.get(&key).unwrap().cells.clone()
+                        vol.bricks.get(&key).unwrap().cells.to_box()
                     };
                     let max_y = 16.min((dims.y - (by as i32) * 16) as usize);
                     if craters.carve(&mut cells, lo, 1, &list, [0, 16, 0, max_y, 0, 16]) > 0 {

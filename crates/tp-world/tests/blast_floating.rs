@@ -37,7 +37,7 @@ fn brick_of(c: &NodeContent) -> Brick {
 fn brick_in(v: &SparseVolume, key: BrickKey) -> Brick {
     match v.bricks.get(&key) {
         Some(b) if b.cells.iter().all(|&m| m == b.cells[0]) => Brick::All(b.cells[0]),
-        Some(b) => Brick::Cells(b.cells.clone()),
+        Some(b) => Brick::Cells(b.cells.to_box()),
         None => Brick::All(v.uniform_at(key)),
     }
 }

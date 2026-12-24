@@ -814,7 +814,7 @@ fn taken_parts(
             writes.push((key, None));
             continue;
         }
-        let mut rest = b.cells.clone();
+        let mut rest = b.cells.to_box();
         for i in 0..tp_voxel::BRICK_CELLS {
             if labels.contains(&p.labels[i]) {
                 rest[i] = 0;

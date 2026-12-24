@@ -443,7 +443,7 @@ pub fn part_piece(v: &SparseVolume, nodes: &[u64], memo: &mut PartsMemo) -> Part
             if piece.material == 0 {
                 piece.material = b.cells.iter().copied().find(|&m| m != 0).unwrap_or(0);
             }
-            piece.bricks.push((k2, b.cells.clone()));
+            piece.bricks.push((k2, b.cells.to_box()));
             continue;
         }
         let mut take = vec![false; p.n + 1];

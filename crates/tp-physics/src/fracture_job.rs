@@ -412,7 +412,7 @@ impl FractureJob {
                 let k = BrickKey(key);
                 let p = self.piece(piece);
                 match &before {
-                    BrickBefore::Cells(c) => p.bricks.push((k, Brick { cells: c.clone(), revision: 0 })),
+                    BrickBefore::Cells(c) => p.bricks.push((k, Brick { cells: c.clone().into(), revision: 0 })),
                     BrickBefore::Uniform(u) => p.uniform.push((k, *u)),
                 }
                 p.count += count;
@@ -427,13 +427,13 @@ impl FractureJob {
                 self.island_seeds.extend(seeds);
                 for (q, cells, count, m) in pieces {
                     let p = self.piece(q);
-                    p.bricks.push((k, Brick { cells, revision: 0 }));
+                    p.bricks.push((k, Brick { cells: cells.into(), revision: 0 }));
                     p.count += count;
                     p.density_sum += m;
                 }
                 if let Some((cells, count, m)) = core {
                     let p = self.piece(CORE_KEY);
-                    p.bricks.push((k, Brick { cells, revision: 0 }));
+                    p.bricks.push((k, Brick { cells: cells.into(), revision: 0 }));
                     p.count += count;
                     p.density_sum += m;
                 }
@@ -477,7 +477,7 @@ impl FractureJob {
         let coarse = plan.coarse && r2 == f64::INFINITY && plan.mask.is_none();
         let (bx, by, bz) = (f64::from((key & 1023) * 16), f64::from(((key >> 10) & 1023) * 16), f64::from((key >> 20) * 16));
         let cell = |i: usize| b.map_or(u, |c| c[i]);
-        let before = || b.map_or(BrickBefore::Uniform(u), |c| BrickBefore::Cells(c.clone()));
+        let before = || b.map_or(BrickBefore::Uniform(u), |c| BrickBefore::Cells(c.to_box()));
 
         // (rough: the noise over the brick between the least and the most of its lattice's corners)
         let (mut lo, mut hi) = (1.0, 1.0);
@@ -502,7 +502,7 @@ impl FractureJob {
         }
         let unit = self.unit.as_deref();
         let mut same: i32 = -1;
-        let mut whole = unit.is_none_or(|unit| !holds_units(unit, b, u, bx as i32, by as i32, bz as i32));
+        let mut whole = unit.is_none_or(|unit| !holds_units(unit, b.map(|c| &**c), u, bx as i32, by as i32, bz as i32));
         if coarse {
             same = nearest_seed(seeds, DVec3::new(bx + 8.0, by + 8.0, bz + 8.0)) as i32;
         }
@@ -790,7 +790,7 @@ impl FractureJob {
 }
 
 /// Whether a brick holds a cell of masonry (`holdsUnits`): its first cell of the rule's matter laid as a brick.
-fn holds_units(unit: &MasonryUnit, b: Option<&Box<[u8; BRICK_CELLS]>>, u: u8, bx: i32, by: i32, bz: i32) -> bool {
+fn holds_units(unit: &MasonryUnit, b: Option<&[u8; BRICK_CELLS]>, u: u8, bx: i32, by: i32, bz: i32) -> bool {
     match b {
         None => unit(bx + 8, by + 8, bz + 8, u).is_some(),
         Some(cells) => (0..BRICK_CELLS)
