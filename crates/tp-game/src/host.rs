@@ -33,6 +33,10 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowAttributes, WindowId};
 
+mod opening;
+
+pub use opening::{Opening, OpeningStage};
+
 use crate::WorldSync;
 use crate::video::{Drawn, FrameSync, VideoSettings};
 
@@ -227,6 +231,16 @@ enum Net {
     Join(Box<tp_net::NetClient>),
 }
 
+impl Net {
+    /// This player's number in the game.
+    fn me(&self) -> u32 {
+        match self {
+            Net::Join(c) => c.welcome.as_ref().map_or(0, |w| w.handle),
+            _ => 0,
+        }
+    }
+}
+
 /// What to tell when the shaders in `dir` are not those this program was built with (`shader_stamp`): a game's copy of them left from another
 /// version of the engine reads what the program writes otherwise, and loses the graphics card at its first frames (18/12).
 pub fn stale_shaders(dir: &std::path::Path) -> Option<String> {
@@ -331,6 +345,11 @@ pub trait Game: 'static {
     fn on_scroll(&mut self, _cx: &mut GameContext, _delta_y: f64) {}
     /// The game's interface over the image.
     fn ui(&mut self, _ctx: &egui::Context, _cx: &mut GameContext) {}
+    /// A session opens and no world runs, thirty times a second at most: the interface alone, over black. `false`: nothing is shown, the last image stays. The
+    /// scene, its image and its world are made beside the window meanwhile; [`Self::scene_loaded`] and [`Self::init`] hold it for as long as they last.
+    fn opening(&mut self, _ctx: &egui::Context, _at: &Opening) -> bool {
+        false
+    }
 }
 
 /// What a game's hooks reach: the world, the player's controls and view, the scenes' folder; and what they may ask of the host.
@@ -588,7 +607,7 @@ impl GameContext<'_> {
 pub fn run(options: HostOptions, game: impl Game) -> Result<(), String> {
     let event_loop = EventLoop::new().map_err(|e| format!("event loop: {e}"))?;
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut host = Host { options, gpu: None, game: Some(Box::new(game)), running: None, failed: None };
+    let mut host = Host { options, gpu: None, renderer: None, game: Some(Box::new(game)), opens: None, running: None, failed: None };
     event_loop.run_app(&mut host).map_err(|e| format!("event loop: {e}"))?;
     host.failed.map_or(Ok(()), Err)
 }
@@ -597,12 +616,15 @@ struct Host {
     options: HostOptions,
     /// The window's and the game, between two sessions (a session running holds them).
     gpu: Option<Box<Gpu>>,
+    renderer: Option<Box<VoxelRenderer>>,
     game: Option<Box<dyn Game>>,
+    /// The session that opens, before it runs.
+    opens: Option<opening::Opens>,
     running: Option<Box<Running>>,
     failed: Option<String>,
 }
 
-/// The window, the GPU and the renderer, and the player's settings: kept from a session to the next.
+/// The window and the GPU, and the player's settings: kept from a session to the next.
 struct Gpu {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
@@ -610,7 +632,6 @@ struct Gpu {
     /// The fastest way its images may be shown ([`FrameSync::Fastest`]).
     fastest: wgpu::PresentMode,
     ctx: GpuContext,
-    renderer: Box<VoxelRenderer>,
     settings: HostSettings,
     shot: Option<(PathBuf, f64)>,
     shot_ui: bool,
@@ -623,6 +644,7 @@ struct Gpu {
 /// A session running: its world and what the host keeps between frames.
 struct Running {
     gpu: Box<Gpu>,
+    renderer: Box<VoxelRenderer>,
     world: Box<VoxelWorld>,
     sync: WorldSync,
     drawn: Drawn,
@@ -733,6 +755,26 @@ fn shown_by(sync: FrameSync, fastest: wgpu::PresentMode) -> wgpu::PresentMode {
     }
 }
 
+/// The renderer of a game, before its first scene.
+fn renderer_of(ctx: &GpuContext, options: &HostOptions, format: wgpu::TextureFormat) -> Result<Box<VoxelRenderer>, String> {
+    let mut renderer = Box::new(VoxelRenderer::new(ctx, options.shaders_dir.clone(), format).map_err(|e| format!("renderer: {e}"))?);
+    // (the quality `tp-app` plays at, but for what the player chose)
+    options.settings.video.apply(&mut renderer.options);
+    renderer.options.warm_ms = 4000.0;
+    renderer.options.near_crowns = true;
+    renderer.options.default_fronds = true;
+    renderer.options.frond_range = Some([50.0, 0.94]);
+    renderer.options.frond_thin = Some([25.0, 48.0]);
+    renderer.options.frond_fill = Some([2.0, 1.67]);
+    renderer.options.crown_air = Some([48.0, 50.0]);
+    renderer.options.default_sun_world = true;
+    renderer.options.max_gen_nodes_per_frame = 768;
+    renderer.tree_lod.coarse_ahead = 4.0;
+    renderer.tree_lod.follow_asks = true;
+    renderer.tree_lod.prefetch_regions = true;
+    Ok(renderer)
+}
+
 /// The window as it opens.
 fn window_of(o: &HostOptions) -> WindowAttributes {
     let (w, h) = o.size;
@@ -746,6 +788,49 @@ fn window_of(o: &HostOptions) -> WindowAttributes {
 }
 
 impl Gpu {
+    /// The interface drawn on `views`, over what they show (`load`). Its textures are brought up to date all the same with no view: they are told once.
+    fn paint(&mut self, full: egui::FullOutput, views: &[&wgpu::TextureView], load: wgpu::LoadOp<wgpu::Color>) {
+        self.egui_state.handle_platform_output(&self.window, full.platform_output);
+        let pixels_per_point = self.window.scale_factor() as f32;
+        let clipped = self.egui_ctx.tessellate(full.shapes, pixels_per_point);
+        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [self.config.width, self.config.height], pixels_per_point };
+        let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("tp-game-egui") });
+        for (id, delta) in &full.textures_delta.set {
+            self.egui_renderer.update_texture(&self.ctx.device, &self.ctx.queue, *id, delta);
+        }
+        self.egui_renderer.update_buffers(&self.ctx.device, &self.ctx.queue, &mut enc, &clipped, &screen);
+        for view in views {
+            let mut pass = enc
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("tp-game-egui-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                })
+                .forget_lifetime();
+            self.egui_renderer.render(&mut pass, &clipped, &screen);
+        }
+        self.ctx.queue.submit(Some(enc.finish()));
+        for id in &full.textures_delta.free {
+            self.egui_renderer.free_texture(id);
+        }
+    }
+
+    /// The window has another size.
+    fn resized(&mut self, size: PhysicalSize<u32>) {
+        if size.width > 0 && size.height > 0 {
+            (self.config.width, self.config.height) = (size.width, size.height);
+            self.surface.configure(&self.ctx.device, &self.config);
+        }
+    }
+
     fn is_fullscreen(&self) -> bool {
         self.window.fullscreen().is_some()
     }
@@ -757,8 +842,8 @@ impl Gpu {
     }
 
     /// The player's choices told to the renderer and to the window, those changed since the last frame with them.
-    fn choose_video(&mut self) {
-        self.settings.video.apply(&mut self.renderer.options);
+    fn choose_video(&mut self, renderer: &mut VoxelRenderer) {
+        self.settings.video.apply(&mut renderer.options);
         let mode = shown_by(self.settings.video.sync, self.fastest);
         if mode != self.config.present_mode {
             self.config.present_mode = mode;
@@ -796,21 +881,6 @@ impl Gpu {
         if let Some(w) = stale_shaders(&options.shaders_dir) {
             eprintln!("{w}");
         }
-        let mut renderer = Box::new(VoxelRenderer::new(&ctx, options.shaders_dir.clone(), format).map_err(|e| format!("renderer: {e}"))?);
-        // (the quality `tp-app` plays at, but for what the player chose)
-        options.settings.video.apply(&mut renderer.options);
-        renderer.options.warm_ms = 4000.0;
-        renderer.options.near_crowns = true;
-        renderer.options.default_fronds = true;
-        renderer.options.frond_range = Some([50.0, 0.94]);
-        renderer.options.frond_thin = Some([25.0, 48.0]);
-        renderer.options.frond_fill = Some([2.0, 1.67]);
-        renderer.options.crown_air = Some([48.0, 50.0]);
-        renderer.options.default_sun_world = true;
-        renderer.options.max_gen_nodes_per_frame = 768;
-        renderer.tree_lod.coarse_ahead = 4.0;
-        renderer.tree_lod.follow_asks = true;
-        renderer.tree_lod.prefetch_regions = true;
         let egui_ctx = egui::Context::default();
         let egui_state = egui_winit::State::new(
             egui_ctx.clone(),
@@ -830,7 +900,6 @@ impl Gpu {
             config,
             fastest,
             ctx,
-            renderer,
             settings: options.settings.clone(),
             shot: options.shot.clone(),
             shot_ui: options.shot_ui,
@@ -856,158 +925,15 @@ impl Gpu {
 }
 
 impl Running {
-    /// The session `options` says, its server already joined (`client`) or joined here: `kept_gpu` and `kept_game` taken once it runs,
-    /// left where they are when it cannot.
-    fn new(
-        kept_gpu: &mut Option<Box<Gpu>>,
-        kept_game: &mut Option<Box<dyn Game>>,
-        options: &HostOptions,
-        client: Option<Box<tp_net::NetClient>>,
-    ) -> Result<Box<Self>, String> {
-        let (gpu, game) = (kept_gpu.as_mut().expect("the window's GPU"), kept_game.as_mut().expect("the game"));
-        let (screen, fullscreen) = (gpu.screen(), gpu.is_fullscreen());
-        let Gpu { config, ctx, renderer, settings, shot, .. } = &mut **gpu;
-        // (joining: the server's welcome first, its scene the one played)
-        let mut net = Net::Solo;
-        let mut scene = options.scene.clone();
-        if let NetMode::Join { address, nickname } = &options.net {
-            let client = match client {
-                Some(c) => c,
-                None => Box::new(join(address, nickname)?),
-            };
-            scene = client.welcome.as_ref().map(|w| w.scene.clone()).unwrap_or(scene);
-            net = Net::Join(client);
-        }
-        let source = FsAssetSource::new(&options.scenes_dir);
-        let mut loaded = load_scene(&scene, &source).map_err(|e| format!("scene '{scene}': {e}"))?;
-        game.scene_loaded(&scene, &mut loaded).map_err(|e| format!("scene '{scene}': {e}"))?;
-        let mut camera = renderer.load_scene(ctx, &loaded).map_err(|e| format!("renderer: {e}"))?;
-        camera.fov_deg = settings.fov_deg.clamp(20.0, 120.0) as f32;
-        let _ = renderer.warm_up(ctx, &camera, config.width, config.height, 32);
-        // (the world as a server and its clients make theirs: `tp_net::game_world`)
-        let mut world = Box::new(tp_net::game_world(&loaded, 0));
-        if !world.particle_water.particles.is_empty() {
-            if let Some(gpu) = tp_render::WaterPbfGpu::new(ctx) {
-                world.set_water_gpu(Some(Box::new(gpu)));
-            }
-        }
-        world.focus = DVec3::from_array(camera.eye);
-        let dirs: Vec<PathBuf> = std::iter::once(&options.scenes_dir).chain(&options.asset_dirs).cloned().collect();
-        let sources: Vec<Arc<dyn tp_scene::AssetSource>> = dirs.iter().map(|d| Arc::new(FsAssetSource::new(d)) as Arc<dyn tp_scene::AssetSource>).collect();
-        world.vehicle_kits = Some(tp_net::vehicle_kits(sources));
-        // (the world as its scene drew it: what a save or a server changes of it drawn as any change)
-        let aspect = config.width as f64 / config.height.max(1) as f64;
-        let mut sync = WorldSync::new(ctx, renderer, &mut world, &camera, aspect);
-        let base = tp_world::saved::Baseline::of(&world);
-        let mut start = Start::default();
-        let mut saver = None;
-        match (&mut net, &options.net) {
-            (Net::Join(client), _) => {
-                client.attach(&mut world);
-                // (the characters' models the server's game added, added here first in its order: the palettes grow alike)
-                let models = client.welcome.as_ref().map(|w| w.models.clone()).unwrap_or_default();
-                add_models(&mut world, &models, &dirs);
-                if let Some(w) = &client.welcome {
-                    start = Start { at: w.spawn.map(|(p, yaw)| (DVec3::from_array(p), yaw)), returning: w.returning, kept: w.kept.clone() };
-                }
-                if let Some((p, _)) = start.at {
-                    world.focus = p + DVec3::Y * 1.6;
-                    world.terrain.preload_around(p, 0, 64);
-                }
-                // (the world as it is there first: the models this computer lacks, what was changed; 20 s at most)
-                let t = Instant::now();
-                while t.elapsed().as_secs_f64() < 20.0 && client.is_open() && !(client.models_ready(&world) && client.caught_up) {
-                    client.pump(&mut world);
-                    std::thread::sleep(std::time::Duration::from_millis(4));
-                }
-                println!("the server's world here in {:.1} s ({} KB)", t.elapsed().as_secs_f64(), client.stats.bytes_in / 1024);
-            }
-            (_, NetMode::Host { bind, steam, nickname }) => {
-                let mut server = host(&scene, bind.as_deref(), *steam, nickname, tp_net::scene_start(&loaded))?;
-                // (the world as the scene made it, before the game adds its own: what every client makes itself)
-                server.start(&mut world);
-                net = Net::Host(Box::new(server));
-            }
-            _ => {}
-        }
-        if let (Some(path), false) = (&options.save, matches!(net, Net::Join(_))) {
-            let mut s = tp_net::WorldSaver::new(tp_net::open_world(path)?, scene.clone(), base);
-            let t = Instant::now();
-            match s.load(&mut world, &mut |w, ids| add_models(w, ids, &dirs)).map_err(|e| format!("{}: {e}", path.display()))? {
-                Some(l) => {
-                    println!("world loaded from {} in {:.2} s ({} records)", path.display(), t.elapsed().as_secs_f64(), l.records);
-                    l.problems.iter().for_each(|p| eprintln!("not put back: {p}"));
-                    let mine = l.players["profiles"][tp_net::server::HOST_PROFILE].clone();
-                    let p: tp_net::server::Profile = serde_json::from_value(mine).unwrap_or_default();
-                    start = Start { at: p.at.map(|(p, yaw)| (DVec3::from_array(p), yaw)), returning: p.at.is_some(), kept: p.kept };
-                    if let Net::Host(server) = &mut net {
-                        server.load_players(&l.players);
-                    }
-                }
-                None => println!("a new world, kept in {}", path.display()),
-            }
-            saver = Some(s);
-            if let Some((p, _)) = start.at {
-                world.focus = p + DVec3::Y * 1.6;
-                start.at = world.spawn_place(p, 0.5, 6.0).map(|q| (q, start.at.unwrap().1));
-            }
-        }
-        renderer.extend_palette(ctx, &world.palette);
-        let mut asks = Asks::default();
-        {
-            let mut cx = GameContext {
-                world: &mut world,
-                controls: Controls { yaw: camera.yaw, pitch: camera.pitch, ..Default::default() },
-                view: view_of(&camera),
-                alpha: 0.0,
-                scenes_dir: &options.scenes_dir,
-                cursor_captured: false,
-                settings,
-                drawn: Drawn::default(),
-                camera,
-                screen,
-                fullscreen,
-                joining: None,
-                asks: &mut asks,
-                players: &[],
-                publics: &HashMap::new(),
-                start: &start,
-                me: match &net {
-                    Net::Join(c) => c.welcome.as_ref().map_or(0, |w| w.handle),
-                    _ => 0,
-                },
-            };
-            game.init(&mut cx);
-        }
-        if std::mem::take(&mut asks.palette_grew) {
-            renderer.extend_palette(ctx, &world.palette);
-        }
-        let palette_version = world.palette.version();
-        sync.objects(&mut world, renderer);
-        // Keep the extra work bounded across all views. Each round is atomic.
-        // Leave the renderer and world on the real camera for the first frame.
-        if !asks.warm_views.is_empty() {
-            let saved = renderer.options.warm_ms;
-            let limit = saved.min(1500.0);
-            let start = Instant::now();
-            let mut passes = asks.warm_views.iter().map(|(_, n)| *n).sum::<usize>();
-            for (v, n) in std::mem::take(&mut asks.warm_views) {
-                let left = limit - start.elapsed().as_secs_f64() * 1000.0;
-                if left <= 0.0 {
-                    break;
-                }
-                renderer.options.warm_ms = left * n as f64 / passes as f64;
-                let view = Camera { eye: v.eye.to_array(), yaw: v.yaw, pitch: v.pitch, ..camera };
-                let result = renderer.warm_up(ctx, &view, config.width, config.height, n);
-                renderer.options.warm_ms = saved;
-                result.map_err(|e| format!("warm-up: {e}"))?;
-                passes -= n;
-            }
-        }
-        let shot = shot.as_ref().map(|(p, s)| (p.clone(), Instant::now() + std::time::Duration::from_secs_f64(*s)));
-        Ok(Box::new(Self {
-            gpu: kept_gpu.take().expect("the window's GPU"),
-            game: kept_game.take().expect("the game"),
+    /// A session whose world is made, as it begins to run.
+    fn of(gpu: Box<Gpu>, renderer: Box<VoxelRenderer>, game: Box<dyn Game>, made: opening::Made, options: &HostOptions) -> Box<Self> {
+        let opening::Made { net, world, sync, camera, start, saver, asks } = made;
+        let shot = gpu.shot.as_ref().map(|(p, s)| (p.clone(), Instant::now() + std::time::Duration::from_secs_f64(*s)));
+        Box::new(Self {
+            gpu,
+            renderer,
+            game,
+            palette_version: world.palette.version(),
             world,
             sync,
             drawn: Drawn::default(),
@@ -1016,10 +942,7 @@ impl Running {
             scenes_dir: options.scenes_dir.clone(),
             pump: EventPump::new(),
             asks,
-            me: match &net {
-                Net::Join(c) => c.welcome.as_ref().map_or(0, |w| w.handle),
-                _ => 0,
-            },
+            me: net.me(),
             net,
             players: Vec::new(),
             publics: HashMap::new(),
@@ -1027,7 +950,6 @@ impl Running {
             start,
             saver,
             autosave_s: options.autosave_s.max(1.0),
-            palette_version,
             hour: Default::default(),
             name_tags: options.name_tags.clone(),
             down: Vec::new(),
@@ -1041,7 +963,7 @@ impl Running {
             shot,
             frames_out: FrameWriter::default(),
             near_report: std::env::var("TP_NEAR_REPORT").as_deref() == Ok("1"),
-        }))
+        })
     }
 
     /// The game's hook `f` called with a context of this frame.
@@ -1177,7 +1099,7 @@ impl Running {
         }
         self.frames.mark("w.after");
         let aspect = self.gpu.config.width as f64 / self.gpu.config.height.max(1) as f64;
-        self.sync.water(&self.gpu.ctx, &mut self.gpu.renderer, &mut self.world, &self.camera, aspect);
+        self.sync.water(&self.gpu.ctx, &mut self.renderer, &mut self.world, &self.camera, aspect);
         self.frames.mark("water");
         // (the world's events and the game's own, then the camera where the game puts it)
         let mut events = std::mem::take(&mut self.asks.events);
@@ -1185,7 +1107,7 @@ impl Running {
         let alpha = (self.world.pace.accumulator / FIXED_DT).clamp(0.0, 1.0);
         for e in &events {
             if let GameEvent::Blast { point, radius, .. } = e {
-                self.gpu.renderer.shockwave(point.to_array(), 3.0 + radius * 4.0, 0.045, self.world.time_s);
+                self.renderer.shockwave(point.to_array(), 3.0 + radius * 4.0, 0.045, self.world.time_s);
             }
             self.call(alpha, |g, cx| g.on_event(cx, e));
         }
@@ -1199,7 +1121,7 @@ impl Running {
         if std::mem::take(&mut self.asks.palette_grew) || version != self.palette_version {
             self.palette_version = version;
             let started = self.frames.on().then(Instant::now);
-            self.gpu.renderer.extend_palette(&self.gpu.ctx, &self.world.palette);
+            self.renderer.extend_palette(&self.gpu.ctx, &self.world.palette);
             if let Some(started) = started {
                 self.frames.tell("palette", started.elapsed().as_secs_f64() * 1e3);
             }
@@ -1209,28 +1131,28 @@ impl Running {
         let _ = std::mem::take(&mut self.touched);
         let world = &*self.world;
         if let Some(cells) = self.sync.appearance.update(world, |out| self.game.draw_cells(world, out)) {
-            self.gpu.renderer.tree_lod.draw_terrain_cells(cells);
+            self.renderer.tree_lod.draw_terrain_cells(cells);
         }
-        self.sync.objects_at(&mut self.world, &mut self.gpu.renderer, alpha);
-        self.sync.terrain(&mut self.world, &mut self.gpu.renderer);
-        self.gpu.renderer.options.time_of_day = self.hour.at(self.world.sun_hour, dt);
-        (self.gpu.renderer.options.skins.on, self.gpu.renderer.options.skins.cloth) = (self.gpu.settings.skins, self.gpu.settings.cloth);
-        self.gpu.choose_video();
-        if self.asks.apply_image_style(&mut self.gpu.renderer.options.style) {
+        self.sync.objects_at(&mut self.world, &mut self.renderer, alpha);
+        self.sync.terrain(&mut self.world, &mut self.renderer);
+        self.renderer.options.time_of_day = self.hour.at(self.world.sun_hour, dt);
+        (self.renderer.options.skins.on, self.renderer.options.skins.cloth) = (self.gpu.settings.skins, self.gpu.settings.cloth);
+        self.gpu.choose_video(&mut self.renderer);
+        if self.asks.apply_image_style(&mut self.renderer.options.style) {
             // Do not blend the previous style into this one. Keep the eye's exposure.
-            self.gpu.renderer.post.prev_cam.valid = false;
+            self.renderer.post.prev_cam.valid = false;
         }
-        self.gpu.renderer.options.clear_plants = self.gpu.settings.clear_plants;
-        self.gpu.renderer.options.part_plants = self.gpu.settings.part_plants;
-        self.gpu.renderer.options.lean_plants = self.gpu.settings.lean_plants;
+        self.renderer.options.clear_plants = self.gpu.settings.clear_plants;
+        self.renderer.options.part_plants = self.gpu.settings.part_plants;
+        self.renderer.options.lean_plants = self.gpu.settings.lean_plants;
         for (at, reach, strength) in std::mem::take(&mut self.asks.plant_shakes) {
             self.partings.shake(at, reach, strength);
         }
         if self.gpu.settings.part_plants {
-            self.gpu.renderer.set_partings(self.partings.of(&self.world, dt));
+            self.renderer.set_partings(self.partings.of(&self.world, dt));
         }
         if let Some(objects) = self.asks.hidden.take() {
-            self.gpu.renderer.hide_from_view(objects);
+            self.renderer.hide_from_view(objects);
         }
         let mut shakes = std::mem::take(&mut self.asks.shakes);
         let shaken = crate::shake_camera(&self.camera, &mut shakes);
@@ -1249,16 +1171,16 @@ impl Running {
         let (w, h) = (self.gpu.config.width, self.gpu.config.height);
         let time = self.world.time_s as f32;
         self.frames.mark("acquire");
-        let stats = self.gpu.renderer.render_frame(&self.gpu.ctx, &shaken, &view, w, h, time);
+        let stats = self.renderer.render_frame(&self.gpu.ctx, &shaken, &view, w, h, time);
         self.frames.mark("render");
         if let Ok(stats) = &stats {
             self.drawn.note(dt * 1e3, stats);
-            self.frames.drawn(stats, &self.gpu.renderer.tree_lod.step_parts);
-            self.frames.tell("making", self.gpu.renderer.tree_lod.terrain.as_ref().filter(|_| stats.generated_nodes > 0).map_or(0.0, |t| t.gpu_gen.card_ms));
-            self.frames.tell("most", self.gpu.renderer.tree_lod.most_parents.min(999) as f64);
-            self.frames.tell("queue", self.gpu.renderer.tree_lod.coarse_left() as f64);
+            self.frames.drawn(stats, &self.renderer.tree_lod.step_parts);
+            self.frames.tell("making", self.renderer.tree_lod.terrain.as_ref().filter(|_| stats.generated_nodes > 0).map_or(0.0, |t| t.gpu_gen.card_ms));
+            self.frames.tell("most", self.renderer.tree_lod.most_parents.min(999) as f64);
+            self.frames.tell("queue", self.renderer.tree_lod.coarse_left() as f64);
             // (the bricks still square, whose smooth surface is to be fitted)
-            self.frames.tell("square", self.gpu.renderer.tree_lod.surface_rows.len() as f64);
+            self.frames.tell("square", self.renderer.tree_lod.surface_rows.len() as f64);
             // (what the card's allocator holds and has asked for, MB, once a second: a report walks its blocks)
             if self.frames.on() && stats.frame % 60 == 0 {
                 if let Some(r) = self.gpu.ctx.device.generate_allocator_report() {
@@ -1278,25 +1200,25 @@ impl Running {
                     }
                 }
             }
-            self.frames.tell("fine", self.gpu.renderer.tree_lod.fine_parents.min(999) as f64);
+            self.frames.tell("fine", self.renderer.tree_lod.fine_parents.min(999) as f64);
             // (what nodes were put off for this frame, the regions of plants to place, the rows the atlas has left)
-            let ([places, designs, others, tiles], regions, cleared) = self.gpu.renderer.tree_lod.take_waits();
+            let ([places, designs, others, tiles], regions, cleared) = self.renderer.tree_lod.take_waits();
             for (n, v) in [("wait.places", places), ("wait.designs", designs + others), ("wait.tiles", tiles), ("regions", regions as u64), ("regions.cleared", cleared)] {
                 self.frames.tell(n, v as f64);
             }
-            self.frames.tell("room", self.gpu.renderer.tree_lod.rows_room.min(999_999) as f64);
+            self.frames.tell("room", self.renderer.tree_lod.rows_room.min(999_999) as f64);
             for (n, v) in [("x", shaken.eye[0]), ("y", shaken.eye[1]), ("z", shaken.eye[2]), ("yaw", shaken.yaw), ("pitch", shaken.pitch)] {
                 self.frames.tell(n, v);
             }
             if self.frames.on() && stats.frame % 15 == 0 {
                 let frames = &mut self.frames;
-                self.gpu.renderer.report_video_memory(|name, value| frames.tell(name, value));
+                self.renderer.report_video_memory(|name, value| frames.tell(name, value));
             }
             if self.near_report && self.frames.on() && (stats.frame % 15 == 0 || self.asks.frame_path.is_some()) {
                 let started = Instant::now();
                 let tan_x = shaken.tan_half_fov() as f64 * w as f64 / h as f64;
                 let frames = &mut self.frames;
-                self.gpu.renderer.tree_lod.report_near(&self.gpu.renderer.atlas, shaken.yaw, tan_x, |name, v| frames.tell(name, v));
+                self.renderer.tree_lod.report_near(&self.renderer.atlas, shaken.yaw, tan_x, |name, v| frames.tell(name, v));
                 self.frames.tell("near.ms", started.elapsed().as_secs_f64() * 1e3);
             }
         }
@@ -1312,7 +1234,7 @@ impl Running {
                 }
             } else {
                 let target = tp_render::OffscreenTarget::with_format(&self.gpu.ctx.device, w, h, self.gpu.config.format);
-                let _ = self.gpu.renderer.render_frame(&self.gpu.ctx, &shaken, &target.view, w, h, time);
+                let _ = self.renderer.render_frame(&self.gpu.ctx, &shaken, &target.view, w, h, time);
                 target
             };
             self.frames_out.save(&target, &self.gpu.ctx, path);
@@ -1323,7 +1245,7 @@ impl Running {
         // (the shot: the same frame drawn again offscreen, the interface over it with `shot_ui`)
         let shot = self.shot.take_if(|(_, at)| Instant::now() >= *at).map(|(path, _)| {
             let target = tp_render::OffscreenTarget::with_format(&self.gpu.ctx.device, w, h, self.gpu.config.format);
-            let _ = self.gpu.renderer.render_frame(&self.gpu.ctx, &shaken, &target.view, w, h, time);
+            let _ = self.renderer.render_frame(&self.gpu.ctx, &shaken, &target.view, w, h, time);
             (target, path)
         });
 
@@ -1389,38 +1311,9 @@ impl Running {
         if let Some(hour) = self.asks.sun_hour.take() {
             self.world.apply_command(tp_world::Command::SunHour { hour });
         }
-        let gpu = &mut *self.gpu;
-        gpu.egui_state.handle_platform_output(&gpu.window, full.platform_output);
-        let clipped = self.gpu.egui_ctx.tessellate(full.shapes, self.gpu.window.scale_factor() as f32);
-        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [w, h], pixels_per_point: self.gpu.window.scale_factor() as f32 };
-        let mut enc = self.gpu.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("tp-game-egui") });
-        for (id, delta) in &full.textures_delta.set {
-            self.gpu.egui_renderer.update_texture(&self.gpu.ctx.device, &self.gpu.ctx.queue, *id, delta);
-        }
-        self.gpu.egui_renderer.update_buffers(&self.gpu.ctx.device, &self.gpu.ctx.queue, &mut enc, &clipped, &screen);
         let over = shot.as_ref().filter(|_| self.gpu.shot_ui).map(|(target, _)| &target.view);
-        for view in std::iter::once(&view).chain(over) {
-            let mut pass = enc
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("tp-game-egui-pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                })
-                .forget_lifetime();
-            self.gpu.egui_renderer.render(&mut pass, &clipped, &screen);
-        }
-        self.gpu.ctx.queue.submit(Some(enc.finish()));
-        for id in &full.textures_delta.free {
-            self.gpu.egui_renderer.free_texture(id);
-        }
+        let views: Vec<&wgpu::TextureView> = std::iter::once(&view).chain(over).collect();
+        self.gpu.paint(full, &views, wgpu::LoadOp::Load);
         self.frames.mark("ui");
         output.present();
         self.frames.mark("present");
@@ -1709,24 +1602,6 @@ fn host(scene: &str, bind: Option<&str>, steam: bool, nickname: &str, spawn: (DV
 const STARTS_MOST: usize = 4;
 
 impl Host {
-    /// The session the options say started, or what the game says to play instead; `false`: none, the game closes.
-    fn open(&mut self, mut client: Option<Box<tp_net::NetClient>>) -> bool {
-        for _ in 0..STARTS_MOST {
-            let why = match Running::new(&mut self.gpu, &mut self.game, &self.options, client.take()) {
-                Ok(r) => {
-                    (self.running, self.failed) = (Some(r), None);
-                    return true;
-                }
-                Err(e) => e,
-            };
-            let instead = self.game.as_mut().and_then(|g| g.start_failed(&why));
-            self.failed = Some(why);
-            let Some(s) = instead else { return false };
-            self.take(s);
-        }
-        false
-    }
-
     /// What is played from now on.
     fn take(&mut self, s: Session) {
         (self.options.scene, self.options.net, self.options.save) = (s.scene, s.net, s.save);
@@ -1755,13 +1630,11 @@ impl ApplicationHandler for Host {
                 return event_loop.exit();
             }
         }
-        if !self.open(None) {
-            event_loop.exit();
-        }
+        self.open(None);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        let Some(r) = self.running.as_mut() else { return };
+        let Some(r) = self.running.as_mut() else { return self.event_while_opening(event) };
         let resp = r.gpu.egui_state.on_window_event(&r.gpu.window, &event);
         match event {
             WindowEvent::CloseRequested => {
@@ -1769,8 +1642,7 @@ impl ApplicationHandler for Host {
                 event_loop.exit();
             }
             WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => {
-                (r.gpu.config.width, r.gpu.config.height) = (size.width, size.height);
-                r.gpu.surface.configure(&r.gpu.ctx.device, &r.gpu.config);
+                r.gpu.resized(size);
                 // (a cursor held stays where it was held: out of a window that is no more over the whole screen, the next click went to another's)
                 if r.captured {
                     r.capture(false);
@@ -1789,13 +1661,11 @@ impl ApplicationHandler for Host {
                     r.close();
                     r.capture(false);
                     let Some(r) = self.running.take() else { return };
-                    let Running { gpu, game, world, .. } = *r;
+                    let Running { gpu, renderer, game, world, .. } = *r;
                     tp_render::drop_later(world);
-                    (self.gpu, self.game) = (Some(gpu), Some(game));
+                    (self.gpu, self.renderer, self.game) = (Some(gpu), Some(renderer), Some(game));
                     self.take(session);
-                    if !self.open(client) {
-                        event_loop.exit();
-                    }
+                    self.open(client);
                 }
             },
             WindowEvent::MouseInput { button, state, .. } => {
@@ -1865,7 +1735,11 @@ impl ApplicationHandler for Host {
         }
     }
 
-    fn about_to_wait(&mut self, _el: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // (from here and not as it is asked to draw itself: a window hidden or put down never is)
+        if !self.tend_opening() {
+            event_loop.exit();
+        }
         if let Some(r) = self.running.as_ref() {
             r.gpu.window.request_redraw();
         }

@@ -20,7 +20,7 @@
 use std::path::{Path, PathBuf};
 
 use glam::DVec3;
-use tp_game::{ClearPlants, Game, GameContext, HostOptions, KeyCode, MouseButton, NetMode, Notice, Session, run};
+use tp_game::{ClearPlants, Game, GameContext, HostOptions, KeyCode, MouseButton, NetMode, Notice, Opening, Session, run};
 use tp_scene::FsAssetSource;
 use tp_scene::weather::{WeatherEvent, WeatherFields, WeatherFront, WeatherLightning, rain_rate, snow_rate};
 use tp_sdk::game::aim::{aim, eyes_of};
@@ -1296,6 +1296,19 @@ impl Game for Demo {
                 self.use_held(cx);
             }
         }
+    }
+
+    fn opening(&mut self, ctx: &egui::Context, at: &Opening) -> bool {
+        const TOLD: [&str; 7] =
+            ["The scene is read", "The land is drawn", "The world is made", "The server is asked what changed", "The world is put back", "It starts", "A look around"];
+        let stage = at.stage as usize;
+        egui::Area::new(egui::Id::new("demo-opening")).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.label(egui::RichText::new(TOLD[stage]).size(18.0));
+                ui.add(egui::ProgressBar::new((stage as f32 + at.part) / TOLD.len() as f32).desired_width(360.0));
+            });
+        });
+        true
     }
 
     fn ui(&mut self, ctx: &egui::Context, cx: &mut GameContext) {

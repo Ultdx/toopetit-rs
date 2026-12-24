@@ -55,7 +55,8 @@ fn tell_a_full_card(device: &Arc<wgpu::Device>) {
     }));
 }
 
-/// Core `wgpu` context shared by both headless (`tp-bench gpu` / `gen-parity`) and windowed (`tp-app`) paths.
+/// Core `wgpu` context shared by both headless (`tp-bench gpu` / `gen-parity`) and windowed (`tp-app`) paths. A clone is the same card.
+#[derive(Clone)]
 pub struct GpuContext {
     pub instance: wgpu::Instance,
     pub adapter: wgpu::Adapter,

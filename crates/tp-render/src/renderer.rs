@@ -1351,6 +1351,19 @@ impl VoxelRenderer {
         height: u32,
         rounds: usize,
     ) -> Result<(), RenderError> {
+        self.warm_up_told(ctx, camera, width, height, rounds, &mut |_| ())
+    }
+
+    /// The same, `told` how much of it is done (0 to 1) after each round: of its rounds or of its time, whichever ends first.
+    pub fn warm_up_told(
+        &mut self,
+        ctx: &GpuContext,
+        camera: &Camera,
+        width: u32,
+        height: u32,
+        rounds: usize,
+        told: &mut dyn FnMut(f32),
+    ) -> Result<(), RenderError> {
         let device = &ctx.device;
         let queue = &ctx.queue;
         let detail = self.detail_rad(camera, height);
@@ -1424,6 +1437,7 @@ impl VoxelRenderer {
                 );
             }
             rounds_done = r + 1;
+            told((rounds_done as f64 / rounds as f64).max(start.elapsed().as_secs_f64() * 1000.0 / self.options.warm_ms).min(1.0) as f32);
             if r > 0 && n_gen == 0 && busy == 0 || start.elapsed().as_secs_f64() * 1000.0 > self.options.warm_ms {
                 break;
             }
