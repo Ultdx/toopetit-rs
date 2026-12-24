@@ -72,6 +72,7 @@ fn chunks_thrown_against_a_wall_rest_on_the_floor() {
             slides: 0,
             through: false,
             bounced: false,
+            leans: false,
             settled: false,
         });
     }

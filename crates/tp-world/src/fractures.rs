@@ -994,6 +994,7 @@ impl VoxelWorld {
             if falls {
                 self.fell_from.insert(oid, o.position);
                 self.relaunch_chunk(oid, DVec3::ZERO, DVec3::ZERO);
+                self.flying_chunks.last_mut().expect("let fall just now").leans = held;
                 self.fractures.stats.fell_again += 1;
             } else {
                 *next += 1;
@@ -1028,6 +1029,7 @@ impl VoxelWorld {
             slides: 0,
             through: false,
             bounced: false,
+            leans: false,
             settled: false,
         });
         self.static_objects_dirty = true;
