@@ -7664,3 +7664,15 @@ The eye still and all made, the walk that looks for nodes to make finer or to le
 again for a quarter of a second, unless the eye moves (a voxel, a fifth of a degree), the detail changes, the rays ask for something or the ground is written meanwhile.
 Measured (`tp-bench gpu --scene=test-river`, a still eye, its arrival included, two runs each in turn): the walk 1.75 and 1.86 ms an image on average before, 1.24 and 1.20 now; the frame 11.0
 and 11.0 ms, 10.5 and 10.1 now. Running at 12 m/s, nothing changes.
+
+## The card's programs made together
+
+At a first launch the driver compiles every program of the renderer, one after the other on one core. The renderer's are made on several threads now, each with a library of shaders of its own
+(`programs::Apart`), the longest begun first; in the browser, one after the other as before.
+
+- **Measured** (`tp-bench gpu`, three frames, 100 programs, their text changed at each run for the driver to have none; machine kept for it, A B B A A B B A): the whole run took 29.8, 27.0, 26.9 and
+  27.0 s one by one, 21.2, 19.4, 19.6 and 19.3 s together: **27.7 → 19.9 s**. Each program takes a third longer when others are made beside it (13.7 s in all → 18.1). On a machine that others were
+  using, nine pairs told nothing sure (51.6 → 45.3 s on average, shorter in six of nine). Later launches read the programs from the disk, as before.
+
+**Tried and left:** threads of their own for the picture of the pieces of a tree cut (their slopes are read on the threads the physics' loops use): thirteen to fifteen steps over 16.7 ms after a blow
+through a grove either way. Nearly all of each is the sharing out of the cut trees, which `cuts_beside` takes away.
