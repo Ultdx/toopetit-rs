@@ -164,6 +164,12 @@ impl Connection for QuicConnection {
         self.shared.read.notify_one();
         self.conn.close(0u32.into(), reason.as_bytes());
     }
+    fn closed_for(&self) -> Option<String> {
+        match self.conn.close_reason()? {
+            quinn::ConnectionError::ApplicationClosed(c) if !c.reason.is_empty() => Some(String::from_utf8_lossy(&c.reason).into_owned()),
+            _ => None,
+        }
+    }
     fn remote(&self) -> String {
         self.remote.to_string()
     }

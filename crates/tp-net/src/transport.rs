@@ -20,6 +20,10 @@ pub trait Connection: Send {
     fn is_open(&self) -> bool;
     /// Closed, for a reason the other side may log.
     fn close(&mut self, reason: &str);
+    /// The reason the other side closed it for, where the transport carries it.
+    fn closed_for(&self) -> Option<String> {
+        None
+    }
     /// Where it comes from (an address, a Steam id), for the logs.
     fn remote(&self) -> String;
     /// Who the transport itself says is there (Steam's: checked by it), by which a server knows a player again; none for an address.
@@ -181,6 +185,9 @@ impl<C: Connection> Connection for Delayed<C> {
     fn close(&mut self, reason: &str) {
         self.inner.close(reason);
     }
+    fn closed_for(&self) -> Option<String> {
+        self.inner.closed_for()
+    }
     fn remote(&self) -> String {
         self.inner.remote()
     }
@@ -201,6 +208,9 @@ impl Connection for Box<dyn Connection> {
     }
     fn close(&mut self, reason: &str) {
         (**self).close(reason)
+    }
+    fn closed_for(&self) -> Option<String> {
+        (**self).closed_for()
     }
     fn remote(&self) -> String {
         (**self).remote()

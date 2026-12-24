@@ -182,3 +182,32 @@ fn the_numbers_of_a_command_are_checked() {
     assert!(taken.is_empty(), "{} taken: {taken:#?}", taken.len());
     assert!(g.clients[0].0.is_open(), "a command refused, not a player sent away");
 }
+
+#[cfg(feature = "quic")]
+#[test]
+fn a_client_not_let_in_reads_why_on_quic() {
+    use std::time::{Duration, Instant};
+    let mut world = VoxelWorld::new_empty(tp_voxel::Palette::new());
+    let mut server = tp_net::NetServer::new(tp_net::ServerOptions { log: false, ..tp_net::ServerOptions::new("a scene") });
+    let l = tp_net::quic::QuicListener::bind("127.0.0.1:0").expect("bound");
+    let addr = l.local_addr().to_string();
+    server.listen(Box::new(l));
+    server.start(&mut world);
+    let mut said: Vec<String> = Vec::new();
+    for _ in 0..20 {
+        let conn = tp_net::quic::QuicConnection::connect(&addr, Duration::from_secs(5)).expect("connected");
+        let mut c = tp_net::NetClient::connect(Box::new(conn), &tp_net::ClientOptions { nickname: "bot".into(), scene: Some("another".into()), token: String::new() });
+        let t = Instant::now();
+        said.push(loop {
+            server.receive(&mut world);
+            match c.poll_welcome() {
+                Err(why) => break why,
+                Ok(w) => assert!(w.is_none() && t.elapsed().as_secs() < 10, "let in, or no answer"),
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        });
+    }
+    let told = said.iter().filter(|w| w.contains("this server plays scene 'a scene'")).count();
+    println!("{told} of {} read why; else: {:?}", said.len(), said.iter().find(|w| !w.contains("scene")));
+    assert_eq!(told, said.len());
+}

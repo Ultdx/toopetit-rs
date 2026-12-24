@@ -7847,3 +7847,8 @@ back to, as the oracle's (`a_speed_that_cannot_be_counted_is_none`).
 What a server holds for each client is bounded wherever it waits: 4 MB of its frames before they are read, the others staying at its own end until some are (`CLIENT_WAITING_MOST`,
 `frames_past_the_bound_wait_where_they_come_from`: all are read, in their order), 1,024 answers, the objects it asked for whole among those there are
 (`what_waits_for_a_client_is_bounded`).
+
+## A close carries its reason
+
+A client that is not let in reads why from the close itself where its transport carries it (`Connection::closed_for`; QUIC does), whichever of the answer and the close it hears first
+(`a_client_not_let_in_reads_why_on_quic`).

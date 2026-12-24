@@ -267,7 +267,8 @@ impl NetClient {
             }
         }
         if !self.conn.is_open() {
-            return Err("connection closed".into());
+            // (a refusal and the close come together: the close carries its reason too)
+            return Err(self.conn.closed_for().unwrap_or_else(|| "connection closed".into()));
         }
         Ok(None)
     }
