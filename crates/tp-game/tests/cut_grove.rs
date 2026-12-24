@@ -266,18 +266,24 @@ fn the_objects_told_by_tile_make_the_same_image() {
         // (which object each pixel shows and how fine, then its normal)
         for mode in [3, 4] {
             g.r.options.view_mode = mode;
-            let mut seen = [false, true, false].map(|on| {
-                g.r.options.tile_objects = on;
-                g.still();
-                g.target.read_rgba8(&g.ctx).unwrap()
-            });
             let off = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a != b).count();
-            let (other, same) = (off(&seen[0], &seen[1]), off(&seen[0], &seen[2]));
+            // (a finer brick may still come from one image to the next: once none does)
+            let (mut other, mut same) = (0, usize::MAX);
+            for _ in 0..40 {
+                let seen = [false, true, false].map(|on| {
+                    g.r.options.tile_objects = on;
+                    g.still();
+                    g.target.read_rgba8(&g.ctx).unwrap()
+                });
+                (other, same) = (off(&seen[0], &seen[1]), off(&seen[0], &seen[2]));
+                if same == 0 {
+                    break;
+                }
+            }
             let (_, pairs, alone, _) = g.r.tile_objects_told();
             println!("{name}, view {mode}: {other} pixels differ, {same} from one image to the next; {pairs:.1} objects a tile, {alone:.2} of the tiles without");
             assert_eq!(same, 0, "the same image twice");
             worst = worst.max(other);
-            seen[0].clear();
         }
         g.r.options.view_mode = 0;
     }
