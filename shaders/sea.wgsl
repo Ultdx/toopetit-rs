@@ -657,9 +657,7 @@ fn rollerIncidence(gradient: vec2f, turn: vec2f) -> f32 {
   let heading = vec2f(0.9553365 * turn.x - 0.2955202 * turn.y, 0.2955202 * turn.x + 0.9553365 * turn.y);
   return -dot(heading, gradient);
 }
-// The distance field increases offshore. The positive clock therefore
-// moves the crest inland, on either bank, independently of the wind.
-// Against the swell, in metres: a crest goes the way the swell does, whatever shore is near.
+// `against`: how far against the swell, in metres. The clock grows: a crest goes the way the swell does, whatever shore is near.
 fn rollerPhase(against: f32, clock: f32) -> f32 {
   return 1.68 * against + clock;
 }
