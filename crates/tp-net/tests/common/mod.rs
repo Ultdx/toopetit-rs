@@ -78,6 +78,8 @@ pub struct Game {
     /// The steps a frame takes each way for the clients that join from now on.
     pub lag: u64,
     pub clock: Arc<AtomicU64>,
+    /// How far the clients' time has run on past their steps (s): on a machine too slow for them.
+    pub late: f64,
     /// Whether its worlds are made as played ([`Self::playing`]): their water's threads waited for at each step.
     pub played: bool,
 }
@@ -90,7 +92,7 @@ impl Game {
         let mut server = NetServer::new(ServerOptions { log: false, ..ServerOptions::new(id) });
         server.listen(Box::new(hub.listener()));
         server.start(&mut server_world);
-        Self { server_world, server, hub, clients: Vec::new(), lag: 0, clock: Arc::default(), played: false }
+        Self { server_world, server, hub, clients: Vec::new(), lag: 0, clock: Arc::default(), late: 0.0, played: false }
     }
 
     /// A game whose worlds are made as they are played (`tp_net::game_world`: their water on its thread, their snow on the edits).
@@ -159,7 +161,9 @@ impl Game {
             self.server.before_step(&mut self.server_world);
             self.server_world.step(FIXED_DT);
             self.server.publish(&mut self.server_world);
+            let time = self.clock.load(Ordering::Relaxed) as f64 * FIXED_DT + self.late;
             for (c, w) in &mut self.clients {
+                c.set_clock(time);
                 c.pump(w);
                 w.step(FIXED_DT);
             }

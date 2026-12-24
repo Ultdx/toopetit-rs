@@ -7880,3 +7880,14 @@ other one: the feet were put down the other way round, 7 cm from where they are 
 The network's test had it so in a fast run by luck, a long delay between what comes and what is drawn: with the delay of a steady link, that of a game, it failed every time.
 Test: `a_clients_character_goes_over_a_low_obstacle_as_its_server_has_it`. With that delay: 6.7 cm off in two runs of two
 before, 0.0 cm now, the same in two.
+
+## Another player is never drawn going back
+
+The others are drawn at a guess of the server's step: the last state's, run on by the clock since it came. The next state came with the guess begun again from it: whenever one was late by a few steps (a
+long step at the server, a slow machine), all of them went on past it, then back. A character walking went back by up to 15 cm at each, and one just come into the sea was ashore again, then in it.
+
+- **The step drawn at never goes back** (`onward`): it waits until the server's has caught up.
+- **The tests of the network have a clock of their own** (`NetClient::set_clock`), told by their steps. By the machine's, those of `moves.rs` failed on one at work, which takes the time of several steps for
+  one: the others were drawn elsewhere than the test looked for them. So told, climbing, hauling up and swimming passed 48 times each with four programs of them at once, with this correction or without: what
+  they saw was the machine's speed, and the defect above has a test of its own.
+- Test: `another_player_is_never_drawn_going_back`: back by 15.3 cm before, never now, the same in two runs of each.

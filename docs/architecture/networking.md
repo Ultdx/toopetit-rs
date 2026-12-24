@@ -84,6 +84,8 @@ at every state. The terrain's changed bricks go every `bricks_every` states (4: 
   states' arrivals, plus a step (`NetClient::render_tick`: 50 ms on a steady link at 30 states a second, 250 ms at most), between
   the two states around it (positions lerped, rotations slerped, an actor's clips run on), or carried on along the last one's
   velocities past it (the server's own dead reckoning). 30 states a second, 50 ms behind: smooth, and one state late at most.
+  The step drawn at never goes back (`onward`): run on by the clock past a state that is late, it waits there for the server's.
+  A test tells its clients the time (`NetClient::set_clock`), by its steps: by the machine's, a loaded one failed it.
 - **The player's own character** is foreseen: its mirror steps it with the same walker step as the server's (`walk_step` against
   the static matter both have, `ModelActors::step_only`: its climbing and its swimming too; each world has the swell of its own step, a centimetre or two
   between them, put right as it goes), its commands applied at once. Each command carries the client's step it

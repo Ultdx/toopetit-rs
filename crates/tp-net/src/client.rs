@@ -138,7 +138,12 @@ pub struct NetClient {
     /// The mirror's step (fractional) the last image was made at.
     drawn_at: Option<f64>,
     /// When the last state came, its spread from the steady pace (ms, eased), and the server's frame acknowledged.
-    state_at: Option<Instant>,
+    state_at: Option<f64>,
+    /// The time told ([`Self::set_clock`]), else the machine's since then.
+    clock: Option<f64>,
+    begun: Instant,
+    /// The server's steps the last image was drawn at: the others', this player's own ([`onward`]).
+    drawn_ticks: [f64; 2],
     jitter_ms: f64,
     ack: Option<(u64, u64)>,
     publish_every: u64,
@@ -161,6 +166,15 @@ pub struct NetClient {
     snapped_at: u64,
     attached: bool,
     pub stats: ClientStats,
+}
+
+/// How far back (steps) a step to draw at is another world's, not a state come late.
+const ANOTHER_WORLD: f64 = 120.0;
+
+/// The step to draw at after `drawn`, the server's being guessed at `t`: never one before. The guess runs on by the clock from the last state that came, and
+/// begins again at the next one: a state late by a few steps, all moved back by as many, and a character come into the sea was ashore again, then in it.
+fn onward(drawn: f64, t: f64) -> f64 {
+    if drawn - t > ANOTHER_WORLD { t } else { t.max(drawn) }
 }
 
 impl NetClient {
@@ -220,6 +234,9 @@ impl NetClient {
             drawn_at: None,
             palette_grew: false,
             state_at: None,
+            clock: None,
+            begun: Instant::now(),
+            drawn_ticks: [0.0; 2],
             jitter_ms: 0.0,
             ack: None,
             publish_every: 2,
@@ -357,11 +374,11 @@ impl NetClient {
             kind::STATE => {
                 let tick = u64::from(h.tick);
                 // (the spread of the states' arrivals from their steady pace: the delay the others are drawn at)
-                let now = Instant::now();
+                let now = self.seconds();
                 if let Some(at) = self.state_at {
                     if tick > self.server_tick {
                         let expected = (tick - self.server_tick) as f64 * 1000.0 / 60.0 / world.pace.time_scale.max(0.05);
-                        let off = (now.duration_since(at).as_secs_f64() * 1000.0 - expected).abs();
+                        let off = ((now - at) * 1000.0 - expected).abs();
                         self.jitter_ms = self.jitter_ms * 0.92 + off.min(250.0) * 0.08;
                     }
                 }
@@ -1043,6 +1060,15 @@ impl NetClient {
         world.set_mirror_pose(oid, position, DQuat::from_array(p.rotation), p.velocity, p.angular, p.mode.map(mode_of));
     }
 
+    /// The time (s) the states come at and are drawn by, told in place of the machine's: by a test's steps, however long each takes.
+    pub fn set_clock(&mut self, seconds: f64) {
+        self.clock = Some(seconds);
+    }
+
+    fn seconds(&self) -> f64 {
+        self.clock.unwrap_or_else(|| self.begun.elapsed().as_secs_f64())
+    }
+
     /// The server's step the others are drawn at (fractional): its step now (the last state's, run on since it came, a few steps at
     /// most) less the interpolation's delay: a state's interval, plus twice the arrivals' spread, plus a step (50 ms on a steady link,
     /// at 30 states a second; 250 ms at most).
@@ -1050,7 +1076,7 @@ impl NetClient {
         let Some(at) = self.state_at else { return self.server_tick as f64 };
         let every = self.publish_every as f64;
         let jitter = self.jitter_ms * 0.06;
-        let ran = (at.elapsed().as_secs_f64() * 60.0 * time_scale.max(0.0)).min(2.0 * every + jitter);
+        let ran = ((self.seconds() - at) * 60.0 * time_scale.max(0.0)).min(2.0 * every + jitter);
         let delay = (every + 2.0 * jitter + 1.0).clamp(every, 15.0);
         self.server_tick as f64 + ran - delay
     }
@@ -1060,7 +1086,7 @@ impl NetClient {
     pub fn now_tick(&self, time_scale: f64) -> f64 {
         let Some(at) = self.state_at else { return self.server_tick as f64 };
         let every = self.publish_every as f64;
-        let ran = (at.elapsed().as_secs_f64() * 60.0 * time_scale.max(0.0)).min(2.0 * every + self.jitter_ms * 0.06);
+        let ran = ((self.seconds() - at) * 60.0 * time_scale.max(0.0)).min(2.0 * every + self.jitter_ms * 0.06);
         let half = if self.stats.rtt_ms.is_finite() { (self.stats.rtt_ms * 0.03).min(12.0) } else { 0.0 };
         self.server_tick as f64 + ran + half
     }
@@ -1074,8 +1100,11 @@ impl NetClient {
     /// The bodies and the others' actors drawn at [`Self::render_tick`]: between the two states around it, or carried on along the
     /// last one's velocities (as the server guessed: it sends a body again only when that guess fails).
     fn interpolate(&mut self, world: &mut VoxelWorld) {
-        let delayed = self.render_tick(world.pace.time_scale);
-        let now = self.now_tick(world.pace.time_scale);
+        let ticks = [self.render_tick(world.pace.time_scale), self.now_tick(world.pace.time_scale)];
+        for (drawn, t) in self.drawn_ticks.iter_mut().zip(ticks) {
+            *drawn = onward(*drawn, t);
+        }
+        let [delayed, now] = self.drawn_ticks;
         self.own_bodies.retain(|_, at| at.elapsed().as_secs_f64() < 2.0);
         // (a vehicle left alone: no control for 2 s)
         if self.driven_at.is_some_and(|t| t.elapsed().as_secs_f64() > 2.0) {

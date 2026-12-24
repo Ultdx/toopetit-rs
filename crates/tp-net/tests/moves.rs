@@ -134,3 +134,37 @@ fn a_clients_character_swims_where_its_server_has_it() {
         assert!(worst < 0.15 && corrected < 1.5, "{worst} m off, {corrected} m of corrections");
     }
 }
+
+/// A client's machine takes four steps' time for one in three: another player who walks is drawn going on, never back.
+#[test]
+fn another_player_is_never_drawn_going_back() {
+    let Some(loaded) = scene("test-shore") else { return };
+    let mut g = Game::playing(&loaded, "test-shore");
+    let at = DVec3::new(-6.0, 2.0, 0.0);
+    g.server_world.focus = at;
+    g.join(&loaded, "test-shore", at);
+    g.join(&loaded, "test-shore", at);
+    g.step(20);
+    let y = g.server_world.terrain.ground_height_m(at.x, at.z);
+    spawn_character(&mut g.clients[0].1, "player", "human", Some("idle"), DVec3::new(at.x, y + 0.02, at.z), 0.0).expect("spawned in the mirror");
+    let mut ch = CharacterController::new("player");
+    let (mut seen, mut back) = (Vec::new(), 0.0f64);
+    for k in 0..150 {
+        let c = if k < 30 { Controls::default() } else { Controls { forward: 1.0, yaw: std::f64::consts::FRAC_PI_2, ..Default::default() } };
+        ch.before_step(&mut g.clients[0].1, &c).expect("its character");
+        if k % 3 == 0 {
+            g.late += 0.05;
+        }
+        g.step(1);
+        ch.after_step(&g.clients[0].1);
+        if k > 60 {
+            let x = character_state(&g.clients[1].1, "player__1").expect("there").feet.x;
+            back = back.max(seen.last().map_or(0.0, |was| was - x));
+            seen.push(x);
+        }
+    }
+    let gone = seen[seen.len() - 1] - seen[0];
+    println!("another player gone {gone:.2} m, back by {:.1} cm at most", back * 100.0);
+    assert!(gone > 1.0, "it walks: {gone} m");
+    assert!(back < 0.005, "back by {back} m");
+}
