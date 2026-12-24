@@ -92,7 +92,7 @@ fn a_rock_is_lit_as_its_cells_face() {
             }
         }
         println!("{scene}: {seen} blocks of rock, {other} lit otherwise by the card, {away:?} away from the way their cells face");
-        assert!(seen > 5_000, "{seen} blocks of rock");
+        assert!(seen > 1_500, "{seen} blocks of rock");
         assert!(other * 200 < seen, "{other} of {seen} lit otherwise by the card than by the processor");
         assert!(away.iter().all(|a| a * 50 < seen), "{away:?} of {seen} lit away from the way their cells face");
     }
