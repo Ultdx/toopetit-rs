@@ -7743,3 +7743,12 @@ An object taken out of the world told nobody: what stood on it stayed in the air
   woken. Not for what is only shown (a tool in hand), nor on a mirror: what falls there falls at its server's.
 - **An object put back by an undo** has another id: what stood on it, or came back with it, stands on it under the new one.
 - Tests: `what_an_object_bore_comes_down_once_it_is_taken_out`, `what_an_object_bore_stays_when_it_is_put_back_at_once` (`tests/place_group.rs`), `what_bears_nothing_leaves_nothing_to_look_at`.
+
+## A wedged piece is let fall once
+
+The pieces of a fracture at rest are looked at again in turn, four a step, and one with nothing under it falls again; one that comes back to rest where it was is wedged, and was to be left there.
+It was still in the list from before its fall: the next turn let it fall again, and so on. The list lost it only if the turn came to it while it fell, so among many pieces at rest it never did.
+Any other piece thrown again (a blast, its support gone) was in the list once more each time.
+
+- **A piece leaves the list as it falls again** (`relaunch_chunk`, whatever threw it) and is back in it once at rest, unless it is wedged.
+- Test: `a_wedged_piece_is_let_fall_once`.

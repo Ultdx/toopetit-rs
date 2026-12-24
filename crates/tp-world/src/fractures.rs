@@ -969,12 +969,12 @@ impl VoxelWorld {
                 list.swap_remove(at);
                 continue;
             };
-            *next += 1;
-            let feet = &self.settled_round.0[at].1;
-            if tp_physics::chunk_holder(&self.static_matter, oid, feet, o.position, o.rotation).is_none() {
+            if tp_physics::chunk_holder(&self.static_matter, oid, &list[at].1, o.position, o.rotation).is_none() {
                 self.fell_from.insert(oid, o.position);
                 self.relaunch_chunk(oid, DVec3::ZERO, DVec3::ZERO);
                 self.fractures.stats.fell_again += 1;
+            } else {
+                *next += 1;
             }
         }
     }
@@ -986,6 +986,11 @@ impl VoxelWorld {
         let Some(o) = self.objects.get_mut(oid) else { return };
         let (lo, hi) = o.world_aabb();
         (o.mode, o.rests_on, o.footprint) = (Mode::Debris, None, None);
+        // (out of the round until it rests again: still in it, a wedged one was let fall again each time the round came to it, any other was in it twice)
+        let list = &mut self.settled_round.0;
+        if let Some(at) = list.iter().position(|s| s.0 == oid) {
+            list.swap_remove(at);
+        }
         let (center_local, feet_local) = tp_physics::FlyingChunk::compute_feet(&o.volume);
         self.flying_chunks.push(tp_physics::FlyingChunk {
             object: oid,
@@ -1059,6 +1064,45 @@ mod tests {
         c.prepare(from - DVec3::Y * 4.0, from, true, |_| false, false);
         let laid = c.ray(from, DVec3::NEG_Y, 4.0, false).expect("the ground, or what lies on it");
         assert!(3.0 - laid.t > 0.05, "{:.2} m of it lies there", 3.0 - laid.t);
+    }
+
+    /// A wedged piece, nothing under it, is let fall once by the round, not again each time the round comes to it; one that rests elsewhere is in it once.
+    #[test]
+    fn a_wedged_piece_is_let_fall_once() {
+        let mut w = VoxelWorld::new_empty(tp_voxel::Palette::new());
+        let block = |dims: [i32; 3]| {
+            let mut v = SparseVolume::new(dims.into());
+            (0..dims.iter().product::<i32>()).for_each(|i| v.set(i % dims[0], i / dims[0] % dims[1], i / (dims[0] * dims[1]), 1));
+            v
+        };
+        w.add_object("floor", Mode::Static, block([200, 10, 40]), DVec3::ZERO, DQuat::IDENTITY);
+        // (more pieces on the floor than the round looks at in a step: it was out of it by chance if the round came to it in its fall)
+        let mut ids = Vec::new();
+        for k in 0..2 * SETTLED_ROUND {
+            let at = if k == 0 { DVec3::new(1.0, 1.0, 0.1) } else { DVec3::new(0.2 * k as f64, 0.1, 0.1) };
+            let id = w.add_object("piece", Mode::Static, block([10, 10, 10]), at, DQuat::IDENTITY);
+            let o = &mut w.objects[id];
+            (o.fragment, o.chunk) = (true, true);
+            let feet = tp_physics::FlyingChunk::compute_feet(&o.volume).1;
+            w.settled_round.0.push((id, feet));
+            ids.push(id);
+        }
+        w.refresh_statics();
+        w.round_settled();
+        assert_eq!((w.fractures.stats.fell_again, w.flying_chunks.len()), (1, 1), "the one with nothing under it");
+        // (it comes to rest where it was)
+        w.settle_chunks(&[0]);
+        w.flying_chunks.clear();
+        for _ in 0..20 {
+            w.refresh_statics();
+            w.round_settled();
+        }
+        assert_eq!((w.fractures.stats.fell_again, w.objects[ids[0]].mode), (1, Mode::Static), "let fall again");
+        // (one thrown by something else, at rest beside)
+        w.relaunch_chunk(ids[1], DVec3::ZERO, DVec3::ZERO);
+        w.flying_chunks[0].position.z += 0.1;
+        w.settle_chunks(&[0]);
+        assert_eq!(w.settled_round.0.iter().filter(|s| s.0 == ids[1]).count(), 1);
     }
 
     /// A piece that sleeps where the ground was let go is not frozen there: whether it is held is not known. It is once the ground is back, by what is under it.
