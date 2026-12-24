@@ -896,11 +896,12 @@ impl VoxelRenderer {
 
     /// Load a validated [`LoadedScene`] into the renderer, baking Phase 42 PBR tiles, tufts,
     /// foliage atlases, and object brick trees. Returns the scene's default [`Camera`].
-    pub fn load_scene(
-        &mut self,
-        ctx: &GpuContext,
-        scene: &LoadedScene,
-    ) -> Result<Camera, RenderError> {
+    pub fn load_scene(&mut self, ctx: &GpuContext, scene: &LoadedScene) -> Result<Camera, RenderError> {
+        self.load_scene_told(ctx, scene, &mut |_| ())
+    }
+
+    /// The same, `told` how much of it is done (0 to 1) after each of its steps, by the time they take in a large world.
+    pub fn load_scene_told(&mut self, ctx: &GpuContext, scene: &LoadedScene, told: &mut dyn FnMut(f32)) -> Result<Camera, RenderError> {
         let device = &ctx.device;
         let queue = &ctx.queue;
         let desc = &scene.description;
@@ -908,7 +909,8 @@ impl VoxelRenderer {
         // (`TP_LOAD_TRACE`: the time of each step, on stderr)
         let trace = std::env::var_os("TP_LOAD_TRACE").is_some();
         let mut lap = std::time::Instant::now();
-        let mut mark = |what: &str| {
+        let mut mark = |what: &str, done: f32| {
+            told(done);
             if trace {
                 eprintln!("    load_scene {what}: {:.1} ms", lap.elapsed().as_secs_f64() * 1000.0);
                 lap = std::time::Instant::now();
@@ -1086,11 +1088,12 @@ impl VoxelRenderer {
         self.foliage
             .configure(device, queue, foliage_look.as_ref(), &scatter_ids);
 
-        mark("environment");
+        mark("environment", 0.05);
         // 4. Reset BrickTree, terrain runtime, and compile all scene objects into the shared tree (built first: the scattering keeps
         // out of their footprints).
         let built = build_scene_objects(scene)
             .map_err(|e| RenderError::Config(format!("failed to build scene objects: {e}")))?;
+        mark("objects told", 0.08);
         self.tree_lod.reset_for_scene(
             ctx,
             &mut self.shaders,
@@ -1103,6 +1106,7 @@ impl VoxelRenderer {
             tp_scene::terrain_carves(&built),
             self.env.view_distance as f64,
         )?;
+        mark("terrain's own", 0.25);
         // Apply both manual and automatic ceilings before the first warm-up batch.
         self.video_memory.apply(ctx, &mut self.atlas, self.options.atlas_most);
         self.close_up.of_scene(queue, &self.lighting.contact_buf, desc, &self.palette, self.tree_lod.terrain.as_ref());
@@ -1165,6 +1169,7 @@ impl VoxelRenderer {
                 }
                 rt.job.set_crown_aliases(rule_aliases);
             }
+            mark("crowns drawn in fronds", 0.35);
             // (the far forests, where no scattered object is stamped)
             if self.options.far_canopy {
                 let (mut rules, water) = (rt.job.canopy_rules(), rt.job.water_zone());
@@ -1202,10 +1207,10 @@ impl VoxelRenderer {
         self.objects.crown_aliases.clone_from(&self.crowns);
         self.tree_lod.set_crowns(device, &self.crowns);
 
-        mark("terrain tree reset");
+        mark("terrain tree reset", 0.5);
         // (the scene before's objects freed on a thread of their own: `ville`'s took 20 s on this one)
         crate::drop_later(self.objects.take());
-        mark("objects cleared");
+        mark("objects cleared", 0.5);
         // The traversal resolves a crown to its source before the region or model reads its look.
         self.objects.table_aliases.clear();
         self.objects.region_layout = None;
@@ -1247,7 +1252,7 @@ impl VoxelRenderer {
         });
         self.refresh_point_lights();
 
-        mark("objects built");
+        mark("objects built", 0.9);
         // 5. Reset lighting cascades, grids, transient effects/particles, clouds, and temporal history.
         self.effects.state = crate::effects::EffectsState::default();
         self.particles.clear();
@@ -1256,14 +1261,14 @@ impl VoxelRenderer {
         self.post.reset_history(queue);
         self.clouds.reset();
 
-        mark("lighting and history reset");
+        mark("lighting and history reset", 0.9);
         let camera = Camera::from_scene(scene, self.tree_lod.terrain.as_ref());
 
         // Initial upload of object trees + root terrain nodes around the spawn camera.
         let (detail_scale, reach_cm) = (self.detail_scale_now(), self.reach_now() * 100.0);
         // (the normals of the bricks it selects made on all threads first: one by one in the selection, `test-castle`'s took 2.9 s)
         self.objects.make_wanted_normals(camera.eye, DEFAULT_DETAIL_RAD * detail_scale, reach_cm, &self.palette);
-        mark("objects' normals");
+        mark("objects' normals", 0.95);
         self.objects.note_room(&self.atlas);
         self.objects.update(
             &mut self.tree_lod.store,
@@ -1274,14 +1279,14 @@ impl VoxelRenderer {
             device,
             queue,
         );
-        mark("first selection of the objects");
+        mark("first selection of the objects", 0.97);
         self.tree_lod.sun_dirty_boxes.append(&mut self.objects.sun_boxes);
         self.shadow_boxes.track(&self.objects.entries, None);
         self.tree_lod
             .sync_nodes(device, queue, &mut self.atlas, 0, true);
         self.atlas.flush(device, queue);
 
-        mark("first upload");
+        mark("first upload", 1.0);
         Ok(camera)
     }
 

@@ -2224,14 +2224,17 @@ impl TerrainChunkJob {
         self.bare = bare;
         self.variant_inputs = None;
         let rules = self.spec.scatter.clone().unwrap_or_default();
-        let crowns: Vec<Option<u8>> = rules
-            .iter()
-            .enumerate()
-            .map(|(r, rule)| {
-                let near = self.bare.get(r).copied().unwrap_or(false);
-                near.then(|| self.build_rule_generator(rule, self.seed, false).ok().and_then(|(g, _)| g.crown())).flatten()
-            })
-            .collect();
+        let one = |r: usize| -> Option<u8> {
+            let near = self.bare.get(r).copied().unwrap_or(false);
+            near.then(|| self.build_rule_generator(&rules[r], self.seed, false).ok().and_then(|(g, _)| g.crown())).flatten()
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let crowns: Vec<Option<u8>> = {
+            use rayon::prelude::*;
+            crate::background::install(|| (0..rules.len()).into_par_iter().map(one).collect())
+        };
+        #[cfg(target_arch = "wasm32")]
+        let crowns: Vec<Option<u8>> = (0..rules.len()).map(one).collect();
         // (a rule without a crown of its own keeps its design)
         for (b, c) in self.bare.iter_mut().zip(&crowns) {
             *b &= c.is_some();

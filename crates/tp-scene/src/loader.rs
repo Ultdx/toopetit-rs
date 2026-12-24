@@ -261,8 +261,9 @@ pub struct LoadedScene {
 }
 
 /// Scene objects' volumes by id, made once for whoever builds the scene's objects (shared by the clones of a [`LoadedScene`]).
+/// Then a variant's reduced cells, and who is making volumes ([`materialize_all`]).
 #[derive(Debug, Clone, Default)]
-pub struct VolumeCache(Arc<std::sync::Mutex<FxHashMap<String, Arc<SparseVolume>>>>, Arc<std::sync::Mutex<FxHashMap<String, Arc<crate::scatter::VariantCells>>>>);
+pub struct VolumeCache(Arc<std::sync::Mutex<FxHashMap<String, Arc<SparseVolume>>>>, Arc<std::sync::Mutex<FxHashMap<String, Arc<crate::scatter::VariantCells>>>>, Arc<std::sync::Mutex<()>>);
 
 impl VolumeCache {
     #[cfg(not(target_arch = "wasm32"))]
@@ -1387,7 +1388,8 @@ impl VoxelGenerator for PreserveObjectWrapper {
 
 /// The volumes of `objects` made (`BuiltObject::materialize`) on all threads, a large one in parts of its bricks (the oracle's
 /// generation workers, `generateObjects`: slices of brick layers); a regional object's never (generated where it is read).
-/// With `cache` (the scene's [`LoadedScene::volumes`]): those made before copied, those made now kept there.
+/// With `cache` (the scene's [`LoadedScene::volumes`]): those made before copied, those made now kept there. Two threads that ask at once, the world made
+/// beside the image: the second waits for the first's, else each made them all.
 pub fn materialize_all(objects: &mut [BuiltObject], cache: Option<&VolumeCache>) {
     // (rayon on the native targets only: the core crates build for wasm32, AGENTS.md)
     #[cfg(not(target_arch = "wasm32"))]
@@ -1396,6 +1398,9 @@ pub fn materialize_all(objects: &mut [BuiltObject], cache: Option<&VolumeCache>)
     let threads = rayon::current_num_threads().max(1) as i32;
     #[cfg(target_arch = "wasm32")]
     let threads = 1;
+    // (never from one of rayon's own threads: it may take up another's work while it waits, which would wait for it)
+    #[cfg(not(target_arch = "wasm32"))]
+    let _making = cache.filter(|_| rayon::current_thread_index().is_none()).map(|c| c.2.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
     if let Some(c) = cache {
         let kept = c.0.lock().unwrap();
         for o in objects.iter_mut() {

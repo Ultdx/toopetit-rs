@@ -71,6 +71,13 @@ impl Come {
         }
     }
 
+    /// `TP_LOAD_TRACE`: a part of a stage, or one beside it, since `t`.
+    fn took(&self, what: &str, t: Instant) {
+        if self.since.is_some() {
+            eprintln!("    {what}: {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
+        }
+    }
+
     fn now(&self) -> (OpeningStage, f32) {
         *self.at.lock().unwrap()
     }
@@ -163,13 +170,26 @@ impl Kit {
         let Self { options, ctx, renderer, size: [w, h], fov, come, .. } = self;
         let (ctx, renderer) = (&*ctx, &mut **renderer.as_mut().expect("the renderer, made with the first scene"));
         come.at(OpeningStage::Image, 0.0);
-        let mut camera = renderer.load_scene(ctx, &loaded).map_err(|e| format!("renderer: {e}"))?;
-        camera.fov_deg = *fov;
-        come.at(OpeningStage::Image, 0.5);
-        let _ = renderer.warm_up_told(ctx, &camera, *w, *h, 32, &mut |part| come.at(OpeningStage::Image, 0.5 + 0.5 * part));
-        // (the world as a server and its clients make theirs: `tp_net::game_world`)
-        come.at(OpeningStage::World, 0.0);
-        let mut world = Box::new(tp_net::game_world(&loaded, 0));
+        // (the world beside the image: neither reads of the other but the objects' volumes, made once for both, `LoadedScene::volumes`. As a server and its clients make theirs:
+        // `tp_net::game_world`)
+        let (camera, mut world) = std::thread::scope(|s| {
+            let make = || {
+                let t = Instant::now();
+                let world = Box::new(tp_net::game_world(&loaded, 0));
+                come.took("the world beside the image", t);
+                world
+            };
+            let world = std::thread::Builder::new().name("opening-world".into()).stack_size(8 << 20).spawn_scoped(s, make).expect("a thread for the world of the session that opens");
+            let camera = renderer.load_scene_told(ctx, &loaded, &mut |part| come.at(OpeningStage::Image, 0.7 * part)).map(|c| Camera { fov_deg: *fov, ..c });
+            if let Ok(camera) = &camera {
+                let t = Instant::now();
+                let _ = renderer.warm_up_told(ctx, camera, *w, *h, 32, &mut |part| come.at(OpeningStage::Image, 0.7 + 0.3 * part));
+                come.took("the first warm-up", t);
+            }
+            come.at(OpeningStage::World, 0.0);
+            (camera, world.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+        });
+        let camera = camera.map_err(|e| format!("renderer: {e}"))?;
         come.at(OpeningStage::World, 0.6);
         if !world.particle_water.particles.is_empty() {
             if let Some(gpu) = tp_render::WaterPbfGpu::new(ctx) {
@@ -182,9 +202,13 @@ impl Kit {
         world.vehicle_kits = Some(tp_net::vehicle_kits(sources));
         // (the world as its scene drew it: what a save or a server changes of it drawn as any change)
         let aspect = f64::from(*w) / f64::from((*h).max(1));
+        let t = Instant::now();
         let sync = WorldSync::new(ctx, renderer, &mut world, &camera, aspect);
+        come.took("the world drawn as it is", t);
         come.at(OpeningStage::World, 0.8);
+        let t = Instant::now();
         let base = tp_world::saved::Baseline::of(&world);
+        come.took("what a save compares with", t);
         let mut start = Start::default();
         let mut saver = None;
         match (&mut net, &options.net) {
