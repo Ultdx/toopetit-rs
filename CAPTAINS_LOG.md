@@ -7614,3 +7614,28 @@ them. Taken out; what they were is in the history.
 A piece that sleeps without being laid, nothing being under its lowest cells, was looked at again once the ground about it had been let go. Ground that is not there is not known, and holds:
 all its cells were told held, and it was frozen in the air. The ground back, it was let go. It now goes on sleeping until that ground is there (`settle_piece`).
 Cut and left a hundred times, then loaded again: a piece moved in 1 of 99, in 5 of 60 before (`a_piece_is_not_frozen_on_ground_that_is_not_loaded`).
+
+## A large tree cut costs its step nothing
+
+The step after a blow through a few trees shared them all out: which of their parts still stand, which fall, their volumes, the boxes of their bodies. A game that asks for it
+(`VoxelWorld::cuts_beside`) has that worked out beside the steps, on two to four threads of their own, and what falls of a tree falls once it is done, a few steps after the blow; the cells cut
+are gone at once.
+
+- **First written on the steps' own threads, each cut taken at a step its size alone told:** the step waited for whatever was not done, and its loops behind the pieces of the tree. On a loaded
+  machine, stops of 300 to 400 ms, worse than in the step. Its own threads now, and no step waits: when a tree falls is no longer told beforehand. A world that must have it known leaves it off.
+- **Trunks already down** are moving bodies, cut by the step itself, 3 to 9 ms each: a blow through fourteen took 50 ms. A step takes as many as a count of their cells allows, the first one always.
+- **Measured** (`tp-bench fell --blows=3 --every=180 [--beside]`, blows of 250,000, 190,000 and 84,000 cells through 7 to 28 plants, three runs each in turn, the best of each): what the cuts took of
+  the longest step, 56, 41 and 24 ms in the step; nothing, 12 and 5 ms beside it. The pieces are the same.
+- What is still to share out is made before a save (`finish_cuts`).
+
+## What lies over a walker falls past them
+
+Met by its cells while it hardly moves, for one to get out of it, a fallen tree passed the speed at which its boxes are met again as it fell on: they stopped on the capsule, it slowed down, and
+so on. It leaned there over one who did not move, and struck them as they stepped aside. While one stands in its boxes it goes on by its cells until it is past
+(`a_board_over_a_walker_falls_past_them`). What comes from afar strikes as before.
+
+## No grain beside a body that turns, at its outline either
+
+The mean that lights the ground just revealed (above) was not reached beside the body itself: at an outline the image of one frame was kept, for its subpixel weights, and at a scaled image the ground
+a turning body uncovers is all outline. Beside something that moves it takes the mean there too: on a figure that turns, at 67 %, 4.9 to 7.3 levels of grain at the end of the turn, 1.9 to 2.5 now;
+no cost told (0.45 ms), nothing trails elsewhere (walking among plants, by the sea).
