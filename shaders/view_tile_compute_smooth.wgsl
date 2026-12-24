@@ -564,13 +564,19 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
         if (en.x != 0u) {
           let nn = decodeNormal(en);
           if (SURFACE_VIEW) { why = select(3, 2, dot(nn, normal) <= -0.3); }
+          // (the ground's own matter, its plants left as they are: P.entries[m].w, 8 leaves, 16 and 32 wood)
+          let ground = !objects && (u32(P.entries[m].w) & 56u) == 0u;
           if (dot(nn, normal) > -0.3 && (!objects || dot(nn, rd) < -0.02)) { hn = nn; stored = 1; }
+          // (the far side of a ridge: the block has one normal, the near side's. It is seen in the face's mirror, as on a ridge alike on both sides; the face's own made squares there)
+          else if (ground && !after) { hn = nn - 2.0 * dot(nn, normal) * normal; stored = 1; }
           // Smooth surface (phase 15): the full cell cut by its block's plane, met up to a cell before the cell's face (the
           // surface lies between the centres), else inside the cell, else not at all (the ray goes on). Only for a cell larger
           // than its pixel (level 0 near the eye, a leaf without its children): the others are a pixel already.
           if ((P.treeFlags & 64) != 0 && (smoothing(m) > 0.0 || (objects && view.normals > 0) || (P.treeFlags & 128) != 0) && f32(1 << u32(level)) > (t * rayGrow + rayBias) * P.treeDetail * rayDetail) {
             let sb = textureLoad(treeSurface, blk, b0 >> ROW_BITS, 0).x;
             if (SURFACE_VIEW) { why = select(4, 5, sb == 1u); }
+            // (no plane: matter on two sides of the block, along a ridge. Its cells stay whole, their normal goes on into the blocks' beside it: one a block, a square each)
+            if (sb < 2u && ground) { stored = 5; }
             if (sb >= 2u) {
               let size = f32(1 << u32(level));
               let centre = vec3f(lo - base + ((q << vec3u(1u)) << vec3u(u32(level)))) + size;
