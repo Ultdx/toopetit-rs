@@ -7760,6 +7760,7 @@ once. The threshold now starts over those peaks and comes down with the amount (
 cove 1,575 white pixels an image in the water away from the shore, then 13; on an open coast 4,040, then 2,379, its rollers still there. A line of a shader: its cost was not measured.
 
 
+
 ## One skeleton for the models made from one another
 
 A model's clips were copied with every model made from it, and decoded again for every actor: a character of 85 clips is 5.9 MB of text and 4.4 MB of numbers, each time. `ModelData::skeleton` is a
@@ -7857,3 +7858,4 @@ A client that is not let in reads why from the close itself where its transport 
 
 An object taken out is kept whole for its undo, and the log told 128 bytes of each: its bound of 64 MB let 64 objects through whatever their size. What they hold is counted now, and the oldest edits
 go past the bound. The last edit is kept whatever it holds, as in the oracle: alone over the bound, it could not be undone (`the_log_holds_as_many_objects_taken_out_as_it_says`: of 40 objects of 4 MB, 16 are kept, 62 MB, where all 40 were, 156 MB).
+

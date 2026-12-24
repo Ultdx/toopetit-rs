@@ -8,6 +8,7 @@ use std::sync::Arc;
 use tp_physics::{GripTable, ImprintTable};
 use tp_scene::models::AddedModel;
 use tp_scene::models::own::{fits_beside, own_palette};
+use tp_scene::models::rig::Rig;
 use tp_scene::{SceneError, apply_paints};
 use tp_voxel::Palette;
 
@@ -44,6 +45,9 @@ impl VoxelWorld {
         if data.id != m.id {
             Arc::make_mut(&mut data).id.clone_from(&m.id);
         }
+        if let Some(rig) = Arc::get_mut(&mut data).and_then(|d| d.skeleton.as_mut()) {
+            self.share_rig(rig);
+        }
         self.model_actors.model_data.insert(m.id.clone(), data);
         if let Some(r) = m.ragdoll.as_ref() {
             self.model_actors.model_ragdolls.insert(m.id.clone(), r.clone());
@@ -51,9 +55,17 @@ impl VoxelWorld {
         Ok(true)
     }
 
+    /// The skeleton of a model that comes made one with that of a model this world has, when they are alike.
+    fn share_rig(&self, rig: &mut Rig) {
+        Rig::share(rig, self.model_actors.model_data.values().filter_map(|d| d.skeleton.as_ref()));
+    }
+
     /// Model `id` as another world has it (`data`, `ragdoll`: a server's), its entries in this world's palette already (`grow_palette`).
     pub fn add_model_data(&mut self, id: &str, mut data: tp_scene::models::ModelData, ragdoll: Option<serde_json::Value>) -> Result<(), String> {
         data.id = id.to_string();
+        if let Some(rig) = data.skeleton.as_mut() {
+            self.share_rig(rig);
+        }
         self.palette.model_entries(id, &data.palette).map_err(|e| e.to_string())?;
         self.model_actors.model_data.insert(id.to_string(), Arc::new(data));
         if let Some(r) = ragdoll {

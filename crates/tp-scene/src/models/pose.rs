@@ -8,12 +8,20 @@ use glam::{DQuat, DVec3};
 
 use super::gltf::{TrackPath, rotation_of};
 use super::skeleton::{Bone, Clip, SkeletonData, Track};
-use super::{ModelData, f32s};
+use super::{ModelData, SkeletonJson, f32s};
 use crate::error::SceneError;
 
-/// A model's skeleton decoded from its data (its clips' arrays out of base64).
+/// A model's skeleton decoded from its data (its clips' arrays out of base64), a copy of one's own: [`skeleton_data`] is the one its actors share.
 pub fn decode_skeleton(d: &ModelData) -> Option<SkeletonData> {
-    let s = d.skeleton.as_ref()?;
+    d.skeleton.as_ref().map(|s| decode(s))
+}
+
+/// A model's skeleton decoded, one for every actor of every model that has it.
+pub fn skeleton_data(d: &ModelData) -> Option<Arc<SkeletonData>> {
+    d.skeleton.as_ref().map(super::rig::Rig::data)
+}
+
+pub(super) fn decode(s: &SkeletonJson) -> SkeletonData {
     let mat = |v: &[f64]| {
         let mut m = [0.0; 16];
         for (k, x) in v.iter().take(16).enumerate() {
@@ -21,7 +29,7 @@ pub fn decode_skeleton(d: &ModelData) -> Option<SkeletonData> {
         }
         m
     };
-    Some(SkeletonData {
+    SkeletonData {
         bones: s
             .bones
             .iter()
@@ -49,7 +57,7 @@ pub fn decode_skeleton(d: &ModelData) -> Option<SkeletonData> {
                     .collect(),
             })
             .collect(),
-    })
+    }
 }
 
 /// v rotated by quaternion (x, y, z, w), as `skeleton.ts:rot` groups it.
@@ -342,7 +350,7 @@ pub fn part_pose(f: &PartFrames, k: usize, rq: &[f64; 4], p: &[f64; 3], skin_p: 
 
 /// The part poses of a model for a clip at a time, a root and a yaw (`samplePose`): what its actor shows there.
 pub fn sample_pose(d: &ModelData, clip: Option<&str>, time: f64, position: [f64; 3], yaw: f64) -> Result<Vec<(String, [f64; 3], [f64; 4])>, SceneError> {
-    let skeleton = decode_skeleton(d).map(Arc::new);
+    let skeleton = skeleton_data(d);
     let k = match (&skeleton, clip) {
         (Some(s), Some(c)) => s.clips.iter().position(|x| x.name == c).ok_or_else(|| SceneError::validation(format!("samplePose: unknown clip {c}")))?,
         _ => 0,

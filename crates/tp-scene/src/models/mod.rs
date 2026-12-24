@@ -19,6 +19,7 @@ pub mod jpeg;
 pub mod own;
 pub mod png;
 pub mod pose;
+pub mod rig;
 pub mod skeleton;
 pub mod skin;
 pub mod voxelize;
@@ -108,7 +109,7 @@ pub struct ModelData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interior: Option<usize>,
     pub parts: Vec<ModelPartData>,
-    pub skeleton: Option<SkeletonJson>,
+    pub skeleton: Option<rig::Rig>,
     /// Each palette entry's group in the mask the model was baked with (-1: none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub labels: Option<Vec<i32>>,
@@ -756,7 +757,7 @@ pub fn model_data(
             ModelPartData { name: name.clone(), bone: p.bone, parent: p.parent, lo: p.lo, dims: p.dims, count: p.count, bricks }
         })
         .collect();
-    let skeleton = skeleton.map(|s| SkeletonJson {
+    let skeleton = skeleton.map(|s| rig::Rig::from(SkeletonJson {
         bones: s
             .bones
             .iter()
@@ -784,7 +785,7 @@ pub fn model_data(
                     .collect(),
             })
             .collect(),
-    });
+    }));
     let cells: u64 = parts.iter().map(|p| p.count).sum();
     let mut data = ModelData {
         id: spec.id.clone(),
@@ -1005,6 +1006,13 @@ pub fn resolve_models_on(desc: &mut SceneDescription, source: &dyn AssetSource, 
     }
     #[cfg(target_arch = "wasm32")]
     read.iter_mut().try_for_each(prepare)?;
+    // (outfits on one skeleton have it once)
+    for k in 1..read.len() {
+        let (known, next) = read.split_at_mut(k);
+        if let Some(own) = next[0].1.skeleton.as_mut() {
+            rig::Rig::share(own, known.iter().filter_map(|(_, d)| d.skeleton.as_ref()));
+        }
+    }
     desc.model_data.extend(read.into_iter().map(|(id, data)| (id, Arc::new(data))));
     desc.palette = (!entries.is_empty()).then_some(entries);
 

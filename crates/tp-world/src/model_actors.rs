@@ -22,7 +22,7 @@ use tp_math::{hypot2, hypot3, js_cos, js_sin};
 use tp_physics::{CROSSED_HEIGHT, Character, Climb, Cross, Gesture, Medium, ObjectId, PhysicsEngine, StaticMatter, Swim, TRAVERSES, Traverse, WalkerInput, WalkerState, walk_step};
 use tp_scene::models::feet::{FootPlace, Leg};
 use tp_scene::models::gltf::js_hypot;
-use tp_scene::models::pose::{PartFrames, Poser, decode_skeleton, multiply_q, part_pose, rotate_to, yaw_q};
+use tp_scene::models::pose::{PartFrames, Poser, multiply_q, part_pose, rotate_to, skeleton_data, yaw_q};
 use tp_scene::models::skeleton::SkeletonData;
 use tp_scene::models::{ModelData, ModelGenerator, actor_part_specs};
 use tp_scene::SceneDescription;
@@ -1823,7 +1823,7 @@ impl ModelActors {
         palette: &tp_voxel::Palette,
     ) {
         let id = spec.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
-        let skeleton = decode_skeleton(&data).map(Arc::new);
+        let skeleton = skeleton_data(&data);
         let clip_name = spec.get("clip").and_then(Value::as_str);
         let clip = skeleton.as_ref().map_or(0, |s| s.clips.iter().position(|c| Some(c.name.as_str()) == clip_name).unwrap_or(0));
         let path: Option<Vec<[f64; 2]>> = spec.get("path").and_then(Value::as_array).map(|a| {
