@@ -216,3 +216,47 @@ fn the_log_holds_as_many_objects_taken_out_as_it_says() {
     assert!(matches!(w.apply_command(Command::Undo { mode: UndoMode::Live }), CommandOutcome::Undone(_)));
     assert!(w.objects.values().any(|o| o.name == "great"));
 }
+
+#[test]
+fn a_block_is_whole_bricks_and_its_edges_cell_for_cell() {
+    let block = |dims_cm: [i32; 3], material: u8, mode: Mode| Command::AddBlock { name: "block".into(), origin: DVec3::Y * 3.0, rotation: DQuat::IDENTITY, dims_cm, material, mode, undo: UndoMode::None };
+    let mut detailed: Vec<String> = Vec::new();
+    for (dims, m) in [([1, 1, 1], 1), ([16, 16, 16], 3), ([17, 1, 33], 2), ([40, 30, 50], 1), ([100, 16, 7], 200), ([0, -3, 5], 1), ([32, 32, 20], 0), ([64, 48, 80], 4)] {
+        for mode in [Mode::Static, Mode::Rigid] {
+            let mut w = VoxelWorld::new_empty(tp_voxel::Palette::new());
+            let CommandOutcome::Spawned(id) = w.apply_command(block(dims, m, mode)) else { panic!("{dims:?} not made") };
+            let size = IVec3::from_array(dims).max(IVec3::ONE);
+            let mut each = SparseVolume::new(size);
+            for i in 0..size.x * size.y * size.z {
+                each.set(i % size.x, i / size.x % size.y, i / size.x / size.y, m);
+            }
+            let v = &w.objects[id].volume;
+            assert!(v.dims == size && v.solid_count == each.solid_count, "{dims:?}: {} cells for {}", v.solid_count, each.solid_count);
+            assert_eq!(v.dense_all(), each.dense_all(), "{dims:?}");
+            assert_eq!(v.counts, each.counts, "{dims:?}");
+            let whole = if m == 0 { 0 } else { (size / 16).element_product() as usize };
+            if v.uniform.len() != whole {
+                detailed.push(format!("{dims:?}: {} bricks of {whole} whole", v.uniform.len()));
+            }
+            // (as a body: the same mass, the same boxes)
+            if mode == Mode::Rigid && m != 0 {
+                let other = w.add_object("each", mode, each, DVec3::Y * 3.0, DQuat::IDENTITY);
+                let body = |k| {
+                    let rb = &w.physics.bodies[w.objects[k].body.unwrap()];
+                    (rb.mass(), rb.colliders().len(), rb.center_of_mass() - rb.translation())
+                };
+                assert_eq!(body(id), body(other), "{dims:?}");
+            }
+            w.refresh_statics();
+            assert_eq!(w.static_view_problem(), None);
+        }
+    }
+    let mut w = VoxelWorld::new_empty(tp_voxel::Palette::new());
+    let t = std::time::Instant::now();
+    w.apply_command(block([400, 400, 400], 1, Mode::Static));
+    println!("a block of 4 m: {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+    let t = std::time::Instant::now();
+    w.apply_command(block([400, 400, 400], 1, Mode::Rigid));
+    println!("falling: {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+    assert!(detailed.is_empty(), "{detailed:#?}");
+}

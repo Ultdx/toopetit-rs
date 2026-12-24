@@ -17,7 +17,7 @@ use tp_physics::{
     detached_islands, detect_vehicle_crashes, step_flying_chunks,
 };
 use tp_scene::{LoadedScene, ObjectMode, build_scene_objects};
-use tp_voxel::{Palette, SparseVolume, VOXEL as VOXEL_SIZE_M, chunk_shapes};
+use tp_voxel::{BrickKey, Palette, SparseVolume, VOXEL as VOXEL_SIZE_M, chunk_shapes};
 use web_time::Instant;
 
 use crate::taken::Taken;
@@ -2008,11 +2008,13 @@ impl VoxelWorld {
                 if dims.as_dvec3().element_product() > most {
                     return CommandOutcome::Refused(format!("block too large (more than {most} cells)"));
                 }
+                // (brick by brick, those its edges cut with their cells)
                 let mut vol = SparseVolume::new(dims);
-                for z in 0..dims.z {
-                    for y in 0..dims.y {
-                        for x in 0..dims.x {
-                            vol.set(x, y, z, material);
+                let bricks = if material == 0 { IVec3::ZERO } else { (dims + 15) / 16 };
+                for bz in 0..bricks.z {
+                    for by in 0..bricks.y {
+                        for bx in 0..bricks.x {
+                            vol.replace_brick_uniform(BrickKey::new(bx as u32, by as u32, bz as u32), material);
                         }
                     }
                 }

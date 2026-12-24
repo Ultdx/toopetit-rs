@@ -7922,3 +7922,8 @@ counted, saved nor sent, and a guest's game has its own as a host's (the world's
 
 `GameContext::flash` and `GameContext::shockwave` (`palette.md`) give a game the renderer's short lights and its waves, until then only a blast's. A light set off in a world left since, whose
 time was later, goes out with it (`a_game_sets_off_lights_and_waves_of_its_own`).
+
+## A block of one matter is made by whole bricks
+
+`AddBlock` takes its bricks whole (`SparseVolume::replace_brick_uniform`), those its edges cut with their cells: the same cells, counts and body as when each cell is written
+(`a_block_is_whole_bricks_and_its_edges_cell_for_cell`).
