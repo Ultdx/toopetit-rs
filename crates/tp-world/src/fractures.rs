@@ -878,6 +878,16 @@ impl VoxelWorld {
 /// The chunks at rest looked at again each step (`SETTLED_ROUND`): one with nothing under it any more falls again.
 const SETTLED_ROUND: usize = 4;
 
+/// A chunk at rest that the round looks at again.
+pub(crate) struct Settled {
+    pub id: ObjectId,
+    pub feet: Vec<DVec3>,
+    /// Nothing under it, it came to rest where it was all the same: it falls again only once what is around it changed.
+    pub wedged: bool,
+    /// What was around it when it was looked at last ([`tp_physics::chunk_around`]).
+    pub around: Option<u64>,
+}
+
 impl VoxelWorld {
     /// The flying chunks of `settled` (their indices) at rest: static matter where they lie (`stepFlying`: `settled`, `restsOn`), on what
     /// holds them from under them, looked at again by [`Self::round_settled`]; one under the world's floor gone. Static, a dig, a blast,
@@ -908,11 +918,9 @@ impl VoxelWorld {
             (o.fragment, o.mode, o.rests_on, o.footprint) = (true, Mode::Static, rests, None);
             (o.velocity, o.angular_velocity) = (DVec3::ZERO, DVec3::ZERO);
             self.static_objects_dirty = true;
-            // (one the round let fall that comes to rest where it was, wedged: not looked at again, it fell and froze for good)
-            if self.fell_from.remove(&oid).is_some_and(|p| p.distance(at) < 0.02) {
-                continue;
-            }
-            self.settled_round.0.push((oid, feet));
+            // (one the round let fall that comes to rest where it was: wedged)
+            let wedged = self.fell_from.remove(&oid).is_some_and(|p| p.distance(at) < 0.02);
+            self.settled_round.0.push(Settled { id: oid, feet, wedged, around: None });
         }
     }
 
@@ -954,7 +962,10 @@ impl VoxelWorld {
 
     /// A few chunks at rest looked at again (`roundSettled`, `SETTLED_ROUND` a step): one with nothing under it falls again. What took its
     /// support did not always say so (a piece frozen against a facade, the facade blown away later): they hung in the air for good.
+    /// What is around one is told by a number: once it changed, one that was wedged falls again, and one that nothing touches any more, though something lies a hand's breadth under its middle.
     pub(crate) fn round_settled(&mut self) {
+        // (while others fly, not: two that hold each other would let each other fall in turn for good)
+        let still = self.flying_chunks.is_empty();
         for _ in 0..SETTLED_ROUND {
             let (list, next) = &mut self.settled_round;
             if list.is_empty() {
@@ -964,12 +975,23 @@ impl VoxelWorld {
                 *next = 0;
             }
             let at = *next;
-            let oid = list[at].0;
+            let s = &mut list[at];
+            let oid = s.id;
             let Some(o) = self.objects.get(oid).filter(|o| o.chunk && o.mode == Mode::Static) else {
                 list.swap_remove(at);
                 continue;
             };
-            if tp_physics::chunk_holder(&self.static_matter, oid, &list[at].1, o.position, o.rotation).is_none() {
+            let held = tp_physics::chunk_holder(&self.static_matter, oid, &s.feet, o.position, o.rotation).is_some();
+            let falls = if held || s.wedged {
+                let now = if still { tp_physics::chunk_around(&self.static_matter, oid, &s.feet, o.position, o.rotation, s.around) } else { None };
+                now.is_some_and(|(around, touched)| {
+                    let was = s.around.replace(around);
+                    if held { !touched } else { was.is_some_and(|w| w != around) }
+                })
+            } else {
+                true
+            };
+            if falls {
                 self.fell_from.insert(oid, o.position);
                 self.relaunch_chunk(oid, DVec3::ZERO, DVec3::ZERO);
                 self.fractures.stats.fell_again += 1;
@@ -988,7 +1010,7 @@ impl VoxelWorld {
         (o.mode, o.rests_on, o.footprint) = (Mode::Debris, None, None);
         // (out of the round until it rests again: still in it, a wedged one was let fall again each time the round came to it, any other was in it twice)
         let list = &mut self.settled_round.0;
-        if let Some(at) = list.iter().position(|s| s.0 == oid) {
+        if let Some(at) = list.iter().position(|s| s.id == oid) {
             list.swap_remove(at);
         }
         let (center_local, feet_local) = tp_physics::FlyingChunk::compute_feet(&o.volume);
@@ -1084,7 +1106,7 @@ mod tests {
             let o = &mut w.objects[id];
             (o.fragment, o.chunk) = (true, true);
             let feet = tp_physics::FlyingChunk::compute_feet(&o.volume).1;
-            w.settled_round.0.push((id, feet));
+            w.settled_round.0.push(Settled { id, feet, wedged: false, around: None });
             ids.push(id);
         }
         w.refresh_statics();
@@ -1102,7 +1124,60 @@ mod tests {
         w.relaunch_chunk(ids[1], DVec3::ZERO, DVec3::ZERO);
         w.flying_chunks[0].position.z += 0.1;
         w.settle_chunks(&[0]);
-        assert_eq!(w.settled_round.0.iter().filter(|s| s.0 == ids[1]).count(), 1);
+        assert_eq!(w.settled_round.0.iter().filter(|s| s.id == ids[1]).count(), 1);
+    }
+
+    /// Pieces at rest whose hold goes away without being what lay under their middle: a beam's end on a post, the floor 10 cm under the rest of it; a beam wedged by its two ends, nothing under it.
+    #[test]
+    fn a_piece_falls_once_what_held_it_beside_is_gone() {
+        let mut w = VoxelWorld::new_empty(tp_voxel::Palette::new());
+        w.terrain.active_radius_cols = 8;
+        w.terrain.preload_around(DVec3::ZERO, 0, 400);
+        let block = |dims: [i32; 3]| {
+            let mut v = SparseVolume::new(dims.into());
+            (0..dims.iter().product::<i32>()).for_each(|i| v.set(i % dims[0], i / dims[0] % dims[1], i / (dims[0] * dims[1]), 1));
+            v
+        };
+        let y = w.terrain.ground_height_m(0.0, 0.0) + 2.0;
+        let still = |w: &mut VoxelWorld, dims, at| w.add_object("held", Mode::Static, block(dims), at, DQuat::IDENTITY);
+        still(&mut w, [400, 10, 100], DVec3::new(-2.0, y, -0.5));
+        let floor = y + 0.1;
+        let post = still(&mut w, [10, 10, 10], DVec3::new(-1.5, floor, 0.0));
+        // (a wall at either end of the second, each with a hole its end fills)
+        let wall = |w: &mut VoxelWorld, x: f64, hole: std::ops::Range<i32>| {
+            let mut v = block([10, 30, 30]);
+            hole.for_each(|x| (10..20).for_each(|y| (10..20).for_each(|z| v.set(x, y, z, 0))));
+            w.add_object("wall", Mode::Static, v, DVec3::new(x, floor + 0.6, -0.1), DQuat::IDENTITY)
+        };
+        let walls = [wall(&mut w, 0.45, 5..10), wall(&mut w, 1.05, 0..5)];
+        w.refresh_statics();
+        let lay = |w: &mut VoxelWorld, dims, at| {
+            let id = w.add_object("piece", Mode::Debris, block(dims), at, DQuat::IDENTITY);
+            w.objects[id].chunk = true;
+            w.relaunch_chunk(id, DVec3::ZERO, DVec3::ZERO);
+            id
+        };
+        let beam = lay(&mut w, [40, 10, 10], DVec3::new(-1.5, floor + 0.1, 0.0));
+        let wedged = lay(&mut w, [60, 10, 10], DVec3::new(0.5, floor + 0.7, 0.0));
+        let over = |w: &VoxelWorld, id: ObjectId| w.objects[id].position.y - floor;
+        let run = |w: &mut VoxelWorld, n: usize| (0..n).for_each(|_| w.step(crate::FIXED_DT));
+        run(&mut w, 300);
+        let fell = w.fractures.stats.fell_again;
+        eprintln!("at rest {:.3} and {:.3} m over the floor, let fall again {fell} times", over(&w, beam), over(&w, wedged));
+        assert!(w.flying_chunks.is_empty() && over(&w, beam) > 0.09 && over(&w, wedged) > 0.68, "both at rest where they were put");
+        run(&mut w, 300);
+        assert_eq!(w.fractures.stats.fell_again, fell, "nothing changed: neither is let fall again");
+        w.remove_object(post);
+        run(&mut w, 300);
+        eprintln!("the post gone: {:.3} m over the floor", over(&w, beam));
+        assert!(over(&w, beam) < 0.03, "the beam hangs {:.3} m over the floor", over(&w, beam));
+        walls.map(|id| w.remove_object(id));
+        run(&mut w, 300);
+        eprintln!("the walls gone: {:.3} m over the floor", over(&w, wedged));
+        assert!(over(&w, wedged) < 0.2 && w.flying_chunks.is_empty(), "the wedged one hangs {:.3} m over the floor", over(&w, wedged));
+        let ends = w.fractures.stats.fell_again;
+        run(&mut w, 300);
+        assert_eq!(w.fractures.stats.fell_again, ends, "at rest for good");
     }
 
     /// A piece that sleeps where the ground was let go is not frozen there: whether it is held is not known. It is once the ground is back, by what is under it.

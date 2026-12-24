@@ -615,6 +615,31 @@ pub fn chunk_holder(statics: &StaticMatter, own: ObjectId, feet: &[DVec3], posit
     under(b.0, b.1).map(|_| first)
 }
 
+/// How near its feet a chunk at rest has what holds it (m): it froze within a few millimetres of it, turned a little.
+const CHUNK_NEAR: f64 = 0.03;
+
+/// What is around a chunk at rest ([`StaticCursor::around`], its own object `own` left out), and whether any of its feet has matter against it, under or beside: with none it hangs, whatever
+/// [`chunk_holder`] meets a hand's breadth under its middle. `None`: some of the ground there is not loaded.
+pub fn chunk_around(statics: &StaticMatter, own: ObjectId, feet: &[DVec3], position: DVec3, rotation: DQuat, was: Option<u64>) -> Option<(u64, bool)> {
+    let at: Vec<DVec3> = feet.iter().map(|&f| position + rotation * f).collect();
+    let (lo, hi) = at.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |s, &p| (s.0.min(p), s.1.max(p)));
+    if !lo.is_finite() {
+        return None;
+    }
+    let (lo, hi) = (lo - DVec3::splat(2.0 * CHUNK_NEAR), hi + DVec3::splat(2.0 * CHUNK_NEAR));
+    let mut cur = statics.cursor();
+    cur.prepare(lo, hi, true, |oid| oid == own, true);
+    let around = cur.around(lo, hi)?;
+    // (the same as when it was looked at: so is what touches it)
+    if was == Some(around) {
+        return Some((around, true));
+    }
+    let ways = [DVec3::NEG_Y, DVec3::X, DVec3::NEG_X, DVec3::Z, DVec3::NEG_Z, DVec3::Y];
+    let mut matter = |p: DVec3| cur.at(p.x, p.y, p.z) != 0;
+    let touched = at.iter().any(|&p| matter(p) || ways.iter().any(|&w| (1..=3).any(|k| matter(p + w * (CHUNK_NEAR * f64::from(k) / 3.0)))));
+    Some((around, touched))
+}
+
 /// Advance flying chunks ballistically against [`StaticMatter`] (`rayon`-parallel on native),
 /// returning settled chunk indices, hard-impact smash candidates (`>= SMASH_LEAST`), and dust events (each with its chunk's index).
 pub fn step_flying_chunks(

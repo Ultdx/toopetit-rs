@@ -365,6 +365,11 @@ impl VoxelWorld {
                     self.attach_dynamic_body(oid, v, w, true);
                 } else {
                     o.mode = Mode::Static;
+                    // (a chunk at rest: looked at again with the others, as before it was saved)
+                    if s.chunk && mode == Mode::Static && self.mirror.is_none() {
+                        let feet = tp_physics::FlyingChunk::compute_feet(&o.volume).1;
+                        self.settled_round.0.push(crate::fractures::Settled { id: oid, feet, wedged: false, around: None });
+                    }
                 }
             }
             Mode::Rigid => {

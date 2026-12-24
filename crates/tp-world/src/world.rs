@@ -281,8 +281,8 @@ pub struct VoxelWorld {
     /// The vehicles' and prints' own state: the tyres' grips, the ground probe, the prints' counts (`vehicles_world.rs`).
     pub vehicles_state: crate::vehicles_world::VehiclesState,
     pub flying_chunks: Vec<FlyingChunk>,
-    /// The chunks at rest (each with its feet), and where the round that looks at them again is (`settledList`, `settledNext`).
-    pub(crate) settled_round: (Vec<(ObjectId, Vec<DVec3>)>, usize),
+    /// The chunks at rest, and where the round that looks at them again is (`settledList`, `settledNext`).
+    pub(crate) settled_round: (Vec<crate::fractures::Settled>, usize),
     /// The chunks the round let fall, from where they lay.
     pub(crate) fell_from: FxHashMap<ObjectId, DVec3>,
     pub dust_clouds: Vec<DustCloudEvent>,

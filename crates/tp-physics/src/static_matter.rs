@@ -21,7 +21,7 @@ use std::sync::{Arc, OnceLock};
 
 use glam::{DQuat, DVec3};
 use rustc_hash::{FxHashMap, FxHashSet};
-use slotmap::new_key_type;
+use slotmap::{Key, new_key_type};
 use tp_scene::TerrainChunkJob;
 use tp_voxel::{BRICK, BrickKey, CHUNK, Palette, SparseVolume};
 
@@ -581,6 +581,33 @@ impl<'a> StaticCursor<'a> {
         let any = self.select(lo, hi);
         self.wide();
         !any
+    }
+
+    /// A number for the objects and the columns `[lo, hi]` meets (as prepared for it), whatever their order: the same as long as none of them changed, moved, came or went. `None`: some of the
+    /// ground there is not loaded.
+    pub fn around(&self, lo: DVec3, hi: DVec3) -> Option<u64> {
+        // (each one's own number mixed, `splitmix64`, then summed)
+        let mix = |a: u64, b: u64| {
+            let z = a.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(b);
+            let z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z ^ (z >> 27)
+        };
+        let mut sum = 0u64;
+        for &i in &self.near {
+            let o = self.statics.entry(i);
+            let place = (o.position * 100.0).round().as_i64vec3().to_array();
+            sum = sum.wrapping_add(place.iter().fold(mix(o.id.data().as_ffi(), o.revision), |h, &p| mix(h, p as u64)));
+        }
+        if let Some(tv) = self.statics.terrain.as_ref().filter(|_| self.terrain) {
+            let at = |x: f64, o: f64| ((x - o) / COLUMN_METRES).floor() as i32;
+            for cz in at(lo.z, tv.origin.z)..=at(hi.z, tv.origin.z) {
+                for cx in at(lo.x, tv.origin.x)..=at(hi.x, tv.origin.x) {
+                    let col = tv.columns.get(&(cx, cz))?;
+                    sum = sum.wrapping_add(mix(mix(u64::from(cx as u32) << 32 | u64::from(cz as u32), col.revision), col.dims[1] as u64));
+                }
+            }
+        }
+        Some(sum)
     }
 
     /// Hash signature over candidate objects & loaded columns in `[lo, hi]` for resting proxy reuse.

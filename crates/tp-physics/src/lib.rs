@@ -66,7 +66,7 @@ pub use fracture::{
     CHUNK_BOUNCE, CHUNK_CELLS, CHUNK_FREE_TICKS, CHUNK_SLIDES, CHUNK_STEP, CORE_KEY,
     DustCloudEvent, EDGE_CELL, EDGE_NOISE, FEET_DIRS, FlyingChunk, FractureMask, FractureOutput,
     FracturePiece, FracturePlan, SMASH_CELLS, SMASH_LEAST, SMASH_MOST, SPLIT_KEY, core_parts,
-    chunk_holder, densities, execute_fracture, fracture_seeds, step_flying_chunks,
+    chunk_around, chunk_holder, densities, execute_fracture, fracture_seeds, step_flying_chunks,
 };
 pub use fracture_job::{
     BrickBefore, CELL_BRICK, FractureJob, FractureWrite, MasonryUnit, WHOLE_BRICK, cell_reach, draw_hash, edge_factor,
