@@ -145,6 +145,11 @@ impl StepContext<'_> {
         self.world
     }
 
+    /// [`VoxelWorld::want_columns`]: the columns under a box asked of the terrain's threads, ahead of a command that will reach them.
+    pub fn want_columns(&mut self, lo: glam::DVec3, hi: glam::DVec3, seconds: f64) {
+        self.world.want_columns(lo, hi, seconds);
+    }
+
     /// A command of the engine applied now, as a page's: its answer now.
     pub fn command(&mut self, c: Command) -> CommandOutcome {
         self.world.apply_command(c)

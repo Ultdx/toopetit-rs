@@ -449,6 +449,8 @@ pub struct TerrainStream {
     pub asked_whole: u64,
     pub max_columns: usize,
     pub generated_count: u64,
+    /// The columns a step made itself, for a command that reached them before they were loaded (`VoxelWorld::want_columns`).
+    pub made_at_once: u64,
     pub unloaded_count: u64,
     /// The static matter's view of the columns to make again whole (at first); else only those of `static_keys`.
     pub static_dirty: bool,
@@ -571,6 +573,7 @@ impl TerrainStream {
             asked_whole: 0,
             max_columns: 2048,
             generated_count: 0,
+            made_at_once: 0,
             unloaded_count: 0,
             static_dirty: true,
             static_keys: FxHashSet::default(),
@@ -2057,6 +2060,7 @@ impl TerrainStream {
             self.columns.insert(key, col);
             self.arrived.push(key);
             self.generated_count += 1;
+            self.made_at_once += 1;
             self.static_keys.insert(key);
             self.restore_edits(key, tick);
         }
@@ -2070,7 +2074,7 @@ impl TerrainStream {
     pub fn ensure_columns(&mut self, keys: &[(i32, i32)], tick: u64) {
         let missing: Vec<(i32, i32, bool)> = keys.iter().filter(|k| !self.columns.contains_key(k)).map(|k| (k.0, k.1, false)).collect();
         if missing.len() > 3 && self.gen_cfg.is_some() {
-            self.build_now(&missing, tick);
+            self.made_at_once += self.build_now(&missing, tick) as u64;
         }
         for &(cx, cz, _) in &missing {
             self.ensure_column(cx, cz, tick);

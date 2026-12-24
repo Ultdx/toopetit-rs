@@ -7,7 +7,7 @@ use glam::{DQuat, DVec3};
 use tp_scene::{FsAssetSource, load_scene};
 use tp_math::IVec3;
 use tp_voxel::{BrickKey, SparseVolume};
-use tp_world::{CraterRecord, FIXED_DT, Mode, TerrainColumn, TerrainStream, VoxelWorld};
+use tp_world::{Command, CraterRecord, FIXED_DT, Mode, ModifyOp, ModifyShape, TerrainColumn, TerrainStream, UndoMode, VoxelWorld};
 
 fn world(id: &str) -> Option<VoxelWorld> {
     let scenes_dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
@@ -183,4 +183,43 @@ fn bodies_rest_alike_while_their_columns_come_from_the_threads() {
         assert!((a.y - b.y).abs() < 0.05, "box {i}: {:.3} m over the ground in the step, {:.3} with threads", a.y, b.y);
         assert!(a.distance(*b) < 0.25, "box {i}: {a:?} in the step, {b:?} with threads");
     }
+}
+
+/// Columns wanted ahead of a blow come from the threads, no step making them, and leave once they are no longer wanted.
+#[test]
+fn columns_wanted_ahead_come_from_the_threads() {
+    let Some(mut w) = world("test-river") else { return };
+    w.focus = DVec3::ZERO;
+    w.terrain.start_pool(3);
+    w.terrain.preload_around(w.focus, 0, 4096);
+    let lo = DVec3::new(45.0, 0.0, -1.0);
+    let hi = DVec3::new(55.0, 2.0, 1.0);
+    let keys = w.terrain.columns_under(lo, hi, 0.0);
+    let there = |w: &VoxelWorld| keys.iter().filter(|k| w.terrain.columns.contains_key(k)).count();
+    let ready = |w: &VoxelWorld| keys.iter().filter(|k| w.column_ready(**k)).count();
+    assert!(keys.len() > 30 && there(&w) == 0, "{} columns, {} loaded", keys.len(), there(&w));
+    w.want_columns(lo, hi, 2.0);
+    w.step(FIXED_DT);
+    assert!(there(&w) == 0 && w.terrain.columns_waiting() > 0, "asked of the threads, {} made by the step", there(&w));
+    // (one of them dug before it is there: made in the step, dug once, and what its thread brings later leaves it as it is)
+    let at = w.terrain.origin + DVec3::new(f64::from(keys[0].0) + 0.5, 0.0, f64::from(keys[0].1) + 0.5) * 0.64;
+    let ground = w.terrain.ground_height_m(at.x, at.z);
+    let at = at.with_y(ground);
+    let dug = ModifyShape::Box { min: (at - 0.1).to_array(), max: (at + 0.1).to_array() };
+    w.apply_command(Command::ModifyVolume { shape: dug, op: ModifyOp::Remove, material: 0, only_materials: None, undo: UndoMode::None, targets: None });
+    let cells = |w: &VoxelWorld| w.terrain.columns[&keys[0]].volume.solid_count;
+    let (left, made) = (cells(&w), w.terrain.made_at_once);
+    assert!(made > 0 && w.terrain.ground_height_m(at.x, at.z) < ground - 0.05, "{made} made, dug from {ground} to {}", w.terrain.ground_height_m(at.x, at.z));
+    let mut steps = 1;
+    while ready(&w) < keys.len() && steps < 110 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        w.step(FIXED_DT);
+        steps += 1;
+    }
+    println!("{} columns there after {steps} steps, {made} made for the command", ready(&w));
+    assert_eq!((ready(&w), w.terrain.made_at_once, cells(&w)), (keys.len(), made, left), "after {steps} steps: there, none more made in a step, the hole as it was");
+    for _ in 0..1200 {
+        w.step(FIXED_DT);
+    }
+    assert_eq!(there(&w), 0, "no longer wanted");
 }

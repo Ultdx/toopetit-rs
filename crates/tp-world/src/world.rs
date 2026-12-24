@@ -359,6 +359,8 @@ pub struct VoxelWorld {
     pub(crate) felling: Vec<ObjectId>,
     /// The top of the generated relief over each column a moving body was over (`stream_pins`).
     pin_tops: FxHashMap<(i32, i32), f64>,
+    /// The columns a game wants loaded, until which step ([`Self::want_columns`]).
+    columns_wanted: FxHashMap<(i32, i32), u64>,
     /// The pieces cut off in the pass under way, whose bodies wait for its end (`cut_resting.rs`).
     pub(crate) bodies_to_make: Option<Vec<crate::cut_resting::BodyToMake>>,
     /// The cuts worked out beside the steps (`cuts_beside`).
@@ -504,6 +506,7 @@ impl VoxelWorld {
             spawn_group_seq: 1,
             felling: Vec::new(),
             pin_tops: FxHashMap::default(),
+            columns_wanted: FxHashMap::default(),
             bodies_to_make: None,
             cuts_shared: Vec::new(),
             next_vehicle_id: 1,
@@ -1374,6 +1377,22 @@ impl VoxelWorld {
         let out = self.pins_of(&mut tops);
         self.pin_tops = tops;
         out
+    }
+
+    /// The terrain's columns under a box made by its threads, before those that are only seen, and kept `seconds`: where a game is about to act beyond what is loaded about its players
+    /// (a blow that reaches far, a shell in flight). Several boxes add up. No step waits for them: [`Self::column_ready`] tells when one is there. One that is not yet when a command
+    /// reaches it is made by that command, in its step, as ever (100 to 200 ms where trees grow; `TerrainStream::made_at_once` counts them), and what the threads bring later is left.
+    pub fn want_columns(&mut self, lo: DVec3, hi: DVec3, seconds: f64) {
+        let until = self.tick + (seconds.clamp(0.0, 60.0) * 60.0).ceil() as u64;
+        for k in self.terrain.columns_under(lo.min(hi), hi.max(lo), 0.0) {
+            let t = self.columns_wanted.entry(k).or_insert(until);
+            *t = until.max(*t);
+        }
+    }
+
+    /// Whether a column is loaded and its plants and trees are in the world.
+    pub fn column_ready(&self, key: (i32, i32)) -> bool {
+        self.terrain.columns.contains_key(&key) && self.scatter_of.contains_key(&key)
     }
 
     fn pins_of(
@@ -3248,13 +3267,16 @@ impl VoxelWorld {
             self.focus_points.clone()
         };
         let (pins, rides, under) = self.stream_pins();
-        let loads: FxHashSet<(i32, i32)> = if rides.is_empty() {
+        let now = self.tick;
+        self.columns_wanted.retain(|_, until| *until > now);
+        let wanted = &self.columns_wanted;
+        let loads: FxHashSet<(i32, i32)> = if rides.is_empty() && wanted.is_empty() {
             pins.clone()
         } else {
-            pins.iter().chain(rides.iter()).copied().collect()
+            pins.iter().chain(rides.iter()).chain(wanted.keys()).copied().collect()
         };
         let rides_only: FxHashSet<(i32, i32)> =
-            rides.iter().copied().filter(|k| !pins.contains(k)).collect();
+            rides.iter().copied().filter(|k| !pins.contains(k) && !wanted.contains_key(k)).collect();
         self.terrain.update_stream(
             &points,
             &loads,

@@ -7639,3 +7639,11 @@ so on. It leaned there over one who did not move, and struck them as they steppe
 The mean that lights the ground just revealed (above) was not reached beside the body itself: at an outline the image of one frame was kept, for its subpixel weights, and at a scaled image the ground
 a turning body uncovers is all outline. Beside something that moves it takes the mean there too: on a figure that turns, at 67 %, 4.9 to 7.3 levels of grain at the end of the turn, 1.9 to 2.5 now;
 no cost told (0.45 ms), nothing trails elsewhere (walking among plants, by the sea).
+
+## Columns asked for ahead of a blow
+
+A blow that reaches farther than what is loaded about its players had its columns made by its own commands, in their steps: 110 to 208 ms each where trees grow, the plants of a column made with it,
+for twenty steps in a row. A game now asks for them as the gesture begins (`want_columns`, a box and for how long, from its rules too): the terrain's threads make them before those that are only
+seen, they are kept for that long though nobody is near, and no step waits. `column_ready` tells when one is there with its plants; one that is not when a command reaches it is made in the step
+as before, `made_at_once` counts them, and what a thread brings later leaves it as it is.
+Test: `columns_wanted_ahead_come_from_the_threads` (64 columns 50 m away, there after 7 steps, one of them dug while on its way).
