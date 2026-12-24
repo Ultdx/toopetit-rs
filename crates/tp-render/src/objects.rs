@@ -644,7 +644,24 @@ impl ObjectTreeEntry {
         let ox = bx as i32 * 16;
         let oy = by as i32 * 16;
         let oz = bz as i32 * 16;
-        // (a regional object's neighbour not sampled yet: the brick's own border cell, never air: no seam along its bricks)
+        // (a regional object's neighbour not here: left coarse, nothing in it to be split, or not sampled yet. Its cells are asked of the generator, which tells most
+        // neighbours whole: the brick's own border cell in their place, a surface that stops at the top of its brick was lit from the side, a line along it)
+        let told: [std::cell::Cell<Option<i16>>; 27] = Default::default();
+        let given = |r: &RegionalEntry, dx: i32, dy: i32, dz: i32| {
+            let cell = [ox + dx, oy + dy, oz + dz];
+            let at = cell.map(|c| (c << k) + ((1 << k) >> 1));
+            if at.iter().zip(self.dims).any(|(&c, d)| !(0..d).contains(&c)) {
+                return None;
+            }
+            let beside = &told[((dx >> 4) + 1 + 3 * ((dy >> 4) + 1) + 9 * ((dz >> 4) + 1)) as usize];
+            let whole = beside.get().unwrap_or_else(|| {
+                let lo = IVec3::from_array(cell.map(|c| (c >> 4) << (4 + k)));
+                let c = r.generator.classify(lo, (lo + (16 << k)).min(IVec3::from_array(self.dims)));
+                beside.set(Some(c));
+                c
+            });
+            Some(if whole >= 0 { whole as u8 } else { r.generator.at(at[0], at[1], at[2]) })
+        };
         let unknown = |x: i32, y: i32, z: i32| {
             self.regional.as_deref().is_some_and(|r| {
                 x < 0 || y < 0 || z < 0 || !r.has(k, BrickKey::new((x >> 4) as u32, (y >> 4) as u32, (z >> 4) as u32))
@@ -657,6 +674,10 @@ impl ObjectTreeEntry {
                 if (0..16).contains(&dx) && (0..16).contains(&dy) && (0..16).contains(&dz) || !unknown(x, y, z) {
                     return self.shown(k, self.cell_at(k, x, y, z)) != 0;
                 }
+                if let Some(m) = self.regional.as_deref().and_then(|r| given(r, dx, dy, dz)) {
+                    return self.shown(k, m) != 0;
+                }
+                // (past the object: as if it went on, another often stands against it)
                 cells[(dx.clamp(0, 15) + 16 * dy.clamp(0, 15) + 256 * dz.clamp(0, 15)) as usize] != 0
             },
             0xff,
@@ -3696,6 +3717,60 @@ mod regional_tests {
         let id = e.find(&store, 0, key).expect("still drawn");
         assert!(store.kind[id] < 0, "drawn again as air");
         assert_eq!(store.bricks[&id], before, "drawn again as the sampler gives it");
+    }
+
+    /// A long slope in low steps, its fine bricks beside others left coarse (empty ones above all): each brick lit as if everything were here,
+    /// whatever was sampled before it.
+    #[test]
+    fn a_regional_brick_is_lit_alike_beside_one_not_here() {
+        struct Slope;
+        fn height(x: i32) -> i32 {
+            232 - x / 32 * 8
+        }
+        impl VoxelGenerator for Slope {
+            fn at(&self, x: i32, y: i32, _z: i32) -> u8 {
+                (y < height(x)) as u8
+            }
+            fn classify(&self, lo: IVec3, hi: IVec3) -> i16 {
+                if lo.y >= height(lo.x) { 0 } else if hi.y <= height(hi.x - 1) { 1 } else { -1 }
+            }
+        }
+        let dims = [768, 240, 768];
+        let palette = Palette::new();
+        let mut store = BrickTree::new(0, IVec3::ONE, IVec3::ZERO);
+        let mut e = ObjectTreeEntry::prepare_regional("slope".into(), Arc::new(Slope), dims, [0.0; 3], DQuat::IDENTITY, None, 1).unwrap();
+        e.install(&mut store, &palette);
+        e.select(&mut store, [100.0, 400.0, 100.0], 0.006, 0.0, &palette, None);
+        let (mut seen, mut beside) = (0, 0);
+        for k in 0..=e.r_level {
+            let n = 1u32 << (e.r_level - k);
+            for key in (0..n).flat_map(|x| (0..n).flat_map(move |y| (0..n).map(move |z| BrickKey::new(x, y, z)))) {
+                let Some(id) = e.find(&store, k, key).filter(|id| store.kind[*id] < 0) else { continue };
+                let Some(lit) = store.normals.get(&id) else { continue };
+                let from = key.coords().map(|c| c as i32 * 16);
+                let cells = &store.bricks[&id];
+                let centre = |c: i32| (c << k) + ((1 << k) >> 1);
+                let whole = brick_normals(
+                    cells,
+                    |x, y, z| {
+                        let at = [from[0] + x, from[1] + y, from[2] + z].map(centre);
+                        if at.iter().zip(dims).all(|(&c, d)| (0..d).contains(&c)) {
+                            return Slope.at(at[0], at[1], at[2]) != 0;
+                        }
+                        cells[(x.clamp(0, 15) + 16 * y.clamp(0, 15) + 256 * z.clamp(0, 15)) as usize] != 0
+                    },
+                    0xff,
+                    None,
+                    None,
+                    None,
+                );
+                assert!(lit[..] == whole[..], "level {k}, brick {:?} lit otherwise than with all its neighbours", key.coords());
+                seen += 1;
+                let over = BrickKey::new(key.bx(), key.by() + 1, key.bz());
+                beside += usize::from((from[1] + 16) << k < dims[1] as i32 && !e.regional.as_deref().unwrap().has(k, over));
+            }
+        }
+        assert!(seen > 100 && beside > 10, "{seen} bricks looked at, {beside} under one that is not here");
     }
 
     /// A keep of `test-castle` drawn as a regional object: its root sampled at load and nothing else, its nodes asked of the samplers
