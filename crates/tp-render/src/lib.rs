@@ -43,6 +43,7 @@ pub mod skins;
 pub mod basins;
 pub mod splashes;
 pub mod styles;
+pub mod surface_queue;
 pub mod surfaces;
 pub mod terrain_edits;
 pub mod terrain_gen;

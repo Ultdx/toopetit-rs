@@ -4052,6 +4052,59 @@ mod tests {
         println!("share of the image changed: {walked:.3?} by 7.5 cm walked, {turned:.3?} by a degree turned");
     }
 
+    /// A small object that moves is drawn by its smooth surface at once, however many bricks of the land wait for theirs as one goes on: taken among them in no order, some of its own
+    /// were square for seconds, another run none.
+    #[test]
+    fn a_small_object_is_smooth_while_the_land_comes() {
+        let Some(ctx) = GpuContext::for_tests() else { return };
+        let target = OffscreenTarget::new(&ctx.device, 640, 360);
+        let mut renderer = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
+        let source = FsAssetSource::new(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes")));
+        let loaded = load_scene("test-landscape", &source).expect("load scene");
+        let mut cam = renderer.load_scene(&ctx, &loaded).expect("renderer load_scene");
+        assert!(renderer.options.smooth_surface, "a scene drawn smooth");
+        renderer.warm_up(&ctx, &cam, target.width, target.height, 16).expect("warm_up");
+        let mut ball = tp_voxel::SparseVolume::new(tp_math::IVec3::splat(40));
+        for (x, y, z) in (0..40).flat_map(|x| (0..40).flat_map(move |y| (0..40).map(move |z| (x, y, z)))) {
+            if [x, y, z].iter().map(|v| (v - 20) * (v - 20)).sum::<i32>() < 19 * 19 {
+                ball.set(x, y, z, 1);
+            }
+        }
+        let way = [cam.yaw.sin(), -cam.yaw.cos()];
+        let (mut waits, mut land) = (Vec::new(), 0);
+        for f in 0..180 {
+            // (12 m/s, the ball 1.5 m ahead)
+            (cam.eye[0], cam.eye[2]) = (cam.eye[0] + 0.2 * way[0], cam.eye[2] + 0.2 * way[1]);
+            let at = [cam.eye[0] + 1.5 * way[0] - 0.2, cam.eye[1] - 0.6, cam.eye[2] + 1.5 * way[1] - 0.2];
+            if f == 60 {
+                assert!(renderer.upsert_object_volume("ball".into(), ball.clone(), at, [0.0, 0.0, 0.0, 1.0], Some(true)));
+            } else if f > 60 {
+                renderer.sync_object_pose("ball", at, [0.0, 0.0, 0.0, 1.0]);
+            }
+            renderer.render_frame(&ctx, &cam, &target.view, target.width, target.height, f as f32 / 60.0).expect("render_frame");
+            let _ = ctx.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+            if let Some(d) = std::env::var_os("TP_PICTURES").filter(|_| f > 60 && f % 10 == 5) {
+                target.save_png(&ctx, &PathBuf::from(d).join(format!("ball-{f:03}.png"))).unwrap();
+            }
+            let tree = &renderer.tree_lod;
+            land = land.max(tree.surface_rows.len());
+            let mut rows = Vec::new();
+            let mut stack: Vec<usize> = renderer.objects.entries.iter().filter(|e| e.id == "ball").map(|e| e.root).collect();
+            while let Some(id) = stack.pop() {
+                match tree.store.child[id] {
+                    0 => rows.extend(tree.tree_rows.get(&id)),
+                    c => stack.extend(c as usize..c as usize + 8),
+                }
+            }
+            if f >= 60 {
+                waits.push((rows.len(), rows.iter().filter(|r| tree.surface_rows.waits(**r)).count()));
+            }
+        }
+        println!("the ball's bricks, and those of them still square, image by image: {waits:?}; {land} bricks waiting at the most");
+        assert!(waits[119].0 >= 8 && land > 128, "a ball, and a land that comes: {land}");
+        assert!(waits.iter().all(|w| w.1 == 0), "{waits:?}");
+    }
+
     /// The lighting of the matters seen close is there at the end of the load (made at the first image, it held the game for two seconds), and not made
     /// where a scene asks for none.
     #[test]

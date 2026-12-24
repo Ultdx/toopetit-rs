@@ -1197,7 +1197,7 @@ pub struct RenderTreeLod {
 
     pub normal_jobs: Vec<BrickGpuJob>,
     pub ao_jobs: Vec<BrickGpuJob>,
-    pub surface_rows: FxHashSet<u32>,
+    pub surface_rows: crate::surface_queue::SurfaceQueue,
     pub pending_normals: FxHashMap<usize, Vec<u8>>,
     /// World-space AABBs `[min_x, min_y, min_z, max_x, max_y, max_z]` (metres) of newly refined
     /// terrain nodes for incremental sun shadow map tile retracing (O.4 / O.6).
@@ -1369,7 +1369,7 @@ impl RenderTreeLod {
             roots_dirty: true,
             normal_jobs: Vec::new(),
             ao_jobs: Vec::new(),
-            surface_rows: FxHashSet::default(),
+            surface_rows: Default::default(),
             pending_normals: FxHashMap::default(),
             sun_dirty_boxes: Vec::new(),
             version: 1,
@@ -2855,7 +2855,7 @@ impl RenderTreeLod {
             if !resident || self.store.kind[id] <= 0 || !self.appearance.cells.contains_key(&b) {
                 retired.push(id);
                 atlas.release_row(row);
-                self.surface_rows.remove(&row);
+                self.surface_rows.remove(row);
                 if resident {
                     self.store.dirty.insert(id);
                 }
@@ -2915,7 +2915,7 @@ impl RenderTreeLod {
                 self.appearance.refresh.insert(b);
                 continue;
             }
-            self.surface_rows.insert(row);
+            self.surface_rows.insert(row, false);
         }
     }
 
@@ -2934,7 +2934,7 @@ impl RenderTreeLod {
             self.normal_groups.remove(&id);
             if let Some(row) = self.tree_rows.remove(&id) {
                 atlas.release_row(row);
-                self.surface_rows.remove(&row);
+                self.surface_rows.remove(row);
             }
             // (its number may be another node's by now, freed and given again in the rounds of a warm-up: that one's normals wait here. Freed, it
             // left `modified`; there again, it has arrived)
@@ -3026,7 +3026,8 @@ impl RenderTreeLod {
                         self.trace.bare += u64::from(!self.gpu_normal_ids.contains(&id) && self.terrain.as_ref().is_some_and(|rt| rt.node_coords.contains_key(&id)));
                         atlas.stage_normals(row, None, cover);
                     }
-                    self.surface_rows.insert(row);
+                    let land = self.terrain.as_ref().is_some_and(|rt| rt.node_coords.contains_key(&id));
+                    self.surface_rows.insert(row, !land);
                     self.sent.push_back(id);
 
                     // Queue GPU contact AO for terrain levels 0 and 1, and mark dirty box for sun shadow retracing.
@@ -3078,7 +3079,7 @@ impl RenderTreeLod {
             } else if let Some(row) = self.tree_rows.remove(&id) {
                 self.normal_groups.remove(&id);
                 atlas.release_row(row);
-                self.surface_rows.remove(&row);
+                self.surface_rows.remove(row);
                 self.pending_normals.remove(&id);
             }
         }

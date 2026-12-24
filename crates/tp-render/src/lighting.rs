@@ -2249,7 +2249,7 @@ impl LightingSystem {
                         },
                         wgpu::Extent3d { width: 512, height: 1, depth_or_array_layers: 1 },
                     );
-                    tree_lod.surface_rows.insert(j.row);
+                    tree_lod.surface_rows.insert(j.row, false);
                 }
             }
         }
@@ -2261,15 +2261,7 @@ impl LightingSystem {
             128
         };
         if smooth_surface && !tree_lod.surface_rows.is_empty() {
-            let rows: Vec<u32> = tree_lod
-                .surface_rows
-                .iter()
-                .copied()
-                .take(surface_cap)
-                .collect();
-            for &r in &rows {
-                tree_lod.surface_rows.remove(&r);
-            }
+            let rows = tree_lod.surface_rows.take(surface_cap);
             let mut buf = vec![0i32; 4 + SURFACE_JOBS_MAX];
             buf[0] = rows.len() as i32;
             for (i, &r) in rows.iter().enumerate() {
