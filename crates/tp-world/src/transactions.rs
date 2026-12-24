@@ -118,6 +118,7 @@ pub struct TransactionEntry {
     pub slice: Option<Box<crate::cut_body::SliceUndo>>,
     /// Objects put down together, or taken out.
     pub objects: Option<Box<ObjectsEdit>>,
+    /// What it holds: given to [`TransactionLog::push`], what its objects do; its deltas are counted there.
     pub bytes: usize,
 }
 
@@ -201,7 +202,7 @@ impl TransactionLog {
     }
 
     pub fn push(&mut self, mut entry: TransactionEntry) {
-        entry.bytes = entry
+        entry.bytes += entry
             .deltas
             .iter()
             .map(|d| d.before.approx_bytes() + d.after.approx_bytes() + 40)
@@ -219,7 +220,8 @@ impl TransactionLog {
         }
         self.total_bytes += entry.bytes;
         self.undo_stack.push_back(entry);
-        while self.undo_stack.len() > MAX_TRANSACTIONS || self.total_bytes > MAX_LOG_BYTES {
+        // (the last one is kept whatever it holds, as the oracle's)
+        while self.undo_stack.len() > MAX_TRANSACTIONS || (self.total_bytes > MAX_LOG_BYTES && self.undo_stack.len() > 1) {
             if let Some(old) = self.undo_stack.pop_front() {
                 self.authors.remove(&old.id);
                 self.total_bytes = self.total_bytes.saturating_sub(old.bytes);

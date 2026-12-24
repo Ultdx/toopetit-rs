@@ -172,3 +172,47 @@ fn what_an_object_bore_stays_when_it_is_put_back_at_once() {
     let [low, high, pot] = heights(&w, on_it);
     assert!(low < 0.1 && high < 0.3 && pot < 0.1, "the crates {low:.2} and {high:.2} m over the ground, the pot {pot:.2}");
 }
+
+/// A volume of `side` bricks a side, each of its bricks its own cells (one brick's, shared).
+fn detailed(side: u32) -> SparseVolume {
+    let mut brick = tp_voxel::Brick::new_filled(1);
+    brick.set(3, 3, 3, 2);
+    let mut v = SparseVolume::new(IVec3::splat(side as i32 * 16));
+    for i in 0..side * side * side {
+        v.insert_brick(tp_voxel::BrickKey::new(i % side, i / side % side, i / side / side), brick.clone(), 4096);
+    }
+    v
+}
+
+#[test]
+fn the_log_holds_as_many_objects_taken_out_as_it_says() {
+    let mut w = VoxelWorld::new_empty(tp_voxel::Palette::new());
+    let held = |w: &VoxelWorld| -> usize {
+        w.transactions.undo_stack.iter().filter_map(|e| e.objects.as_ref()).flat_map(|o| &o.gone).map(|o| o.volume.bricks.len() * tp_voxel::BRICK_CELLS).sum()
+    };
+    let most = tp_world::transactions::MAX_LOG_BYTES;
+    // (40 of 4 MB)
+    for k in 0..40 {
+        let id = w.add_object("thing", Mode::Static, detailed(10), DVec3::X * 2.0 * f64::from(k), DQuat::IDENTITY);
+        w.apply_command(Command::RemoveObject { object: id, undo: UndoMode::Live });
+    }
+    let (n, bytes) = (w.transactions.undo_stack.len(), held(&w));
+    println!("{n} edits kept, {} MB of objects, {} MB told", bytes >> 20, w.transactions.total_bytes >> 20);
+    assert!(bytes <= most && bytes > most / 2, "{} MB held of {} MB at most", bytes >> 20, most >> 20);
+    assert!((bytes..bytes + 1024 * n).contains(&w.transactions.total_bytes), "{} told, {bytes} held", w.transactions.total_bytes);
+    // (undone and done again, told as before)
+    for _ in 0..5 {
+        assert!(matches!(w.apply_command(Command::Undo { mode: UndoMode::Live }), CommandOutcome::Undone(_)));
+    }
+    assert!((held(&w)..held(&w) + 1024 * n).contains(&w.transactions.total_bytes));
+    for _ in 0..5 {
+        assert!(matches!(w.apply_command(Command::Redo), CommandOutcome::Redone(_)));
+    }
+    assert!((held(&w)..held(&w) + 1024 * n).contains(&w.transactions.total_bytes) && held(&w) == bytes);
+    // (one larger than the log: it alone is kept, and comes back)
+    let id = w.add_object("great", Mode::Static, detailed(26), DVec3::ZERO, DQuat::IDENTITY);
+    w.apply_command(Command::RemoveObject { object: id, undo: UndoMode::Live });
+    assert_eq!(w.transactions.undo_stack.len(), 1);
+    assert!(matches!(w.apply_command(Command::Undo { mode: UndoMode::Live }), CommandOutcome::Undone(_)));
+    assert!(w.objects.values().any(|o| o.name == "great"));
+}

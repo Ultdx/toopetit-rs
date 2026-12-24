@@ -7852,3 +7852,8 @@ What a server holds for each client is bounded wherever it waits: 4 MB of its fr
 
 A client that is not let in reads why from the close itself where its transport carries it (`Connection::closed_for`; QUIC does), whichever of the answer and the close it hears first
 (`a_client_not_let_in_reads_why_on_quic`).
+
+## The undo log counts the objects it holds
+
+An object taken out is kept whole for its undo, and the log told 128 bytes of each: its bound of 64 MB let 64 objects through whatever their size. What they hold is counted now, and the oldest edits
+go past the bound. The last edit is kept whatever it holds, as in the oracle: alone over the bound, it could not be undone (`the_log_holds_as_many_objects_taken_out_as_it_says`: of 40 objects of 4 MB, 16 are kept, 62 MB, where all 40 were, 156 MB).
