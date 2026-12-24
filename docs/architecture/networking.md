@@ -178,10 +178,10 @@ at every state. The terrain's changed bricks go every `bricks_every` states (4: 
 A save is the world's **difference from its scene**, as records by key (`WorldSaver`'s table), in one SQLite file a world
 (`<name>.tpw`, WAL, deflated, written by a thread of its own: `open_world`; `MemoryStore` for the tests). The world is made from its scene,
 given to `NetServer::start`, then loaded: what the save changes reaches the clients as any change. Only the records that changed are
-written again, those just read among them: they count as written, under their keys. A column's edits go by a mark
-(`TerrainColumn::edits_mark`) that stays theirs while it leaves and comes back, an object at rest by its cells' revision and where they are, to 0.1 mm of
-what was written (the physics keeps a place in single precision, about an origin that moves); one that moves is always written. A record this version would write otherwise, an older one's with a field
-less, is written again by the next save, once. A save its store could not write (a full disk) is told at the next (`WorldSaver::trouble`), which writes all of the world again; nothing is written in between, so that
+written again; what was just read counts as written, under its key. What tells a change: a column's edits by a mark (`TerrainColumn::edits_mark`) that stays
+theirs while it leaves and comes back; an object at rest by its cells' revision and by where they are, 0.1 mm away from what was written at most (the
+physics keeps a place in single precision, about an origin that moves). An object awake is always written. A record this version would write otherwise, an
+older one's with a field less, is written again by the next save, once. A save its store could not write (a full disk) is told at the next (`WorldSaver::trouble`), which writes all of the world again; nothing is written in between, so that
 the file holds the world of one moment. The last save, as a game closes, is tried twice, then told.
 
 | State of `VoxelWorld` | A mirror | One who comes after | A save |
