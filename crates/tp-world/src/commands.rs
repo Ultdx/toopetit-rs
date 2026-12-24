@@ -24,6 +24,12 @@ pub enum ModifyShape {
         half_width_m: f64,
         half_thickness_m: f64,
     },
+    /// A box turned any way: `half_extents` (m) each side of its centre along its own axes, `rotation` theirs (a quaternion, x, y, z, w). Two laid end to end leave no cell between them.
+    Slab {
+        center: [f64; 3],
+        half_extents: [f64; 3],
+        rotation: [f64; 4],
+    },
 }
 
 /// Operation for `modify-volume/v1`.

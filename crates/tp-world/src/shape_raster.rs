@@ -9,7 +9,7 @@ use glam::{DQuat, DVec3, IVec3};
 use tp_voxel::VOXEL as VOXEL_SIZE_M;
 
 use crate::commands::ModifyShape;
-use crate::transactions::shape_contains;
+use crate::transactions::{SLAB_NEAR, shape_contains, slab_axes};
 
 /// Half the diagonal of the box of a brick's cell centres (m).
 const BRICK_RADIUS_M: f64 = 7.5 * VOXEL_SIZE_M * 1.732_050_807_568_877_2;
@@ -34,6 +34,8 @@ pub struct ShapeRaster<'a> {
 enum Kind {
     Ball { center: DVec3, r: f64 },
     Slabs { lo: DVec3, hi: DVec3 },
+    /// A box turned: no further from its centre than `half` along each of its `axes`.
+    Turned { center: DVec3, axes: [DVec3; 3], half: DVec3 },
     /// Across `n` (a unit, or zero: a ball) no further than `t`, around it no further than `w`.
     Disc { center: DVec3, n: DVec3, w: f64, t: f64 },
 }
@@ -117,6 +119,11 @@ impl<'a> ShapeRaster<'a> {
                 w: half_width_m.abs(),
                 t: half_thickness_m,
             },
+            ModifyShape::Slab { center, half_extents, rotation } => Kind::Turned {
+                center: DVec3::from_array(center),
+                axes: slab_axes(rotation),
+                half: DVec3::from_array(half_extents).abs() + SLAB_NEAR,
+            },
         };
         let axes = [DVec3::X, DVec3::Y, DVec3::Z].map(|a| rotation * a * VOXEL_SIZE_M);
         let u = axes[0];
@@ -128,7 +135,7 @@ impl<'a> ShapeRaster<'a> {
                 let a = along.length_squared();
                 if un.abs() > 1e-9 && a > 1e-12 { Rows::Disc { un, along, inv: 1.0 / a } } else { Rows::Any }
             }
-            Kind::Slabs { .. } => Rows::Any,
+            Kind::Slabs { .. } | Kind::Turned { .. } => Rows::Any,
         };
         let (lo, hi) = crate::transactions::shape_world_aabb(shape);
         let far = origin.abs().max_element().max(lo.abs().max_element()).max(hi.abs().max_element());
@@ -173,6 +180,13 @@ impl<'a> ShapeRaster<'a> {
                 let mut s = (f64::NEG_INFINITY, f64::INFINITY);
                 for i in 0..3 {
                     s = both(s, between(p[i], u[i], lo[i] - grow, hi[i] + grow)?)?;
+                }
+                Some(s)
+            }
+            Kind::Turned { center, axes, half } => {
+                let (d, mut s) = (p - center, (f64::NEG_INFINITY, f64::INFINITY));
+                for (a, h) in axes.iter().zip(half.to_array()) {
+                    s = both(s, between(d.dot(*a), u.dot(*a), -h - grow, h + grow)?)?;
                 }
                 Some(s)
             }
@@ -304,6 +318,10 @@ impl<'a> ShapeRaster<'a> {
                 return false;
             }
         }
+        if let Kind::Turned { center, axes, half: side } = self.kind {
+            let reach = |a: DVec3| -> f64 { (0..3).map(|i| half[i] * self.axes[i].dot(a).abs()).sum() };
+            return axes.iter().zip(side.to_array()).all(|(&a, h)| (p - center).dot(a).abs() <= h + reach(a) + self.slack);
+        }
         self.line(p, DVec3::ZERO, round).is_some()
     }
 }
@@ -318,7 +336,7 @@ mod tests {
         let mut rng = tp_math::Mulberry32::new(7);
         let mut r = |a: f64, b: f64| a + (b - a) * rng.next_f64();
         let (mut held, mut wholes, mut aligned) = (0u32, 0, 0);
-        for round in 0..800 {
+        for round in 0..1200 {
             let far = if round % 3 == 0 { 40_000.0 } else { 0.0 };
             let origin = DVec3::new(r(-1.0, 1.0) + far, r(-1.0, 1.0), r(-1.0, 1.0) - far);
             // (each shape turned one time in two)
@@ -329,7 +347,12 @@ mod tests {
                 if round % 5 == 0 { (p * 200.0).round() / 200.0 } else { p }
             };
             let c = near(&mut r);
-            let shape = match round % 4 {
+            let shape = match if round < 800 { round % 4 } else { 4 } {
+                // (turned as the volume one time in three: a cell right on its face)
+                4 => {
+                    let q = if round % 3 == 0 { rotation } else { DQuat::from_euler(glam::EulerRot::XYZ, r(-3.0, 3.0), r(-3.0, 3.0), r(-3.0, 3.0)) };
+                    ModifyShape::Slab { center: c.to_array(), half_extents: [0; 3].map(|_| (r(0.0, 0.4) * 200.0).round() / 200.0), rotation: q.to_array() }
+                }
                 0 => ModifyShape::Sphere { center: c.to_array(), radius_m: (r(0.0, 0.4) * 200.0).round() / 200.0 },
                 1 => ModifyShape::Box { min: c.to_array(), max: near(&mut r).to_array() },
                 2 => ModifyShape::Blade { center: c.to_array(), normal: [r(-1.0, 1.0), r(-1.0, 1.0), r(-1.0, 1.0)], half_width_m: r(0.0, 0.5), half_thickness_m: r(0.0, 0.1) },
@@ -365,6 +388,62 @@ mod tests {
             }
         }
         assert!(held > 100_000 && wholes > 100 && aligned > 80, "{held} cells, {wholes} whole bricks, {aligned} boxes along the axes");
+    }
+
+    /// The passages a game digs aslant, on the level or down a slope: their cells are those whose centre is in the box, and two laid end to end leave none between them.
+    #[test]
+    fn slabs_end_to_end_leave_no_cell_between_them() {
+        use glam::EulerRot::YXZ;
+        for (turn, slope) in [0.0f64, 22.5, 45.0, 90.0].into_iter().flat_map(|t| [0.0f64, 30.0].map(|s| (t, s))) {
+            let q = DQuat::from_euler(YXZ, turn.to_radians(), slope.to_radians(), 0.0);
+            // (their common face through the centre of a cell)
+            let (at, half) = (DVec3::splat(0.645), DVec3::new(0.3, 0.25, 0.1));
+            let slab = |k: f64, half: DVec3| ModifyShape::Slab { center: (at + q * DVec3::new(0.0, 0.0, k)).to_array(), half_extents: half.to_array(), rotation: q.to_array() };
+            let (one, two, whole) = (slab(-0.1, half), slab(0.1, half), slab(0.0, DVec3::new(0.3, 0.25, 0.2)));
+            let [a, b, all] = [&one, &two, &whole].map(|s| ShapeRaster::new(s, DVec3::ZERO, DQuat::IDENTITY));
+            let (mut n, mut twice) = (0, 0);
+            for y in 0..130 {
+                for z in 0..130 {
+                    let [a, b, all] = [&a, &b, &all].map(|s| s.row(0, 129, y, z).map_or(0..0, |(a, b)| a..b + 1));
+                    for x in 0..130 {
+                        let p = q.conjugate() * ((DVec3::new(f64::from(x), f64::from(y), f64::from(z)) + 0.5) * VOXEL_SIZE_M - at);
+                        let deep = (p.abs() - DVec3::new(0.3, 0.25, 0.2)).max_element();
+                        assert!(deep.abs() < 1e-7 || (deep < 0.0) == all.contains(&x), "{turn}° {slope}°: cell {x} {y} {z}, {deep} m out");
+                        assert_eq!(a.contains(&x) || b.contains(&x), all.contains(&x), "{turn}° {slope}°: cell {x} {y} {z} between them");
+                        n += u32::from(all.contains(&x));
+                        twice += u32::from(a.contains(&x) && b.contains(&x));
+                    }
+                }
+            }
+            assert!((110_000..=130_000).contains(&n) && twice > 0, "{turn}° {slope}°: {n} cells, {twice} on the face they share");
+        }
+    }
+
+    /// No cell of a shape is out of the box around it, which is no larger than it needs.
+    #[test]
+    fn the_box_around_a_shape_holds_it_closely() {
+        let mut rng = tp_math::Mulberry32::new(11);
+        let mut r = |a: f64, b: f64| a + (b - a) * rng.next_f64();
+        for round in 0..60 {
+            let (center, way) = ([0.64; 3], [r(-1.0, 1.0), r(-1.0, 1.0), r(-1.0, 1.0)]);
+            let shape = match round % 3 {
+                // (as thick as it is wide: a cylinder's corners)
+                0 => ModifyShape::Blade { center, normal: way, half_width_m: 0.25, half_thickness_m: 0.25 },
+                1 => ModifyShape::Blade { center, normal: way, half_width_m: 0.5, half_thickness_m: 0.03 },
+                _ => ModifyShape::Slab { center, half_extents: [0.4, 0.1, 0.2], rotation: DQuat::from_euler(glam::EulerRot::XYZ, way[0] * 3.0, way[1] * 3.0, way[2] * 3.0).to_array() },
+            };
+            let (lo, hi) = crate::transactions::shape_world_aabb(&shape);
+            let (mut a, mut b) = (DVec3::INFINITY, DVec3::NEG_INFINITY);
+            for i in 0..128 * 128 * 128 {
+                let p = (DVec3::new(f64::from(i & 127), f64::from((i >> 7) & 127), f64::from(i >> 14)) + 0.5) * VOXEL_SIZE_M;
+                if shape_contains(&shape, p) {
+                    (a, b) = (a.min(p), b.max(p));
+                }
+            }
+            assert!(a.cmpge(lo).all() && b.cmple(hi).all(), "round {round}: cells {a} to {b} out of {lo} to {hi}, {shape:?}");
+            // (a thin one's edge holds few cells' centres: a hand's breadth)
+            assert!((a - lo).max_element() < 0.06 && (hi - b).max_element() < 0.06, "round {round}: cells {a} to {b} in {lo} to {hi}, {shape:?}");
+        }
     }
 
     #[test]

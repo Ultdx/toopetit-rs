@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 
-use glam::{DVec3, IVec3};
+use glam::{DQuat, DVec3, IVec3};
 use tp_physics::ObjectId;
 use tp_voxel::{BRICK_CELLS, Brick, BrickKey, SparseVolume, VOXEL as VOXEL_SIZE_M};
 
@@ -264,17 +264,27 @@ pub fn shape_world_aabb(shape: &ModifyShape) -> (DVec3, DVec3) {
             let b = DVec3::from_array(max);
             (a.min(b), a.max(b))
         }
-        ModifyShape::Blade {
-            center,
-            half_width_m,
-            half_thickness_m,
-            ..
-        } => {
+        ModifyShape::Blade { center, normal, half_width_m, half_thickness_m } => {
+            // (a cylinder turned: its half thickness along its axis, its disc as it is seen from each side)
+            let (c, n) = (DVec3::from_array(center), DVec3::from_array(normal).normalize_or_zero());
+            let r = half_thickness_m.abs() * n.abs() + half_width_m.abs() * (1.0 - n * n).max(DVec3::ZERO).map(f64::sqrt) + SLAB_NEAR;
+            (c - r, c + r)
+        }
+        ModifyShape::Slab { center, half_extents, rotation } => {
             let c = DVec3::from_array(center);
-            let r = DVec3::splat(half_width_m.max(half_thickness_m).abs());
+            let r = slab_axes(rotation).iter().zip(half_extents).map(|(a, h)| a.abs() * h.abs()).sum::<DVec3>() + SLAB_NEAR;
             (c - r, c + r)
         }
     }
+}
+
+/// A cell whose centre is this near a face of a slab (m) is in it: right on the face two of them share, the arithmetic could leave it out of both.
+pub(crate) const SLAB_NEAR: f64 = 1e-9;
+
+/// The axes of a slab in the world, each a unit.
+pub(crate) fn slab_axes(rotation: [f64; 4]) -> [DVec3; 3] {
+    let q = DQuat::from_array(rotation).normalize();
+    [DVec3::X, DVec3::Y, DVec3::Z].map(|a| q * a)
 }
 
 /// Point containment test in world metres for [`ModifyShape`].
@@ -304,6 +314,10 @@ pub fn shape_contains(shape: &ModifyShape, p: DVec3) -> bool {
             }
             let perp2 = (d - n * d.dot(n)).length_squared();
             perp2 <= half_width_m * half_width_m
+        }
+        ModifyShape::Slab { center, half_extents, rotation } => {
+            let d = p - DVec3::from_array(center);
+            slab_axes(rotation).iter().zip(half_extents).all(|(a, h)| d.dot(*a).abs() <= h.abs() + SLAB_NEAR)
         }
     }
 }

@@ -9,7 +9,7 @@ use tp_world::model_actors::Stance;
 use crate::codec::{Read, Reader, Writer};
 
 /// Bumped by any change of the frames, the sections or their contents.
-pub const PROTOCOL_VERSION: u32 = 7;
+pub const PROTOCOL_VERSION: u32 = 8;
 
 /// A character's stance off the ground in three bytes: where it is, the way out of its wall (turns of 1/255, 255: none), how far it is over its
 /// ledge (1/254, 255: none).

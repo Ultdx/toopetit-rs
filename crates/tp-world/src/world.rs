@@ -2408,7 +2408,7 @@ impl VoxelWorld {
             obj.removed.extend(taken.into_cells());
             if let Some(kind) = hit_kind.filter(|_| op == ModifyOp::Remove && self.model_actors.part_of.contains_key(&oid)) {
                 let pt = match shape {
-                    ModifyShape::Sphere { center, .. } | ModifyShape::Blade { center, .. } => center,
+                    ModifyShape::Sphere { center, .. } | ModifyShape::Blade { center, .. } | ModifyShape::Slab { center, .. } => center,
                     ModifyShape::Box { min, max } => [(min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5, (min[2] + max[2]) * 0.5],
                 };
                 let q = [rot.x, rot.y, rot.z, rot.w];
@@ -2495,6 +2495,7 @@ impl VoxelWorld {
                 ModifyShape::Sphere { radius_m, .. } => 4.2 * radius_m.abs().powi(3),
                 ModifyShape::Blade { half_width_m, half_thickness_m, .. } => 6.3 * half_width_m * half_width_m * half_thickness_m.abs(),
                 ModifyShape::Box { .. } => (whi - wlo).element_product(),
+                ModifyShape::Slab { half_extents: [x, y, z], .. } => 8.0 * (x * y * z).abs(),
             } * 1e6;
             for (&key, (n, parts, taken, base)) in keys.iter().zip(self.terrain.each_column(&keys, cells, cut)) {
                 deltas.extend(parts.into_iter().map(|d| crate::transactions::BrickDelta { base, ..d }));

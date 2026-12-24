@@ -274,6 +274,12 @@ fn write_command_inner(w: &mut Writer, c: &Command, refs: &dyn Fn(ObjectId) -> O
                     w.f64(*half_width_m);
                     w.f64(*half_thickness_m);
                 }
+                ModifyShape::Slab { center, half_extents, rotation } => {
+                    w.u8(3);
+                    write_arr3(w, *center);
+                    write_arr3(w, *half_extents);
+                    rotation.iter().for_each(|&x| w.f64(x));
+                }
             }
             w.u8(match op {
                 ModifyOp::Remove => 0,
@@ -588,6 +594,7 @@ pub fn read_command(r: &mut Reader, names: &dyn WireNames) -> Read<Option<Comman
                 0 => ModifyShape::Sphere { center: r.place()?.to_array(), radius_m: r.f64()? },
                 1 => ModifyShape::Box { min: r.place()?.to_array(), max: r.place()?.to_array() },
                 2 => ModifyShape::Blade { center: r.place()?.to_array(), normal: read_arr3(r)?, half_width_m: r.f64()?, half_thickness_m: r.f64()? },
+                3 => ModifyShape::Slab { center: r.place()?.to_array(), half_extents: read_arr3(r)?, rotation: [r.f64()?, r.f64()?, r.f64()?, r.f64()?] },
                 _ => return Err(FrameError("modify shape")),
             };
             let op = match r.u8()? {
@@ -757,5 +764,36 @@ mod tests {
         assert_eq!(local_name("player__3/hips", "__3"), "player/hips");
         assert_eq!(local_name("player__31", "__3"), "player__31");
         assert_eq!(local_name("player__2/hips", "__3"), "player__2/hips");
+    }
+
+    /// A cut's shape reaches its server as it was given: the cells it takes are read from its numbers on both sides.
+    #[test]
+    fn a_cuts_shape_comes_whole() {
+        struct Nothing;
+        impl WireNames for Nothing {
+            fn object(&self, _: &ObjRef) -> Option<ObjectId> {
+                None
+            }
+            fn made(&self, name: &str) -> String {
+                name.into()
+            }
+            fn named(&self, name: &str) -> String {
+                name.into()
+            }
+        }
+        let rotation = DQuat::from_euler(glam::EulerRot::YXZ, 0.7, -0.4, 0.1).to_array();
+        for shape in [
+            ModifyShape::Sphere { center: [1.0, 2.0, 3.0], radius_m: 0.3 },
+            ModifyShape::Box { min: [1.0, 2.0, 3.0], max: [1.1, 2.2, 3.3] },
+            ModifyShape::Blade { center: [1.0, 2.0, 3.0], normal: [0.6, 0.0, 0.8], half_width_m: 2.0, half_thickness_m: 0.01 },
+            ModifyShape::Slab { center: [1.0, 2.0, 3.0], half_extents: [1.0, 0.05, 1.3], rotation },
+        ] {
+            let c = Command::ModifyVolume { shape, op: ModifyOp::Remove, material: 0, only_materials: Some(vec![3, 4]), undo: UndoMode::None, targets: None };
+            let mut w = Writer::new();
+            assert!(write_command(&mut w, &c, &|_| None));
+            let mut r = Reader::new(&w.buf);
+            let Ok(Some(Command::ModifyVolume { shape: read, only_materials, .. })) = read_command(&mut r, &Nothing) else { panic!("{shape:?} not read") };
+            assert!(read == shape && only_materials == Some(vec![3, 4]) && r.at_end(), "{shape:?} read as {read:?}");
+        }
     }
 }
