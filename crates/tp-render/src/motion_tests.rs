@@ -444,3 +444,22 @@ fn a_scene_of_objects_alone_keeps_its_light_from_one_image_to_the_next() {
     println!("its light traced whole {:?} ms, kept {:?} ms; {off:.2} of 255 apart", whole.1, kept.1);
     assert!(off < 2.0, "{off} apart from the one traced whole");
 }
+
+/// A scene's haze is seen: the pass that draws it ran, and read it where it was not written.
+#[test]
+fn a_haze_is_seen() {
+    let Some(ctx) = GpuContext::for_tests() else { return };
+    let target = OffscreenTarget::new(&ctx.device, 320, 180);
+    let camera = Camera::look_at([0.3, 0.2, 2.6], [0.0; 3], 53.130104);
+    let [clear, hazy] = [0.0, 0.05].map(|haze| {
+        let mut renderer = objects_alone(&ctx, &target, haze);
+        (renderer.options.volumetric, renderer.options.haze) = (true, true);
+        for frame in 0..24 {
+            renderer.render_frame(&ctx, &camera, &target.view, 320, 180, frame as f32 / 60.0).unwrap();
+        }
+        target.read_rgba8(&ctx).unwrap()
+    });
+    let off = clear.iter().zip(&hazy).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>() / clear.len() as f64;
+    println!("{off:.2} of 255 apart with the haze and without");
+    assert!(off > 1.0, "the haze does not show: {off}");
+}

@@ -237,6 +237,8 @@ pub struct RenderOptions {
     pub grid_bounce: f32,
     pub contact_ao: f32,
     pub volumetric: bool,
+    /// The scene's `haze` in that light: off, for no scene to change its look unasked.
+    pub haze: bool,
     pub volumetric_range: f32,
     pub volumetric_steps: u32,
     pub surfaces: bool,
@@ -348,6 +350,7 @@ impl Default for RenderOptions {
             grid_bounce: 1.0,
             contact_ao: 1.0,
             volumetric: false,
+            haze: false,
             volumetric_range: 96.0,
             volumetric_steps: 8,
             surfaces: true,
@@ -2194,8 +2197,8 @@ impl VoxelRenderer {
         p.image = [1.0, if self.env.indoor { 0.12 } else { 0.03 }, 1.0, 1.0];
         // (y: 1, or over 1.5 the word of the regions' map in the objects' slots + 2: `regionOf`)
         p.looks_on = [1.0, self.objects.regions_at().map_or(1.0, |h| 2.0 + h as f32), 1.0, self.options.clear_plants.map_or(0.0, |c| c.told())];
-        p.atmosphere = [self.env.fog_height, self.env.fog_falloff, self.env.fog_height_density, self.env.haze];
-        p.scattering = [self.env.scatter, self.env.scatter_g, 0.0, self.objects.unseen_nodes as f32];
+        p.atmosphere = [self.env.fog_height, self.env.fog_falloff, self.env.fog_height_density, 0.0];
+        p.scattering = [self.env.scatter, self.env.scatter_g, if self.options.haze { self.env.haze } else { 0.0 }, self.objects.unseen_nodes as f32];
         p.extras = [
             0.25, // polished reflections cutoff roughness (`planner.ts:1436`)
             1.0,
@@ -2884,7 +2887,7 @@ impl VoxelRenderer {
             );
         }
 
-        // Pass 9: Volumetric sunlight rays (when enabled or scene has haze > 0).
+        // Pass 9: Volumetric sunlight rays (when enabled and scene has haze > 0): in the height fog, and in the haze where it is asked for.
         if self.options.volumetric && self.env.haze > 0.0 && !self.env.indoor {
             let scene_view = self.scene_tex.create_view(&Default::default());
             self.lighting.encode_volume(
