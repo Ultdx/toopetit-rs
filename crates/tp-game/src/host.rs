@@ -1218,6 +1218,8 @@ impl Running {
             self.frames.tell("making", self.gpu.renderer.tree_lod.terrain.as_ref().filter(|_| stats.generated_nodes > 0).map_or(0.0, |t| t.gpu_gen.card_ms));
             self.frames.tell("most", self.gpu.renderer.tree_lod.most_parents.min(999) as f64);
             self.frames.tell("queue", self.gpu.renderer.tree_lod.coarse_left() as f64);
+            // (the bricks still square, whose smooth surface is to be fitted)
+            self.frames.tell("square", self.gpu.renderer.tree_lod.surface_rows.len() as f64);
             // (what the card's allocator holds and has asked for, MB, once a second: a report walks its blocks)
             if self.frames.on() && stats.frame % 60 == 0 {
                 if let Some(r) = self.gpu.ctx.device.generate_allocator_report() {
