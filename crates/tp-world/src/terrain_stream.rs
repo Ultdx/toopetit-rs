@@ -3431,7 +3431,7 @@ impl TerrainStream {
 
     /// A server's edited bricks of column `key` put in this mirror: written in it when it is loaded (drawn, read by the static matter,
     /// its edits), else kept for when it comes ([`Self::stored`]) and drawn now.
-    pub fn apply_remote_bricks(&mut self, key: (i32, i32), bricks: Vec<StoredBrick>) {
+    pub fn apply_remote_bricks(&mut self, key: (i32, i32), bricks: Vec<StoredBrick>, _tick: u64) {
         if bricks.is_empty() {
             return;
         }

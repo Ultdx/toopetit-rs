@@ -254,7 +254,7 @@ impl VoxelWorld {
             lo = lo.min(at);
             hi = hi.max(at + 1);
         }
-        self.terrain.apply_remote_bricks(key, bricks);
+        self.terrain.apply_remote_bricks(key, bricks, self.tick);
         if lo.x <= hi.x {
             let (a, b) = (o + lo.as_dvec3() * 0.16, o + hi.as_dvec3() * 0.16);
             let mid = (a + b) * 0.5;
