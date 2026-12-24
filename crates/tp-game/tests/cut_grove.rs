@@ -162,6 +162,28 @@ impl Grove {
         told
     }
 
+    /// The image in view `mode` as the hierarchy of the objects' boxes gives it, then told by tile; and how many objects a tile has, the share of the tiles without. Taken once
+    /// nothing comes any more from one image to the next.
+    fn by_tile_and_not(&mut self, mode: i32) -> ([Vec<u8>; 2], (f64, f64)) {
+        self.r.options.view_mode = mode;
+        for _ in 0..40 {
+            let mut told = (0.0, 0.0);
+            let [a, b, again] = [false, true, false].map(|on| {
+                self.r.options.tile_objects = on;
+                self.still();
+                if on {
+                    let (_, pairs, alone, _) = self.r.tile_objects_told();
+                    told = (pairs, alone);
+                }
+                self.target.read_rgba8(&self.ctx).unwrap()
+            });
+            if a == again {
+                return ([a, b], told);
+            }
+        }
+        panic!("never the same image twice");
+    }
+
     /// An image of the world as it stands.
     fn still(&mut self) {
         self.r.render_frame(&self.ctx, &self.cam, &self.target.view, self.target.width, self.target.height, self.w.time_s as f32).expect("render_frame");
@@ -236,7 +258,7 @@ fn a_cut_grove_is_never_shown_in_large_cells() {
     assert!(least > 0.98 && most < 1.02, "a plant cut again is shown once: {least} to {most} of its cells");
 }
 
-/// The objects a tile's rays look at are told by the nodes of their trees: the image is the one the hierarchy of their boxes gives, to the pixel.
+/// The objects a tile's rays look at are told by the nodes of their trees: the image is the one the hierarchy of their boxes gives, nothing of it further than there.
 #[test]
 fn the_objects_told_by_tile_make_the_same_image() {
     let Some(mut g) = Grove::new(640, 360) else { return };
@@ -259,35 +281,36 @@ fn the_objects_told_by_tile_make_the_same_image() {
     ];
     let mut worst = 0;
     for (name, eye, at) in views {
-        g.cam = Camera::look_at(eye.to_array(), at.to_array(), 60.0);
-        for _ in 0..80 {
-            g.image();
-        }
-        // (which object each pixel shows and how fine, then its normal)
-        for mode in [3, 4] {
-            g.r.options.view_mode = mode;
-            let off = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a != b).count();
-            // (a finer brick may still come from one image to the next: once none does)
-            let (mut other, mut same) = (0, usize::MAX);
-            for _ in 0..40 {
-                let seen = [false, true, false].map(|on| {
-                    g.r.options.tile_objects = on;
-                    g.still();
-                    g.target.read_rgba8(&g.ctx).unwrap()
-                });
-                (other, same) = (off(&seen[0], &seen[1]), off(&seen[0], &seen[2]));
-                if same == 0 {
-                    break;
-                }
+        // How far each pixel's matter is: those where it is further told by tile, then those of them that still are from the same eye a fifth of a millimetre aside, then from the next.
+        // (a ray looks into an object from where the tile says it begins, not from the eye: where it grazes a cell's edge, the last bit tells which side it falls. An eye aside, and
+        // another ray does; an object the tile had missed would be missed from all of them)
+        let mut further: Vec<usize> = Vec::new();
+        for nudge in 0..6 {
+            let aside = DVec3::new(2e-4, -1.3e-4, 0.7e-4) * f64::from(nudge);
+            g.cam = Camera::look_at((eye + aside).to_array(), (at + aside).to_array(), 60.0);
+            g.r.options.view_mode = 0;
+            for _ in 0..if nudge == 0 { 80 } else { 4 } {
+                g.image();
             }
-            let (_, pairs, alone, _) = g.r.tile_objects_told();
-            println!("{name}, view {mode}: {other} pixels differ, {same} from one image to the next; {pairs:.1} objects a tile, {alone:.2} of the tiles without");
-            assert_eq!(same, 0, "the same image twice");
+            let far = |p: &[u8]| i64::from(p[0]) | i64::from(p[1]) << 8 | i64::from(p[2]) << 16;
+            let (seen, told) = g.by_tile_and_not(9);
+            // (3 mm: one cell to the next, seen along its face, is as much as the ray's own steps)
+            let here: Vec<usize> = (0..640 * 360).filter(|k| far(&seen[1][4 * k..]) > far(&seen[0][4 * k..]) + 30).collect();
+            println!("{name}, eye {nudge}: {} pixels further; {:.1} objects a tile, {:.2} of the tiles without", here.len(), told.0, told.1);
+            further = if nudge == 0 { here } else { further.into_iter().filter(|k| here.contains(k)).collect() };
+            if further.is_empty() {
+                break;
+            }
+        }
+        assert!(further.is_empty(), "{name}: always further at {:?}", further.iter().map(|k| (k % 640, k / 640)).collect::<Vec<_>>());
+        // Which object each pixel shows and how fine, then its normal: a few pixels may be another's, a cell two pieces of a plant share where it was cut, as far for both.
+        for mode in [3, 4] {
+            let (seen, _) = g.by_tile_and_not(mode);
+            let other = seen[0].chunks(4).zip(seen[1].chunks(4)).filter(|(a, b)| a != b).count();
+            println!("{name}, view {mode}: {other} pixels differ");
             worst = worst.max(other);
         }
         g.r.options.view_mode = 0;
     }
-    // (a ray looks into an object from where the tile says it begins, not from the eye: where it grazes a cell's edge, the last bit tells which side it falls. One pixel here
-    // and there, of 230,000; an object a tile had missed would be a patch of them)
-    assert!(worst <= 8, "{worst} pixels that differ");
+    assert!(worst <= 23, "{worst} pixels that differ, over one in ten thousand");
 }

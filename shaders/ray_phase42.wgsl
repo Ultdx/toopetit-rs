@@ -2166,6 +2166,8 @@ fn lit(position: vec4f) -> FrameOut {
   // View 7: the steps of the lighting rays alone (the frame drawn as usual, its cache kept), read back the same way.
   if (P.view == 7) { let n = min(treeSteps - viewSteps, 65535); frame.color = vec4f(f32(n & 255) / 255.0, f32(n >> 8u) / 255.0, 0.0, 1.0); }
   if (P.view == 6 || (STEP_KINDS && P.view >= 20)) { let n = min(treeSteps, 65535); frame.color = vec4f(f32(n & 255) / 255.0, f32(n >> 8u) / 255.0, select(0.0, f32(kindSteps) / f32(max(treeSteps, 1)) * select(1.0, 0.125, P.view >= 30 && P.view < 40), STEP_KINDS && P.view >= 20), 1.0); }
+  // View 9: how far the first hit is, exact (0.1 mm: red its low byte, blue its high one; all white: none).
+  if (P.view == 9) { let n = select(u32(min(hit.t, 1600.0) * 1e4), 0xffffffu, hit.id < 0); frame.color = vec4f(vec3f(vec3u(n, n >> 8u, n >> 16u) & vec3u(255u)) / 255.0, 1.0); }
   // Depth of the first hit in the particle pass's projection (WebGPU: 0 near … 1 far).
   
   return frame;
