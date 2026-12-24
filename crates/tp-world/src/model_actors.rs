@@ -988,6 +988,10 @@ impl ModelActor {
     pub(crate) fn goes_over(&self) -> bool {
         self.stance.cross.is_some() || self.footing.as_ref().is_some_and(|f| f.over.is_some())
     }
+    /// The leg it goes over something with first, while its feet do.
+    pub fn leads_with(&self) -> Option<u8> {
+        self.footing.as_ref()?.over.as_ref().map(|o| o.first as u8)
+    }
     /// Its feet put on the ground from now on, or left where its clips have them (a model whose legs are not found: always).
     pub fn set_footing(&mut self, on: bool) {
         if on != self.footing.is_some() {
@@ -1085,7 +1089,9 @@ impl ModelActor {
                 let p = drawn + q * ps.head(f.legs[i].foot, self.data.scale) - c.from;
                 DVec3::new(p.x * c.dir[0] + p.z * c.dir[1], p.y, p.x * c.dir[1] - p.z * c.dir[0])
             });
-            f.over = Some(Over { cross: c, first: usize::from(were[1].x < were[0].x), were, share: 0.0 });
+            // (as its server has it: seen to begin a step or two later, in the middle of its stride, the other leg was behind, and its feet were put down the other way round)
+            let first = c.first.map_or_else(|| usize::from(were[1].x < were[0].x), usize::from);
+            f.over = Some(Over { cross: c, first, were, share: 0.0 });
         }
         if let Some(o) = f.over.as_mut() {
             o.share = (o.share + if held.is_some() { dt / OVER_COMES } else { -dt / OVER_GOES }).clamp(0.0, 1.0);

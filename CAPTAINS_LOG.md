@@ -7872,3 +7872,11 @@ object removed whole had been seen to since; the ground dug or a table cut from 
   body where it was to the centimetre; all pass now, in two of two.
 - It was looked for because of a bush once found asleep over nothing, 1 piece of 99 cut in a wood. That one was not seen again: six woods cut, 248 pieces, none in the air, with this or without. Whether it was
   this is not known.
+
+## Another player goes over an obstacle with the same foot
+
+Which leg goes first over a low obstacle was found by each world for itself: the one behind as the crossing begins. Another client sees it begin a step or two later, in the middle of the stride, and could take the
+other one: the feet were put down the other way round, 7 cm from where they are on the player's own computer. The server tells it now, in the byte of the gesture (`write_cross`, protocol 7).
+The network's test had it so in a fast run by luck, a long delay between what comes and what is drawn: with the delay of a steady link, that of a game, it failed every time.
+Test: `a_clients_character_goes_over_a_low_obstacle_as_its_server_has_it`. With that delay: 6.7 cm off in two runs of two
+before, 0.0 cm now, the same in two.

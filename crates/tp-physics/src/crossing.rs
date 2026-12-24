@@ -50,6 +50,8 @@ pub struct Cross {
     /// Its pace (m/s), and how far it has come.
     pub pace: f64,
     pub gone: f64,
+    /// Which of its legs goes first, where it is told: by the server's world, whose stride it began in.
+    pub first: Option<u8>,
 }
 
 /// How far ahead it begins: the faster it goes, the farther (m, m a m/s), from and to (m). At a walk, a step before it.
@@ -181,7 +183,7 @@ fn before(w: &WalkerState, q: &mut impl WalkerQueries, dir: [f64; 2], pace: f64)
         let slower = 1.0 - high * by_pace(if t.gesture == Gesture::StepOver { SLOWER_OVER } else { SLOWER_ONTO }, pace);
         let pace = (pace * slower).max(PACES[0]).min(PACES[1] + PACES[2] * (face - r).max(0.0));
         (free && q.ray(w.position + DVec3::Y * (w.height - 0.1), DVec3::Y, up + 0.1, true).is_none())
-            .then_some(Cross { gesture: t.gesture, from: w.position, dir, face: middle, thick: thick.min(1.0), long, high, lands, pace, gone: 0.0 })
+            .then_some(Cross { gesture: t.gesture, from: w.position, dir, face: middle, thick: thick.min(1.0), long, high, lands, pace, gone: 0.0, first: None })
     })
 }
 

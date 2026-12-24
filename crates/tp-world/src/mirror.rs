@@ -325,7 +325,7 @@ impl VoxelWorld {
             ragdoll: a.ragdoll,
             riding: a.riding.clone(),
             grounded: a.body.as_ref().is_none_or(|b| b.state.grounded),
-            stance: a.stance,
+            stance: crate::model_actors::Stance { cross: a.stance.cross.map(|c| tp_physics::Cross { first: a.leads_with(), ..c }), ..a.stance },
             footing: a.footing.is_some(),
             capsule: a.capsule,
             from: a.from,

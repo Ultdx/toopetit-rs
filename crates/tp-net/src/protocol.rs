@@ -9,7 +9,7 @@ use tp_world::model_actors::Stance;
 use crate::codec::{Read, Reader, Writer};
 
 /// Bumped by any change of the frames, the sections or their contents.
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 
 /// A character's stance off the ground in three bytes: where it is, the way out of its wall (turns of 1/255, 255: none), how far it is over its
 /// ledge (1/254, 255: none).
@@ -38,9 +38,9 @@ pub fn stance_of([medium, wall, hoist]: [u8; 3], vy: f64) -> Option<Stance> {
 pub const CROSSING: u8 = 6;
 
 /// What a character goes over, told with each of its states while it does (22 to 30 bytes): where it began (mm), its way, the rest to the millimetre. How far it
-/// is, is told by where it is.
+/// is, is told by where it is. The leg that goes first is in the first byte (0: not known), over the gesture.
 pub fn write_cross(w: &mut Writer, c: &Cross) {
-    w.u8(u8::from(c.gesture == Gesture::StepOver));
+    w.u8(u8::from(c.gesture == Gesture::StepOver) | (c.first.map_or(0, |leg| leg + 1) << 1));
     c.from.to_array().iter().for_each(|v| w.svarint((v * 1000.0).round() as i64));
     w.f32(c.dir[0].atan2(c.dir[1]) as f32);
     [c.face, c.thick, c.long, c.high, c.lands, c.pace].iter().for_each(|v| w.svarint((v * 1000.0).round() as i64));
@@ -48,12 +48,15 @@ pub fn write_cross(w: &mut Writer, c: &Cross) {
 
 /// That told, by one whose feet are at `p`.
 pub fn read_cross(r: &mut Reader, p: [f64; 3]) -> Read<Cross> {
-    let gesture = if r.u8()? == 0 { Gesture::Stride } else { Gesture::StepOver };
+    let b = r.u8()?;
+    let gesture = if b & 1 == 0 { Gesture::Stride } else { Gesture::StepOver };
+    // (two legs: a third is no one's)
+    let first = (b >> 1).checked_sub(1).filter(|leg| *leg < 2);
     let mut m = || -> Read<f64> { Ok(r.svarint()? as f64 / 1000.0) };
     let from = DVec3::new(m()?, m()?, m()?);
     let (x, z) = f64::from(r.f32()?).sin_cos();
     let mut m = || -> Read<f64> { Ok(r.svarint()? as f64 / 1000.0) };
-    let mut c = Cross { gesture, from, dir: [x, z], face: m()?, thick: m()?, long: m()?, high: m()?, lands: m()?, pace: m()?, gone: 0.0 };
+    let mut c = Cross { gesture, from, dir: [x, z], face: m()?, thick: m()?, long: m()?, high: m()?, lands: m()?, pace: m()?, gone: 0.0, first };
     c.gone = ((p[0] - from.x) * x + (p[2] - from.z) * z).clamp(0.0, c.long);
     Ok(c)
 }
