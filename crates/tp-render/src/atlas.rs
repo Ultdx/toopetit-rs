@@ -51,27 +51,50 @@ impl BrickFormat {
     }
 }
 
+/// The low bit of each byte of a word.
+const LOW: u64 = 0x0101_0101_0101_0101;
+
+/// Which of eight cells are matter `m`: a bit each, the first cell's the lowest.
+#[inline]
+fn cells_of(word: u64, m: u8) -> u32 {
+    let other = word ^ (LOW * u64::from(m));
+    // (the high bit of each byte that is 0, no other's: nothing carries from one to the next)
+    let zero = !(((other & (LOW * 0x7f)) + LOW * 0x7f) | other | (LOW * 0x7f));
+    ((zero >> 7).wrapping_mul(0x0102_0408_1020_4080) >> 56) as u32
+}
+
+/// The 16 low bits of `x`, one in two.
+#[inline]
+fn one_in_two(mut x: u32) -> u32 {
+    x = (x | x << 8) & 0x00ff_00ff;
+    x = (x | x << 4) & 0x0f0f_0f0f;
+    x = (x | x << 2) & 0x3333_3333;
+    (x | x << 1) & 0x5555_5555
+}
+
 /// Inspect a `16³` brick and determine whether it fits in 1-bit (<= 2 materials),
 /// 2-bit (<= 4 materials), or 8-bit (> 4 materials) palette-compressed storage.
 pub fn brick_format(cells: &[u8; BRICK_CELLS]) -> BrickFormat {
-    let mut present = [false; 256];
     let mut seen = [0u8; 4];
     let mut seen_len = 0usize;
-    for &m in cells.iter() {
-        if present[m as usize] {
-            continue;
+    // (eight cells at a time: most hold nothing the brick has not shown already)
+    for eight in cells.as_chunks::<8>().0 {
+        let word = u64::from_le_bytes(*eight);
+        let mut left = seen[..seen_len].iter().fold(0xff, |left, &m| left & !cells_of(word, m));
+        while left != 0 {
+            let m = eight[left.trailing_zeros() as usize];
+            left &= !cells_of(word, m);
+            if seen_len >= 4 {
+                return BrickFormat {
+                    size: 8,
+                    palette: 0,
+                    seen: [0; 4],
+                    seen_len: 0,
+                };
+            }
+            seen[seen_len] = m;
+            seen_len += 1;
         }
-        present[m as usize] = true;
-        if seen_len >= 4 {
-            return BrickFormat {
-                size: 8,
-                palette: 0,
-                seen: [0; 4],
-                seen_len: 0,
-            };
-        }
-        seen[seen_len] = m;
-        seen_len += 1;
     }
     let mut palette = 0u32;
     for (k, &m) in seen[..seen_len].iter().enumerate() {
@@ -118,19 +141,24 @@ pub fn known_format(word: u32) -> BrickFormat {
 
 /// Pack a `16³` brick into `fmt.size * UNIT_WORDS` `u32` words (`1` = 1-bit, `2` = 2-bit).
 pub fn pack_brick_words(cells: &[u8; BRICK_CELLS], fmt: &BrickFormat) -> Vec<u32> {
-    let mut out = vec![0u32; fmt.size * UNIT_WORDS];
-    let mut lut = [0u32; 256];
-    for (k, &m) in fmt.seen[..fmt.seen_len].iter().enumerate() {
-        lut[m as usize] = k as u32;
-    }
+    let of = |eight: &[u8; 8], k: usize| if k < fmt.seen_len { cells_of(u64::from_le_bytes(*eight), fmt.seen[k]) } else { 0 };
+    let mut out = Vec::with_capacity(fmt.size * UNIT_WORDS);
     if fmt.size == 1 {
-        for (i, &m) in cells.iter().enumerate() {
-            out[i >> 5] |= lut[m as usize] << (i & 31);
+        for row in cells.as_chunks::<32>().0 {
+            out.push(row.as_chunks::<8>().0.iter().enumerate().fold(0, |w, (i, eight)| w | of(eight, 1) << (8 * i)));
         }
     } else {
-        for (i, &m) in cells.iter().enumerate() {
-            out[i >> 4] |= lut[m as usize] << ((i & 15) * 2);
+        for row in cells.as_chunks::<16>().0 {
+            let (mut low, mut high) = (0, 0);
+            for (i, eight) in row.as_chunks::<8>().0.iter().enumerate() {
+                let (one, two, three) = (of(eight, 1), of(eight, 2), of(eight, 3));
+                low |= (one | three) << (8 * i);
+                high |= (two | three) << (8 * i);
+            }
+            out.push(one_in_two(low) | one_in_two(high) << 1);
         }
+        // (a format of eight units holds whole cells: nothing of it is packed)
+        out.resize(fmt.size * UNIT_WORDS, 0);
     }
     out
 }
@@ -1036,6 +1064,59 @@ fn create_tex_2d_array(
 mod tests {
     use super::*;
     use crate::GpuContext;
+
+    /// Cell by cell, as the format is told: what [`brick_format`] and [`pack_brick_words`] give eight at a time.
+    fn plainly(cells: &[u8; BRICK_CELLS]) -> (BrickFormat, Vec<u32>) {
+        let mut seen: Vec<u8> = Vec::new();
+        for m in cells {
+            if !seen.contains(m) {
+                seen.push(*m);
+            }
+        }
+        if seen.len() > 4 {
+            return (BrickFormat { size: 8, palette: 0, seen: [0; 4], seen_len: 0 }, Vec::new());
+        }
+        let size = if seen.len() <= 2 { 1 } else { 2 };
+        let mut words = vec![0u32; size * UNIT_WORDS];
+        let (bits, a_word) = (size, 32 / size);
+        for (i, m) in cells.iter().enumerate() {
+            words[i / a_word] |= (seen.iter().position(|s| s == m).unwrap() as u32) << ((i % a_word) * bits);
+        }
+        let palette = seen.iter().enumerate().fold(0, |p, (k, &m)| p | u32::from(m) << (8 * k));
+        let mut four = [0u8; 4];
+        four[..seen.len()].copy_from_slice(&seen);
+        (BrickFormat { size, palette, seen: four, seen_len: seen.len() }, words)
+    }
+
+    #[test]
+    fn a_brick_is_packed_eight_cells_at_a_time_as_one_by_one() {
+        let mut x = 0x9e37_79b9u32;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x
+        };
+        for case in 0..600 {
+            let matters: Vec<u8> = match case % 6 {
+                0 => vec![0, 255, 128, 127],
+                1 => vec![0, 1],
+                2 => vec![1, 0, 2, 129],
+                _ => (0..1 + case % 7).map(|_| next() as u8).collect(),
+            };
+            // (one by one, by runs, or one matter with a cell of another)
+            let run = [1, 5, 37, 4095][case % 4];
+            let mut cells = [0u8; BRICK_CELLS];
+            for of in cells.chunks_mut(run) {
+                of.fill(matters[next() as usize % matters.len()]);
+            }
+            let (format, words) = plainly(&cells);
+            assert_eq!(brick_format(&cells), format, "case {case}");
+            if format.size < 8 {
+                assert_eq!(pack_brick_words(&cells, &format), words, "case {case}");
+            }
+        }
+    }
 
     #[test]
     fn full_pages_exclude_fragments_but_include_growth_and_releases() {
