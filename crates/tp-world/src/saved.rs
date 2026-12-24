@@ -192,6 +192,36 @@ pub struct ActorSave {
     pub limp: Option<Vec<f64>>,
 }
 
+/// The columns loaded with a saved world under its moving bodies, at most.
+const GROUND_MOST: usize = 48;
+
+impl VoxelWorld {
+    /// The ground under the bodies of a world just loaded, made now, its columns side by side, those of the bodies awake first; how many were missing. Asked of the
+    /// terrain's threads at the first step instead, it came a second later, and until then each contact read the relief it would be made from (sixteen steps of 76 to
+    /// 190 ms in a world where trees had been cut). Kept a few seconds, for the bodies to lie down on it; past [`GROUND_MOST`] columns, the others come as before.
+    pub fn load_ground_under_bodies(&mut self) -> usize {
+        if self.terrain.job_ro.is_none() {
+            return 0;
+        }
+        let bodies = self.objects.values().filter(|o| o.mode == Mode::Rigid);
+        let mut bodies: Vec<(bool, DVec3, DVec3)> = bodies
+            .filter_map(|o| self.physics.body_pose(o.body?).map(|b| (b.4, o.world_aabb())))
+            .map(|(asleep, (lo, hi))| (asleep, lo, hi))
+            .collect();
+        bodies.sort_by_key(|b| b.0);
+        let mut seen = FxHashSet::default();
+        let columns = bodies.iter().flat_map(|b| self.terrain.columns_under(b.1, b.2, 0.3));
+        let columns: Vec<(i32, i32)> = columns.filter(|k| seen.insert(*k)).take(GROUND_MOST).collect();
+        let missing = columns.iter().filter(|k| !self.terrain.columns.contains_key(k)).count();
+        for k in &columns {
+            let until = self.columns_wanted.entry(*k).or_insert(0);
+            *until = (*until).max(self.tick + 300);
+        }
+        self.terrain.ensure_columns(&columns, self.tick);
+        missing
+    }
+}
+
 impl VoxelWorld {
     /// Object `oid` as it is saved; `cells`: with its cells (of a regional one, its edited bricks).
     pub fn save_object(&self, oid: ObjectId, cells: bool) -> Option<ObjectSave> {

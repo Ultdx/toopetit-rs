@@ -365,7 +365,7 @@ pub struct VoxelWorld {
     /// The top of the generated relief over each column a moving body was over (`stream_pins`).
     pin_tops: FxHashMap<(i32, i32), f64>,
     /// The columns a game wants loaded, until which step ([`Self::want_columns`]).
-    columns_wanted: FxHashMap<(i32, i32), u64>,
+    pub(crate) columns_wanted: FxHashMap<(i32, i32), u64>,
     /// The pieces cut off in the pass under way, whose bodies wait for its end (`cut_resting.rs`).
     pub(crate) bodies_to_make: Option<Vec<crate::cut_resting::BodyToMake>>,
     /// The cuts worked out beside the steps (`cuts_beside`).
