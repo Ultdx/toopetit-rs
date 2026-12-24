@@ -310,7 +310,8 @@ A column that leaves keeps its edited bricks aside (`stored`) and itself as gene
 
 **A column that grows** (`fit`, `fit_up`, then `grow`) gains whole blocks of 64 voxels in the step that needs them. The matter known under it (`TerrainColumn::under`, no
 crater there) fills its layers without a generator. Four columns or fewer that need one take the step's own job, one after the other; more of them take `GROW_JOBS` (4) jobs
-side by side, made once and kept, a column always by the same one. `grown_by_job` and `grow_jobs_made` count them.
+side by side, made once and kept, a column always by the same one. `grown_by_job` and `grow_jobs_made` count them. Over its top a column gains air alone
+(`TerrainColumn::clear_over`): `column_extent` put that top over its relief, its displaced rock and the snow that lay. Under deeper snow its layers are generated.
 
 ## Fresh water a game gives (`LoadedScene::give_fresh_water`)
 

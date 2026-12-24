@@ -7959,3 +7959,10 @@ five a call, and dropped them: 75 to 199 ms a call in a mine, two calls of three
 left to the step's own job (four columns or fewer) or to four jobs kept beside it, a column always to the same one, so that its relief serves again. Measured on a loaded machine, two runs of
 two cuts over displaced ground: 26 jobs made before, 4 now, none by the second cut, which took 841 and 1,778 ms and takes 489 and 307; the first gains nothing. The four jobs hold 64 MB
 there.
+
+## A column grows upwards without its relief
+
+A column's top is put over its relief, its displaced rock included, with its headroom and the snow that lies (`column_extent`): what it gains over it is air. The step made its relief again
+to find that out. A lone column grown upwards had been measured at 461 ms in a mine; that its relief was the cost is a deduction, not a measure. The layers over the top are empty now where
+that is sure (`TerrainColumn::clear_over`): a terrain of blocks, and no deeper snow than when the column was made. `fit_up` (prints, water, snow) goes by `grow` too. Measured on a loaded
+machine, two runs: 100 columns made higher over displaced rock took 638 and 547 ms, and take 2.0 and 2.3 ms, cell for cell the same.

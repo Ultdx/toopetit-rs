@@ -97,3 +97,51 @@ fn the_jobs_of_a_cut_serve_the_next() {
     assert!(same > 1000 && dug > 0, "{same} bricks, {dug} of them in the crater");
     assert_eq!(w.terrain.grow_jobs_made, made, "no job made anew");
 }
+
+/// A hundred columns of scene `id` made under `snow` cm of snow, then grown upwards under `later` cm: how many bricks they gained, all what a job
+/// alone generates there, and how many of them hold matter.
+fn grown_upwards(id: &str, snow: i32, later: i32) -> Option<(VoxelWorld, usize, usize)> {
+    let (mut w, lo, _) = world(id, 3.0)?;
+    w.terrain.set_snow_depth(snow);
+    let corner = lo + DVec3::new(12.8, 0.0, 12.8);
+    let keys = w.terrain.columns_under(corner, corner + DVec3::new(6.0, 0.0, 6.0), 0.0);
+    assert!(keys.len() >= 100 && keys.iter().all(|k| !w.terrain.columns.contains_key(k)));
+    w.terrain.ensure_columns(&keys, 0);
+    let was: BTreeMap<_, _> = keys.iter().map(|k| (*k, w.terrain.columns[k].volume.dims.y)).collect();
+    let top = keys.iter().map(|k| w.terrain.columns[k].world_origin().y + f64::from(was[k]) * 0.01).fold(f64::MIN, f64::max);
+    w.terrain.set_snow_depth(later);
+    let t = Instant::now();
+    let grown = w.terrain.fit_up(corner, corner + DVec3::new(6.0, 0.0, 6.0), top + 0.5, 0);
+    println!("{id}, {snow} cm of snow then {later}: {} columns grew upwards in {:.1} ms, {} by a job", grown.len(), t.elapsed().as_secs_f64() * 1000.0, w.terrain.grown_by_job);
+    assert_eq!(grown.len(), keys.len());
+    let mut job = alone(&w);
+    let (mut bricks, mut held) = (0, 0);
+    for k in keys {
+        let c = &w.terrain.columns[&k];
+        let v = job.generate_column_part(k.0, k.1, c.y_min_cm + was[&k], c.volume.dims.y - was[&k]).unwrap();
+        for i in 0..v.dims.y as u32 {
+            let (key, up) = (BrickKey::new(i % 4, i / 16, i / 4 % 4), (was[&k] / 16) as u32);
+            let made = v.brick_data(key);
+            assert!(c.volume.brick_data(BrickKey::new(i % 4, i / 16 + up, i / 4 % 4)) == made, "{id}, {k:?}: brick {key:?}");
+            (bricks, held) = (bricks + 1, held + usize::from(made.iter().any(|&m| m != 0)));
+        }
+    }
+    Some((w, bricks, held))
+}
+
+#[test]
+fn layers_over_a_columns_top_are_air_without_a_job() {
+    for (id, snow) in [("test-rocks", 0), ("test-sea", 0), ("mountains", 40)] {
+        let Some((w, bricks, held)) = grown_upwards(id, snow, snow) else { return };
+        assert!(bricks >= 100 * 64 && held == 0, "{id}: {bricks} bricks, {held} with matter");
+        assert_eq!((w.terrain.grown_by_job, w.terrain.grow_jobs_made), (0, 0), "{id}");
+    }
+}
+
+/// Snow deeper than when a column was made may stand over its top: generated, as ever.
+#[test]
+fn deeper_snow_is_generated_over_a_columns_top() {
+    let Some((w, _, held)) = grown_upwards("mountains", 0, 200) else { return };
+    assert!(held > 0, "no snow over a top");
+    assert!(w.terrain.grown_by_job >= 100);
+}
