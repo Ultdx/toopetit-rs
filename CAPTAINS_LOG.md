@@ -7859,3 +7859,16 @@ A client that is not let in reads why from the close itself where its transport 
 An object taken out is kept whole for its undo, and the log told 128 bytes of each: its bound of 64 MB let 64 objects through whatever their size. What they hold is counted now, and the oldest edits
 go past the bound. The last edit is kept whatever it holds, as in the oracle: alone over the bound, it could not be undone (`the_log_holds_as_many_objects_taken_out_as_it_says`: of 40 objects of 4 MB, 16 are kept, 62 MB, where all 40 were, 156 MB).
 
+
+
+## A body asleep comes down when what is under it is taken
+
+Nothing here woke a body asleep as matter went from under it: the static matter is not Rapier's, which wakes what touches a collider that changes, and only bodies awake have their contacts with it looked at. An
+object removed whole had been seen to since; the ground dug or a table cut from under a body had not, and it stayed in the air.
+
+- **Those with a contact where matter was taken are woken** (`wake_on_the_taken`, from `check_supports`, through which every way of taking matter goes), their rest counted anew. A body put back asleep by a save
+  has no contact known: it is woken by its box.
+- Tests: `tests/asleep_undermined.rs` (the ground dug from under a body, a table cut from under it, a stand that falls with it; one beside a hole sleeps on). The first two failed in two runs of two before, the
+  body where it was to the centimetre; all pass now, in two of two.
+- It was looked for because of a bush once found asleep over nothing, 1 piece of 99 cut in a wood. That one was not seen again: six woods cut, 248 pieces, none in the air, with this or without. Whether it was
+  this is not known.

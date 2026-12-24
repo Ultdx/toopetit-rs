@@ -285,27 +285,32 @@ impl VoxelWorld {
         count > 0
     }
 
-    /// The bodies asleep on those of `regions`' objects that are no more woken: only awake are their contacts looked at, and they stayed up there.
-    fn wake_on_the_gone(&mut self, regions: &[SupportRegion]) {
-        let gone = regions.iter().filter(|r| matches!(r.support, RestsOn::Object(id) if !self.objects.contains_key(id)));
-        let gone: Vec<(DVec3, DVec3)> = gone.map(|r| (r.lo - BESIDE, r.hi + BESIDE)).collect();
-        if gone.is_empty() {
-            return;
-        }
+    /// The bodies asleep where matter was taken woken: only awake are their contacts looked at, and the static matter is not Rapier's, which wakes nothing as it changes. They
+    /// stayed up there, over the ground dug or the trunk cut from under them. Those a contact of which was there; any about it that has none known (put back asleep by a save), or whose
+    /// support is no more.
+    fn wake_on_the_taken(&mut self, regions: &[SupportRegion]) {
+        let taken = regions.iter().map(|r| (r.lo - BESIDE, r.hi + BESIDE, matches!(r.support, RestsOn::Object(id) if !self.objects.contains_key(id))));
+        let taken: Vec<(DVec3, DVec3, bool)> = taken.collect();
         let moving = self.objects.values().filter(|o| matches!(o.mode, Mode::Rigid | Mode::Soft));
         let on = moving.filter_map(|o| {
             let (h, (lo, hi)) = (o.body?, o.world_aabb());
-            gone.iter().any(|g| lo.cmple(g.1).all() && hi.cmpge(g.0).all()).then_some(h)
+            let touched = self.physics.contacts.last.get(&h).map(|l| l.samples.as_slice()).unwrap_or_default();
+            let within = |p: DVec3, t: &(DVec3, DVec3, bool)| p.cmpge(t.0).all() && p.cmple(t.1).all();
+            let lay = |t: &(DVec3, DVec3, bool)| t.2 || touched.is_empty() || touched.iter().any(|c| within(c.point, t));
+            taken.iter().any(|t| lo.cmple(t.1).all() && hi.cmpge(t.0).all() && lay(t)).then_some(h)
         });
         for h in on.collect::<Vec<_>>() {
-            self.physics.wake_jointed(h);
+            if self.physics.body_pose(h).is_some_and(|b| b.4) {
+                self.physics.wake_jointed(h);
+                // (its rest counted from now: still for long enough before, it slept again before it had begun to fall)
+                self.physics.hold_jointed_awake(h);
+            }
         }
     }
 
     /// The resting objects on the supports of `regions` (matter taken from them, world boxes) that no longer stand fall
     /// (`checkSupports`): each a rigid body, and what rests on it checked in turn (a stack falls together).
     pub fn check_supports(&mut self, mut regions: Vec<SupportRegion>) {
-        self.wake_on_the_gone(&regions);
         let mut released = true;
         while released {
             released = false;
@@ -338,6 +343,8 @@ impl VoxelWorld {
                 }
             }
         }
+        // (those that fell just now too)
+        self.wake_on_the_taken(&regions);
     }
 
     /// A resting object that lost its ground: a rigid body, its footprint forgotten (`release`).
