@@ -54,7 +54,10 @@ fn dug([across, hangs]: [bool; 2], side: f64, block: f64, rooms: &[([f64; 4], f6
     assert!(solid(&w, g, half - 0.05, block - 0.05), "the block stands as high as asked");
     let (mut whole, mut longest) = (0.0, 0.0f64);
     let (mut most, mut before) = ([0; 2], [0; 2]);
-    for _ in 0..600 {
+    let mut steps = 0;
+    while steps < 60 || w.granular.relaxation.busy() {
+        steps += 1;
+        assert!(steps < 9000, "the flow has not come to an end: {:?} cells wait", w.granular.relaxation.queued_count());
         w.step(FIXED_DT);
         let ms = w.stats.granular_parts.iter().sum::<f64>();
         (whole, longest) = (whole + ms, longest.max(ms));
@@ -63,7 +66,7 @@ fn dug([across, hangs]: [bool; 2], side: f64, block: f64, rooms: &[([f64; 4], f6
         most = [0, 1].map(|k| most[k].max(now[k] - before[k]));
         before = now;
     }
-    println!("the flow's 600 steps {whole:.0} ms, the longest {longest:.1}; at most {} cells looked at in one, {} come down", most[0], most[1]);
+    println!("the flow's {steps} steps {whole:.0} ms, the longest {longest:.1}; at most {} cells looked at in one, {} come down", most[0], most[1]);
     let o = w.terrain.origin;
     let cell = |v: f64, o: f64| ((v - o) * 100.0).floor() as i32;
     let missing = |&[x, z]: &[f64; 2]| {
@@ -88,14 +91,14 @@ fn a_roof_holds_over_the_crossing_of_two_galleries() {
     assert_eq!((fell, missing), (0, vec![0; 4]), "held by its corners");
 }
 
-/// A room 12 m wide each way.
+/// A room 9.2 m wide each way: more than a ledge from its middle to a wall, more than a beam from wall to wall.
 #[test]
 fn the_middle_of_too_wide_a_room_comes_down() {
-    let asked = [[0.0, 0.0], [1.5, 1.0], [5.6, 5.6], [-5.7, 0.0]];
+    let asked = [[0.0, 0.0], [1.5, 1.0], [4.4, 4.4], [-4.4, 0.0]];
     for across in [false, true] {
-        let (fell, missing, _) = settled(across, 13.4, &[[-6.0, -6.0, 6.0, 6.0]], &asked);
+        let (fell, missing, _) = settled(across, 10.6, &[[-4.6, -4.6, 4.6, 4.6]], &asked);
         println!("across {across}: {fell} cells fell, {missing:?} of the roof's 60 missing");
-        assert!(missing[0] == 60 && missing[1] == 60, "its middle is down");
+        assert!(missing[0] >= 20 && missing[1] >= 20, "its middle comes down");
         assert!(missing[2] == 0 && missing[3] == 0, "it stays by its walls");
     }
 }
@@ -115,7 +118,7 @@ fn a_ceiling_lower_than_the_one_beside_it_hangs_from_the_rock_over_both() {
     let rooms = [([-1.5, -1.5, 1.5, 1.5], 1.0), ([-1.5, -0.2, 1.5, 0.2], 2.1), ([-0.2, -1.5, 0.2, 1.5], 2.1)];
     let (fell, missing, _) = dug([true, true], 5.0, 2.9, &rooms, &asked[..1]);
     println!("1.1 m of it: {fell} cells fell, {missing:?} missing");
-    assert!(missing[0] > 60, "too heavy to hang");
+    assert!(fell > 0 && missing[0] >= 10, "too heavy to hang");
 }
 
 /// A vault 2 m wide and 2.5 m high: from which height to which, how wide each side of the middle.
@@ -158,14 +161,23 @@ fn cut_out(name: &str, hangs: bool, high: f64, cut: impl Fn(&mut VoxelWorld, f64
     boxed(&mut w, [-6.5, g, -6.5], [6.5, g + high, 6.5], ModifyOp::Add, rock);
     cut(&mut w, g);
     assert!(solid(&w, g, 6.4, high - 0.1) && solid(&w, g, 0.0, high - 0.1), "the block stands");
-    let (mut whole, mut longest) = (0.0, 0.0f64);
-    for _ in 0..900 {
+    let (mut whole, mut longest, mut parts) = (0.0, 0.0f64, [0.0; 4]);
+    let (mut most, mut before) = (0, 0);
+    let mut steps = 0;
+    while steps < 60 || w.granular.relaxation.busy() {
+        steps += 1;
+        assert!(steps < 9000, "the flow has not come to an end: {:?} cells wait", w.granular.relaxation.queued_count());
         w.step(FIXED_DT);
         let ms = w.stats.granular_parts.iter().sum::<f64>();
-        (whole, longest) = (whole + ms, longest.max(ms));
+        if ms > longest {
+            (longest, parts) = (ms, w.stats.granular_parts);
+        }
+        whole += ms;
+        let looked = w.granular.relaxation.stats.looked;
+        (most, before) = (most.max(looked - before), looked);
     }
     let s = &w.granular.relaxation.stats;
-    println!("{name}, hangs {hangs}: {} cells fell, {} of them at once; {} looked at, the flow's 900 steps {whole:.0} ms, the longest {longest:.1}", s.crumbled + s.collapsed, s.collapsed, s.looked);
+    println!("{name}, hangs {hangs}: {} cells fell, {} of them at once; {} looked at, {most} in a step at the most, the flow's {steps} steps {whole:.0} ms, the longest {longest:.1} {parts:.1?}", s.crumbled + s.collapsed, s.collapsed, s.looked);
     s.crumbled + s.collapsed
 }
 

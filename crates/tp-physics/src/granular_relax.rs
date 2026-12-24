@@ -27,6 +27,8 @@ pub const COLLAPSE_DEPTH: i32 = 256;
 const NEAR: i32 = 8;
 /// In a game's budget, the cells a check may write for one more of its count: a roof come down is a pass's work.
 const WRITTEN_A_CHECK: usize = 32;
+/// The same, the cells it may look at to find what holds a roof: under a wide one, a check looks at thousands.
+const LOOKED_A_CHECK: u64 = 16;
 /// Fewer cells than this: no block, crumbled as usual (`RUBBLE_LIMIT`).
 pub const RUBBLE_LIMIT: usize = 512;
 /// Reach of the relaxation around an edit from outside (`ZONE_MARGIN`, cells).
@@ -511,14 +513,14 @@ impl Granular {
                     let m = w.get(s, c.x, c.y, c.z);
                     let cohesive = !me.table.is_granular(m) && me.table.overhang[m as usize] > 0;
                     me.relaxation.stats.checks += 1;
-                    let before = me.relaxation.written;
+                    let (before, looked) = (me.relaxation.written, me.relaxation.stats.looked);
                     let moved = me.check(w, s, c.x, c.y, c.z, tick);
                     let written = me.relaxation.written - before;
                     if moved {
                         me.relaxation.stats.moved += 1;
                     }
                     let cost = if cohesive { if moved { 20 + written / WRITTEN_A_CHECK } else { 4 } } else { 1 };
-                    share = share.saturating_sub(cost);
+                    share = share.saturating_sub(cost + ((me.relaxation.stats.looked - looked) / LOOKED_A_CHECK) as usize);
                 }
                 if me.relaxation.queues[q][0].1.at.is_empty() {
                     me.relaxation.queues[q].remove(0);
