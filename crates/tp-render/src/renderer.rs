@@ -239,6 +239,8 @@ pub struct RenderOptions {
     pub volumetric: bool,
     /// The scene's `haze` in that light: off, for no scene to change its look unasked.
     pub haze: bool,
+    /// Metals and polished looks send back the whole of the sun's light and the lamps', three times what they do without it: off, as the haze.
+    pub whole_highlights: bool,
     pub volumetric_range: f32,
     pub volumetric_steps: u32,
     pub surfaces: bool,
@@ -351,6 +353,7 @@ impl Default for RenderOptions {
             contact_ao: 1.0,
             volumetric: false,
             haze: false,
+            whole_highlights: false,
             volumetric_range: 96.0,
             volumetric_steps: 8,
             surfaces: true,
@@ -2196,7 +2199,7 @@ impl VoxelRenderer {
 
         p.image = [1.0, if self.env.indoor { 0.12 } else { 0.03 }, 1.0, 1.0];
         // (y: 1, or over 1.5 the word of the regions' map in the objects' slots + 2: `regionOf`)
-        p.looks_on = [1.0, self.objects.regions_at().map_or(1.0, |h| 2.0 + h as f32), 1.0, self.options.clear_plants.map_or(0.0, |c| c.told())];
+        p.looks_on = [if self.options.whole_highlights { std::f32::consts::PI } else { 1.0 }, self.objects.regions_at().map_or(1.0, |h| 2.0 + h as f32), 1.0, self.options.clear_plants.map_or(0.0, |c| c.told())];
         p.atmosphere = [self.env.fog_height, self.env.fog_falloff, self.env.fog_height_density, 0.0];
         p.scattering = [self.env.scatter, self.env.scatter_g, if self.options.haze { self.env.haze } else { 0.0 }, self.objects.unseen_nodes as f32];
         p.extras = [

@@ -463,3 +463,54 @@ fn a_haze_is_seen() {
     println!("{off:.2} of 255 apart with the haze and without");
     assert!(off > 1.0, "the haze does not show: {off}");
 }
+
+/// What a metal that takes nothing sends back of the sun, over every direction, by the lighting's own `ggx`: near the whole of it, polished and seen from over it.
+#[test]
+fn a_metal_sends_the_sun_back_whole() {
+    let Some(ctx) = GpuContext::for_tests() else { return };
+    for shader in ["ray_phase42", "ray_phase42_toon"] {
+        let code = std::fs::read_to_string(ShaderLibrary::default_dir().join(format!("{shader}.wgsl"))).unwrap().replace('\r', "");
+        let from = code.find("fn ggx(").unwrap();
+        let own = &code[from..from + code[from..].find("\n}\n").unwrap() + 3];
+        let source = format!(
+            "struct Rows {{ looksOn: vec4f }};
+            @group(0) @binding(0) var<storage, read> P: Rows;
+            @group(0) @binding(1) var<storage, read_write> told: array<f32>;
+            {own}
+            @compute @workgroup_size(1) fn all(@builtin(global_invocation_id) id: vec3u) {{
+              let rough = 0.3 + 0.25 * f32(id.x); let l = vec3f(0.0, 1.0, 0.0); var sum = 0.0;
+              for (var i = 0; i < 128; i++) {{ for (var j = 0; j < 128; j++) {{
+                let y = (f32(i) + 0.5) / 128.0; let turn = 6.2831853 * (f32(j) + 0.5) / 128.0; let r = sqrt(1.0 - y * y);
+                sum += y * ggx(l, vec3f(r * cos(turn), y, r * sin(turn)), l, rough, vec3f(1.0)).x;
+              }} }}
+              told[id.x] = 2.0 * sum / (128.0 * 128.0);
+            }}"
+        );
+        let [now, whole] = [1.0f32, std::f32::consts::PI].map(|on| {
+            use wgpu::util::DeviceExt;
+            let device = &ctx.device;
+            let rows = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::bytes_of(&[on, 0.0, 0.0, 0.0]), usage: wgpu::BufferUsages::STORAGE });
+            let out = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
+            let back = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(source.as_str().into()) });
+            let pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: None, module: &module, entry_point: Some("all"), compilation_options: Default::default(), cache: None });
+            let entries = [wgpu::BindGroupEntry { binding: 0, resource: rows.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: out.as_entire_binding() }];
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipe.get_bind_group_layout(0), entries: &entries });
+            let mut enc = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&pipe);
+                pass.set_bind_group(0, &group, &[]);
+                pass.dispatch_workgroups(2, 1, 1);
+            }
+            enc.copy_buffer_to_buffer(&out, 0, &back, 0, 16);
+            ctx.queue.submit([enc.finish()]);
+            back.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+            device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).unwrap();
+            let told: [f32; 4] = *bytemuck::from_bytes(&back.slice(..).get_mapped_range());
+            told
+        });
+        println!("{shader}: of the sun over it, a metal of roughness 0.3 and 0.55 sends back {:.2?}; whole, {:.2?}", &now[..2], &whole[..2]);
+        assert!((0.9..1.02).contains(&whole[0]) && (0.7..1.02).contains(&whole[1]), "{whole:?}");
+    }
+}

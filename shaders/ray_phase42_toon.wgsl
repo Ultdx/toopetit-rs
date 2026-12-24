@@ -907,14 +907,14 @@ fn strongestLight(point: vec3f, n: vec3f) -> i32 {
   return best;
 }
 // The specular of a look (phase 20.2, options.specular): GGX of roughness r and reflectance f0 for light direction l seen from v
-// (its radiance times this; n·l in it), and the sky's by the split sum (Karis' fit of the environment's BRDF).
+// (its radiance times this; n·l in it, and P.looksOn.x: π where a light's colour is what a matt ground sends back of it, 1 a third of that), and the sky's by the split sum (Karis' fit of the environment's BRDF).
 fn ggx(n: vec3f, v: vec3f, l: vec3f, r: f32, f0: vec3f) -> vec3f {
   let nl = dot(n, l);
   if (nl <= 0.0) { return vec3f(0.0); }
   let hv = normalize(v + l); let nv = max(dot(n, v), 1e-3); let nh = max(dot(n, hv), 0.0); let vh = max(dot(v, hv), 0.0);
   let a = max(r * r, 0.002); let a2 = a * a; let d = nh * nh * (a2 - 1.0) + 1.0; let k = (r + 1.0) * (r + 1.0) * 0.125;
   let g = nl / (nl * (1.0 - k) + k) / (nv * (1.0 - k) + k);
-  return (f0 + (1.0 - f0) * pow(1.0 - vh, 5.0)) * (a2 / (3.14159265 * d * d) * g * 0.25);
+  return (f0 + (1.0 - f0) * pow(1.0 - vh, 5.0)) * (a2 / (3.14159265 * d * d) * g * 0.25 * P.looksOn.x);
 }
 fn envBrdf(f0: vec3f, r: f32, nv: f32) -> vec3f {
   let q = r * vec4f(-1.0, -0.0275, -0.572, 0.022) + vec4f(1.0, 0.0425, 1.04, -0.04);
