@@ -1456,6 +1456,9 @@ fn dspOver(c: vec3i, nd: vec4i, s: i32) -> f32 {
   let w = dspColumnAt(c.x, c.z); let p = (nd.yzw * 16 + c) * s + vec3i((s - 1) >> 1u);
   return f32(p.y) - dspRelief(dspReadAt(p, w, s), w.cut);
 }
+// The cosine between that normal and the way out of the cells about it under which the cells are believed: where the rules move the wall by
+// several voxels from one bed or block to the next, the surface is read across the step (displacement.rs: PLANE_TRUE).
+const PLANE_TRUE = 0.9;
 fn dspNormal(c: vec3i, nd: vec4i, s: i32) -> vec4f {
   let e = select(1, 2, s == 1);
   var g = vec3f(0.0); var own = 0.0;
@@ -2341,6 +2344,8 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
     var sum = vec3f(0.0); var relief = 0; var other = false;
     // (the displaced surface's plane about the block, where the rules act: read once, at its first open cell)
     var facets = 0; var facet = vec4f(0.0);
+    // (and the way out of the cells about it, for where that plane tells nothing true: PLANE_TRUE)
+    var around = vec3f(0.0);
     let drawn = DISPLACED && dOn && !inStamp && dspColumnAt(b0.x + 1, b0.z + 1).most > 0 && !(cn > 0u && craterAt(cf, cn, (nd.yzw * 16 + b0) * si + si, si, 255u));
     for (var c = 0; c < 8; c++) {
       let p = b0 + vec3i(c & 1, (c >> 1u) & 1, c >> 2u);
@@ -2378,19 +2383,29 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
           if (any(facet.xyz != vec3f(0.0)) && (dot(facet.xyz, open) > 0.0 || all(open == vec3f(0.0)))) { g = facet.xyz; told = true; facets += 1; }
         }
         if (!told) { other = true; }
-        for (var dz = -1; dz <= 1 && !told; dz++) {
+        var near = vec3f(0.0);
+        for (var dz = -1; dz <= 1; dz++) {
           for (var dy = -1; dy <= 1; dy++) {
             for (var dx = -1; dx <= 1; dx++) {
               if ((dx == 0 && dy == 0 && dz == 0) || !occ(p.x + dx, p.y + dy, p.z + dz)) { continue; }
               let d = f32(dx * dx + dy * dy + dz * dz);
-              g -= vec3f(f32(dx), f32(dy), f32(dz)) / d;
+              near -= vec3f(f32(dx), f32(dy), f32(dz)) / d;
             }
           }
         }
+        if (!told) { g = near; }
+        if (DISPLACED && dot(near, near) > 1e-9) { around += normalize(near); }
       }
       let lg = length(g);
       if (lg < 1e-6) { continue; }
       sum += g / lg;
+    }
+    if (DISPLACED && facets > 0 && dot(around, around) > 1e-9 && dot(normalize(around), facet.xyz) < PLANE_TRUE) {
+      // (not a ground cut from above: its plane is read wide enough)
+//#if cracked
+      if (!CRACKED || dspColumnAt(b0.x + 1, b0.z + 1).a.slot >= 0)
+//#end
+      { sum = around; other = true; }
     }
     let e = encodeN(sum);
     if (e != 0u) { atomicOr(&normalWords[jb >> 1u], e << ((jb & 1u) * 16u)); }

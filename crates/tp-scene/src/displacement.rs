@@ -58,6 +58,9 @@ const DEPTH_MOST: i32 = 512;
 const STEP_MOST: i32 = 256;
 /// The longest wave of a noise (voxels).
 const WAVE_MOST: i32 = 65536;
+/// The cosine between a wall's plane ([`Displacements::normal`]) and the way out of the cells about it under which the cells are believed: where the rules
+/// move the wall by several voxels from one bed or block to the next, the plane is read across the step, and told neither side of it.
+pub(crate) const PLANE_TRUE: f64 = 0.9;
 /// What tells the two families' draws apart.
 const FAMILY: i32 = 0x3c6e_f35f;
 
@@ -1702,7 +1705,8 @@ impl Displacements {
         p[1] as f64 - (r.height(x, z) - down)
     }
 
-    /// The displaced surface's normal near point `p`, in cells of `s` voxels: the way out of the matter, read a cell or two around.
+    /// The displaced surface's normal near point `p`, in cells of `s` voxels: the way out of the matter, read a cell or two around. Where it is not the way out of
+    /// the cells there ([`PLANE_TRUE`]), these are believed.
     pub fn normal<R: ReliefSource + ?Sized>(&self, r: &R, p: [i32; 3], s: i32) -> Option<[f64; 3]> {
         let e = s.max(2);
         let g = [0, 1, 2].map(|a| {

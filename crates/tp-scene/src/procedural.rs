@@ -7142,6 +7142,8 @@ impl TerrainGenerator {
 
         let displaced = sh.displaced.as_ref().and(sh.displacement.as_ref()).map(|rules| (rules, DisplacedRelief::alone(sh)));
         let mut planes: Vec<Option<Option<Option<[f64; 3]>>>> = if displaced.is_some() { vec![None; 512] } else { Vec::new() };
+        // (by block, the way out of the cells about its own, and whether one of these took the plane: `PLANE_TRUE`)
+        let mut around = vec![([0.0f32; 3], false); planes.len()];
         const AROUND: [(i32, i32); 5] = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)];
         let at_column = |x: i32, z: i32| (x + 1 + w * (z + 1)) as usize;
         for z in 0..16i32 {
@@ -7220,7 +7222,8 @@ impl TerrainGenerator {
                                 told = true;
                             }
                         }
-                        for dz in if told { 2..=1 } else { -1..=1 } {
+                        let mut near = [0.0f64; 3];
+                        for dz in -1..=1 {
                             for dy in -1..=1 {
                                 for dx in -1..=1 {
                                     if (dx == 0 && dy == 0 && dz == 0)
@@ -7229,11 +7232,21 @@ impl TerrainGenerator {
                                         continue;
                                     }
                                     let d = (dx * dx + dy * dy + dz * dz) as f64;
-                                    gx -= dx as f64 / d;
-                                    gy -= dy as f64 / d;
-                                    gz -= dz as f64 / d;
+                                    near[0] -= dx as f64 / d;
+                                    near[1] -= dy as f64 / d;
+                                    near[2] -= dz as f64 / d;
                                 }
                             }
+                        }
+                        if !told {
+                            [gx, gy, gz] = near;
+                        }
+                        if let Some((way, planed)) = around.get_mut(((x >> 1) + 8 * (y >> 1) + 64 * (z >> 1)) as usize) {
+                            let l = hypot3(near[0], near[1], near[2]);
+                            if l > 1e-4 {
+                                (0..3).for_each(|a| way[a] += (near[a] / l) as f32);
+                            }
+                            *planed |= told;
                         }
                     }
                     let l = hypot3(gx, gy, gz);
@@ -7245,6 +7258,16 @@ impl TerrainGenerator {
                     sum[j + 1] += (gy / l) as f32;
                     sum[j + 2] += (gz / l) as f32;
                 }
+            }
+        }
+        for (j, (way, _)) in around.iter().enumerate().filter(|a| a.1.1) {
+            let Some(Some(Some(n))) = planes[j] else { continue };
+            // (not a ground cut from above: its plane is read wide enough, `level_normal`)
+            let column = at_column(lo.x + 2 * (j as i32 & 7) + 1, lo.z + 2 * (j as i32 >> 6) + 1);
+            let l = hypot3(way[0] as f64, way[1] as f64, way[2] as f64);
+            let same = (0..3).map(|a| way[a] as f64 * n[a]).sum::<f64>();
+            if l > 1e-4 && same < crate::displacement::PLANE_TRUE * l && sh.displaced.as_ref().is_some_and(|m| m.level(column).is_none()) {
+                sum[3 * j..3 * j + 3].copy_from_slice(way);
             }
         }
         for j in 0..512 {
