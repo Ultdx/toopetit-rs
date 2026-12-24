@@ -30,6 +30,8 @@ pub const ZONE_MARGIN: i32 = 24;
 pub const FALL_MOST: i32 = 256;
 
 const DIRS: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+/// The ways across, each beside its opposite as in [`DIRS`]: a cell further is √2 of one.
+const ACROSS: [(i32, i32); 4] = [(1, 1), (-1, -1), (1, -1), (-1, 1)];
 
 /// Where grains lie: the terrain (`None`, its cells across its columns) or a static object (its cells).
 pub type Space = Option<ObjectId>;
@@ -218,6 +220,9 @@ pub struct Relaxation {
     /// over a body, deeper, or in an object it flies as the oracle's grains (off: the oracle's, every one flies, and what lands is laid
     /// as a heap over 5 × 5 columns: at a game's budget, in `dunes`' digs and blasts, 2 000 grains in the air and half the flow's cost).
     pub cells_fall: bool,
+    /// A game's: a roof is held across x and z too, by supports as near (off: the oracle's, along x and z alone. Over the crossing of two galleries both follow a gallery and find
+    /// none: the roof came down, its four corners 1.4 m away).
+    pub across: bool,
     /// A game's: a pass every step instead of every other one, its budget a step's (the work of a pass spread over both: what a step
     /// takes at most halved; the oracle's goldens, a pass every other step).
     pub every_step: bool,
@@ -911,13 +916,32 @@ impl Granular {
 
     /// Whether a cohesive cell is held through its own layer (`held`): along one direction to a cell standing on matter at least as deep
     /// as it is far, within its ledge; or along two opposite ones within its roof's span together. Unknown cells hold.
+    ///
+    /// Along x and z, as the oracle; a game's across too ([`Relaxation::across`]), where neither holds it.
     fn held<W: GrainWorld + ?Sized>(&mut self, w: &mut W, s: Space, x: i32, y: i32, z: i32, m: u8) -> bool {
+        self.held_along(w, s, x, y, z, m, &DIRS, |k| k) || self.relaxation.across && self.held_along(w, s, x, y, z, m, &ACROSS, across)
+    }
+
+    /// The same along `ways` alone, two opposite ones after the other: `far` is how far the `k`-th cell of one is.
+    #[allow(clippy::too_many_arguments)]
+    fn held_along<W: GrainWorld + ?Sized>(
+        &mut self,
+        w: &mut W,
+        s: Space,
+        x: i32,
+        y: i32,
+        z: i32,
+        m: u8,
+        ways: &[(i32, i32); 4],
+        far: impl Fn(i32) -> i32,
+    ) -> bool {
         const WALKING: i32 = -1;
         const NONE: i32 = i32::MAX;
         let over = i32::from(self.table.overhang[m as usize]);
         let span = i32::from(self.table.span[m as usize]);
         let mut dist = [WALKING; 4];
-        for k in 1..=over.max(span) {
+        for k in (1..).take_while(|&k| far(k) <= over.max(span)) {
+            let away = far(k);
             let mut walking = false;
             for d in 0..4 {
                 if dist[d] != WALKING {
@@ -925,27 +949,27 @@ impl Granular {
                 }
                 let o = dist[d ^ 1];
                 // (too far to hold alone, and the opposite side cannot make up the span with it: dropped)
-                if k > over && (o == NONE || if o >= 0 { o + k > span } else { 2 * k > span }) {
+                if away > over && (o == NONE || if o >= 0 { far(o) + away > span } else { 2 * away > span }) {
                     dist[d] = NONE;
                     continue;
                 }
-                let (px, pz) = (x + DIRS[d].0 * k, z + DIRS[d].1 * k);
+                let (px, pz) = (x + ways[d].0 * k, z + ways[d].1 * k);
                 let c = w.get(s, px, y, pz);
                 if c == 0 {
                     dist[d] = NONE;
                     continue;
                 }
-                if c != 255 && w.solid_run(s, px, y, pz, k.min(over)) < k.min(over) {
+                if c != 255 && w.solid_run(s, px, y, pz, away.min(over)) < away.min(over) {
                     walking = true;
                     continue;
                 }
                 dist[d] = k;
-                if k <= over {
-                    self.holding(w, s, x, y, z, m, d, k, 0);
+                if away <= over {
+                    self.holding(w, s, x, y, z, m, ways[d], k, 0);
                     return true;
                 }
-                if o >= 0 && o != NONE && o + k <= span {
-                    self.holding(w, s, x, y, z, m, d, k, o);
+                if o >= 0 && o != NONE && far(o) + away <= span {
+                    self.holding(w, s, x, y, z, m, ways[d], k, o);
                     return true;
                 }
             }
@@ -956,10 +980,10 @@ impl Granular {
         false
     }
 
-    /// The cells of a held cell's layer between its supports (`k` cells away along `d`, `o` along the opposite way) leave the queues:
+    /// The cells of a held cell's layer between its supports (`k` cells away along `way`, `o` along the opposite one) leave the queues:
     /// held by the same supports, or nearer ones (`holding`).
     #[allow(clippy::too_many_arguments)]
-    fn holding<W: GrainWorld + ?Sized>(&mut self, w: &mut W, s: Space, x: i32, y: i32, z: i32, m: u8, d: usize, k: i32, o: i32) {
+    fn holding<W: GrainWorld + ?Sized>(&mut self, w: &mut W, s: Space, x: i32, y: i32, z: i32, m: u8, way: (i32, i32), k: i32, o: i32) {
         let at = [URGENT, ACTIVE].map(|q| self.relaxation.queues[q].iter().position(|e| e.0 == s && !e.1.at.is_empty()));
         if at == [None, None] {
             return;
@@ -968,7 +992,7 @@ impl Granular {
             if j == 0 {
                 continue;
             }
-            let (px, pz) = (x + DIRS[d].0 * j, z + DIRS[d].1 * j);
+            let (px, pz) = (x + way.0 * j, z + way.1 * j);
             if w.get(s, px, y, pz) != m {
                 continue;
             }
@@ -980,6 +1004,11 @@ impl Granular {
         }
     }
 
+}
+
+/// How far the `k`-th cell across is (cells, rounded up).
+fn across(k: i32) -> i32 {
+    (f64::from(k) * std::f64::consts::SQRT_2).ceil() as i32
 }
 
 /// The blocks a crumbling region breaks into, in the order their first cell comes (a JS `Map`).
