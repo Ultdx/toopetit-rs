@@ -543,7 +543,9 @@ impl Granular {
             let (mut target, mut depth, mut unstable) = (0, 0, false);
             for k in 1..=REPOSE_BASE {
                 let d = drop_at(w, s, x + dx * k, y, z + dz * k);
-                if d < 0 {
+                // (no edge where something else of the world stands: an object's own cells tell nothing of it. What poured off there was in that matter at once, laid back
+                // where it came from, and poured off again, for good)
+                if d < 0 || (k == 1 && d > POUR_DROP && s.is_some() && beside_solid(w, s, x + dx, y, z + dz)) {
                     break;
                 }
                 if target == 0 && d >= 2 {
@@ -1010,6 +1012,12 @@ impl Blocks {
 /// Matter beside a cell on its layer (`sides`, 0 to 4).
 fn sides<W: GrainWorld + ?Sized>(w: &mut W, s: Space, x: i32, y: i32, z: i32) -> u32 {
     DIRS.iter().map(|(dx, dz)| u32::from(w.get(s, x + dx, y, z + dz) != 0)).sum()
+}
+
+/// Whether static matter of the world, whatever holds it, is at a cell of a space.
+fn beside_solid<W: GrainWorld + ?Sized>(w: &mut W, s: Space, x: i32, y: i32, z: i32) -> bool {
+    let p = w.world(s, f64::from(x), f64::from(y), f64::from(z));
+    w.solid(p)
 }
 
 /// The empty cells from (x, y, z) down to matter (`drop`: 1 at least), or -1 when it is solid.

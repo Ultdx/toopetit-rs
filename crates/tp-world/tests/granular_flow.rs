@@ -191,3 +191,46 @@ fn a_tunnel_dug_in_sand_collapses_cleanly_without_floating_roof_or_spikes() {
     assert!(w.static_view_problem().is_none(), "static view must stay synced (Invariant #12)");
     let _ = IVec3::ZERO;
 }
+
+/// Loose matter on an object, at the edge of a drop its own cells tell, where something else of the world stands: the grain that poured off was at once in that matter, was laid
+/// back where it came from and poured off again, at every step, for good (seen after a blast, on what its thrown matter was laid on). It has nowhere to go: it stays.
+#[test]
+fn a_grain_with_no_room_beside_its_edge_stays_there() {
+    use glam::{DQuat, IVec3};
+    use tp_voxel::SparseVolume;
+    let mut w = VoxelWorld::new_empty(Palette::new());
+    w.terrain.active_radius_cols = 8;
+    w.terrain.preload_around(DVec3::ZERO, 0, 400);
+    w.granular_flow = true;
+    let (sand, stone) = (w.palette.material_index("sand").unwrap(), w.palette.material_index("stone").unwrap());
+    // (a post of 6 x 6 cells, 20 high, a slab of one cell of sand on it, in a block with air around it; and a frame that fills that air, another object's)
+    let (side, post) = (16, 5..11);
+    let block = |matter: &dyn Fn(bool, i32) -> u8| {
+        let mut v = SparseVolume::new(IVec3::new(side, 24, side));
+        for (x, y, z) in (0..side).flat_map(|x| (0..24).flat_map(move |y| (0..side).map(move |z| (x, y, z)))) {
+            v.set(x, y, z, matter(post.contains(&x) && post.contains(&z), y));
+        }
+        v
+    };
+    let at = DVec3::new(0.3, w.terrain.ground_height_m(0.38, 0.38), 0.3);
+    let holder = w.add_object("post", tp_world::Mode::Static, block(&|on, y| if on && y < 20 { stone } else { 0 }), at, DQuat::IDENTITY);
+    w.add_object("frame", tp_world::Mode::Static, block(&|on, _| if on { 0 } else { stone }), at, DQuat::IDENTITY);
+    w.step(FIXED_DT);
+    let slab = tp_world::ModifyShape::Box { min: (at + DVec3::new(0.05, 0.2, 0.05)).to_array(), max: (at + DVec3::new(0.11, 0.21, 0.11)).to_array() };
+    w.apply_command(Command::ModifyVolume { shape: slab, op: tp_world::ModifyOp::Add, material: sand, only_materials: None, undo: tp_world::UndoMode::None, targets: Some(vec![holder]) });
+    let laid = |w: &VoxelWorld| {
+        let mut n = 0;
+        w.objects[holder].volume.each(|_, _, _, m| n += usize::from(m == sand));
+        n
+    };
+    assert_eq!(laid(&w), 36, "a slab of one cell");
+    let (mut flying, mut written) = (Vec::new(), 0);
+    for k in 0..100 {
+        let before = w.objects[holder].volume.clone();
+        w.step(FIXED_DT);
+        flying.push(w.granular.grains.len());
+        written += usize::from(k >= 50 && !std::sync::Arc::ptr_eq(&w.objects[holder].volume, &before));
+    }
+    println!("grains in the air, step by step: {flying:?}; {written} of the last 50 steps wrote in it; {} spawned", w.granular.flown.spawned);
+    assert_eq!((flying[50..].iter().sum::<usize>(), written, laid(&w)), (0, 0, 36));
+}
