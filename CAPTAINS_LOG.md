@@ -7927,3 +7927,13 @@ time was later, goes out with it (`a_game_sets_off_lights_and_waves_of_its_own`)
 
 `AddBlock` takes its bricks whole (`SparseVolume::replace_brick_uniform`), those its edges cut with their cells: the same cells, counts and body as when each cell is written
 (`a_block_is_whole_bricks_and_its_edges_cell_for_cell`).
+
+## What a save was read from counts as written
+
+The first save after a world was read back wrote nearly all of it again: its objects' records were numbered anew, its columns and its water coded again to be compared (617 records and 7.8
+MB, 163 ms of the simulation's thread, in a game with galleries dug). What is read is known as written now, under its key, and that save writes what changed since. A column's edits go by a
+mark (`TerrainColumn::edits_mark`) that stays theirs while it leaves and comes back: until now each way coded them again. A record this version would write otherwise, an older one's with a
+field less, is written again by the next save, once (`a_record_of_an_older_version_is_written_again_once`); a save refused after a load writes all of it at the next, as any other. An object
+at rest counts as written while its cells are the same and none of them is 0.1 mm away from where it was written (the physics keeps a place in single precision, about an origin that moves);
+one awake is always written. Measured on a loaded machine, two runs, 47 columns and 49 objects: 55 records and 15.3 and 16.3 ms before, 8 and 9 records and 0.49 and 0.59 ms now. A body saved
+asleep may still shift by some tenths of a millimetre as it is read back, in a heap by more (8 mm for one, 3 cm at most over 24 crates): not looked into here, and written, as it moved.

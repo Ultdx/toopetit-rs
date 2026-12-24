@@ -249,7 +249,7 @@ fn a_limb_cut_off_a_piece_shot_out_saved_and_made_again() {
         })
         .collect();
     let mut other = world(|_| {});
-    assert!(other.load_part(&kept[1]));
+    assert!(other.load_part(&kept[1]).is_some());
     let again = other.load_object(&kept[0]).unwrap();
     let head = named(&other, "p-checked/head");
     for (here, there) in [(piece, again), (spine, head)] {

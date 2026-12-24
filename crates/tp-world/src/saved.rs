@@ -419,12 +419,12 @@ impl VoxelWorld {
     }
 
     /// A model actor's part as it was (its cells alone: its actor poses it).
-    pub fn load_part(&mut self, s: &ObjectSave) -> bool {
-        let Some(oid) = self.objects.iter().find(|(_, o)| o.name == s.name).map(|(id, _)| id) else { return false };
+    pub fn load_part(&mut self, s: &ObjectSave) -> Option<ObjectId> {
+        let oid = self.objects.iter().find(|(_, o)| o.name == s.name).map(|(id, _)| id)?;
         let o = &mut self.objects[oid];
         o.volume = Arc::new(volume_of(s.dims, &s.bricks).painted_as(o.volume.paint.clone()));
         o.revision = o.revision.wrapping_add(1);
-        true
+        Some(oid)
     }
 
     /// What each object loaded rests on, by name (`""`: the terrain).

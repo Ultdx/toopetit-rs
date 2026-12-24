@@ -259,3 +259,193 @@ fn players_start_apart_on_clear_ground_and_one_come_back_takes_its_place() {
     assert!(w.returning, "{w:?}");
     assert!(DVec3::from_array(w.spawn.unwrap().0).distance(places[2]) < 1.6, "{w:?} for {:?}", places[2]);
 }
+
+/// The records `store` holds.
+fn records(store: &MemoryStore) -> std::collections::BTreeMap<String, Vec<u8>> {
+    store.0.lock().unwrap().clone()
+}
+
+/// The keys of the records of `kinds` that `b` has not as `a` has them, gone or new ones too.
+fn changed(a: &MemoryStore, b: &std::collections::BTreeMap<String, Vec<u8>>, kinds: &[&str]) -> Vec<String> {
+    let now = records(a);
+    let mut out: Vec<String> = now.iter().filter(|(k, v)| b.get(*k) != Some(*v)).map(|(k, _)| k.clone()).collect();
+    out.extend(b.keys().filter(|k| !now.contains_key(*k)).cloned());
+    out.retain(|k| kinds.iter().any(|p| k.starts_with(p)));
+    out.sort_unstable();
+    out
+}
+
+/// A world dug along a line, with 24 crates beside, each at rest on a block of its own, saved at rest: the dug line's beginning.
+fn dug_and_dropped(g: &mut Game) -> DVec3 {
+    let w = &mut g.server_world;
+    let at = w.focus;
+    let on = |w: &VoxelWorld, p: DVec3| DVec3::new(p.x, w.terrain.ground_height_m(p.x, p.z), p.z);
+    for i in 0..60 {
+        let p = on(w, at + DVec3::new(f64::from(i % 20) * 0.45, 0.0, 0.0)) - DVec3::Y * 0.35 * f64::from(i / 20);
+        w.apply_command(Command::Dig { center: p, radius_m: 0.5, material: None });
+    }
+    let stone = w.palette.material_index("stone").unwrap();
+    for i in 0..24 {
+        let origin = on(w, at + DVec3::new(f64::from(i % 8), 0.0, 2.5 + f64::from(i / 8))) + DVec3::Y * 0.6;
+        let blocks = [("block", origin, 48, tp_world::Mode::Static), ("crate", origin + DVec3::new(0.08, 0.5, 0.08), 32, tp_world::Mode::Rigid)];
+        for (name, origin, side, mode) in blocks {
+            w.apply_command(Command::AddBlock {
+                name: format!("{name} {i}"),
+                origin,
+                rotation: glam::DQuat::IDENTITY,
+                dims_cm: [side; 3],
+                material: stone,
+                mode,
+                undo: tp_world::UndoMode::None,
+            });
+        }
+    }
+    g.settle(1800);
+    // (until every crate sleeps)
+    for i in 0.. {
+        assert!(i < 100, "a crate never rests");
+        g.step(60);
+        let w = &g.server_world;
+        let asleep = |o: &tp_world::VoxelObject| o.body.and_then(|h| w.physics.body_pose(h)).is_some_and(|b| b.4);
+        if w.objects.values().filter(|o| o.name.starts_with("crate ")).all(asleep) {
+            break;
+        }
+    }
+    at
+}
+
+/// What a world was read from is known as written: its next save writes what changed since alone, its columns come in meanwhile or not.
+#[test]
+fn what_was_just_read_is_not_written_again() {
+    let id = "test-river";
+    let Some(loaded) = scene(id) else { return };
+    let store = MemoryStore::default();
+    let (mut g, mut saver, _) = Game::open(&loaded, id, &store);
+    let at = dug_and_dropped(&mut g);
+    // (and a last crate, saved as it falls)
+    let material = g.server_world.palette.material_index("stone").unwrap();
+    g.server_world.apply_command(Command::AddBlock {
+        name: "falling".into(),
+        origin: at + DVec3::new(-5.0, 6.0, 3.0),
+        rotation: glam::DQuat::IDENTITY,
+        dims_cm: [32; 3],
+        material,
+        mode: tp_world::Mode::Rigid,
+        undo: tp_world::UndoMode::None,
+    });
+    g.step(5);
+    let first = g.save(&mut saver);
+    let crates: Vec<_> = g.server_world.objects.values().filter(|o| o.name.starts_with("crate ")).map(|o| (o.name.clone(), o.position, o.rotation)).collect();
+    let before = records(&store);
+    let count = |k: &str| before.keys().filter(|r| r.starts_with(k)).count();
+    println!("first save: {first:?}, {} columns, {} objects, {} of water", count("col/"), count("obj/"), count("water/"));
+    assert!(count("col/") >= 12 && count("obj/") >= 24, "{:?}", before.keys());
+
+    let t = std::time::Instant::now();
+    let (mut g, mut saver, problems) = Game::open(&loaded, id, &store);
+    assert_eq!(problems, Vec::<String>::new());
+    println!("opened in {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+    g.step(300);
+    let next = g.save(&mut saver);
+    println!("the save after: {next:?}, {:?}", changed(&store, &before, &[""]));
+    let wrote = changed(&store, &before, &["col/", "obj/", "part/", "gone", "craters"]);
+    let key = |name: &str| before.iter().find(|(_, v)| String::from_utf8_lossy(v).contains(&format!("\"name\":\"{name}\""))).expect("saved").0.clone();
+    assert!(wrote.contains(&key("falling")), "awake when it was saved: {wrote:?}");
+    // (a body asleep may shift a little as it is read back: written then, by what its corners moved)
+    let (mut still, mut shifted) = (0, 0);
+    for (name, p, q) in &crates {
+        let o = g.server_world.objects.values().find(|o| o.name == *name).expect("there");
+        let corner = |i: i32| DVec3::new(f64::from(i & 1), f64::from(i >> 1 & 1), f64::from(i >> 2)) * 0.32;
+        let moved = (0..8).map(|i| (o.position + o.rotation * corner(i)).distance(*p + *q * corner(i))).fold(0.0, f64::max);
+        let written = wrote.contains(&key(name));
+        assert!(!(moved < 2e-5 && written || moved > 1e-4 && !written), "{name}: {:.3} mm, written: {written}", moved * 1000.0);
+        still += usize::from(moved < 2e-5);
+        if written {
+            println!("{name} shifted by {:.2} mm", moved * 1000.0);
+            shifted += 1;
+        }
+    }
+    assert!(still >= 16, "{still} crates of {} stayed", crates.len());
+    assert_eq!(wrote.len(), 1 + shifted, "{wrote:?}");
+
+    // (dug again: that column's record alone)
+    let before = records(&store);
+    let y = g.server_world.terrain.ground_height_m(at.x + 1.6, at.z - 4.16);
+    let dug = g.server_world.terrain.col_coords(at.x + 1.6, at.z - 4.16);
+    g.server_world.apply_command(Command::Dig { center: DVec3::new(at.x + 1.6, y, at.z - 4.16), radius_m: 0.05, material: None });
+    g.save(&mut saver);
+    let wrote = changed(&store, &before, &["col/", "obj/", "part/"]);
+    assert!(wrote.contains(&format!("col/{},{}", dug.0, dug.1)) && wrote.len() <= 4, "{wrote:?}");
+}
+
+/// What moves less than the save looks at is written once it is that far from where it was written, not from where it was last seen.
+#[test]
+fn what_creeps_is_written_once_it_is_away_from_its_record() {
+    let id = "test-river";
+    let Some(loaded) = scene(id) else { return };
+    let store = MemoryStore::default();
+    let (mut g, mut saver, _) = Game::open(&loaded, id, &store);
+    let origin = g.server_world.focus + DVec3::Y * 3.0;
+    let material = g.server_world.palette.material_index("stone").unwrap();
+    g.server_world.apply_command(Command::AddBlock {
+        name: "ledge".into(),
+        origin,
+        rotation: glam::DQuat::IDENTITY,
+        dims_cm: [32, 32, 32],
+        material,
+        mode: tp_world::Mode::Static,
+        undo: tp_world::UndoMode::None,
+    });
+    g.save(&mut saver);
+    let ledge = g.server_world.objects.iter().find(|(_, o)| o.name == "ledge").unwrap().0;
+    let mut wrote = Vec::new();
+    for _ in 0..6 {
+        let before = records(&store);
+        g.server_world.objects[ledge].position.x += 6e-5;
+        g.save(&mut saver);
+        wrote.push(changed(&store, &before, &["obj/"]).len());
+    }
+    assert_eq!(wrote, [0, 1, 0, 1, 0, 1]);
+}
+
+/// A record as an older version wrote it, a field it had not left out, is written again as this one does by the next save, once.
+#[test]
+fn a_record_of_an_older_version_is_written_again_once() {
+    let id = "test-river";
+    let Some(loaded) = scene(id) else { return };
+    let store = MemoryStore::default();
+    let (mut g, mut saver, _) = Game::open(&loaded, id, &store);
+    dug_and_dropped(&mut g);
+    g.save(&mut saver);
+    let new = records(&store);
+    let key = new.keys().find(|k| k.starts_with("obj/")).unwrap().clone();
+    // (its first part: its length, 7 bits a byte, the low ones first, then its text)
+    let old = {
+        let v = &new[&key];
+        let n = v.iter().position(|b| b & 128 == 0).unwrap() + 1;
+        let len = v[..n].iter().enumerate().fold(0usize, |s, (i, b)| s | (usize::from(b & 127) << (7 * i)));
+        let text = String::from_utf8(v[n..n + len].to_vec()).unwrap();
+        let field = "\"structure\":false,";
+        assert!(text.contains(field), "{text}");
+        let text = text.replacen(field, "", 1);
+        let (mut out, mut left) = (Vec::new(), text.len());
+        while left > 127 {
+            out.push((left & 127) as u8 | 128);
+            left >>= 7;
+        }
+        out.push(left as u8);
+        out.extend_from_slice(text.as_bytes());
+        out.extend_from_slice(&v[n + len..]);
+        out
+    };
+    store.0.lock().unwrap().insert(key.clone(), old);
+    for (written, when) in [(vec![key.clone()], "the first"), (Vec::new(), "the one after")] {
+        let was = records(&store);
+        let (mut g, mut saver, problems) = Game::open(&loaded, id, &store);
+        assert_eq!(problems, Vec::<String>::new());
+        g.save(&mut saver);
+        assert_eq!(changed(&store, &was, &["col/", "obj/"]), written, "{when}");
+        assert!(String::from_utf8_lossy(&store.0.lock().unwrap()[&key]).contains("\"structure\":false,"), "{when}: as this version writes it");
+        g.step(1);
+    }
+}

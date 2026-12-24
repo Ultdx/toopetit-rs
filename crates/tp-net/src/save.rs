@@ -19,13 +19,13 @@
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 
-use glam::DVec3;
+use glam::{DQuat, DVec3};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use serde_json::{Value, json};
 use tp_physics::{ObjectId, ShallowWater, WaterTile};
 use tp_world::saved::{ActorSave, Baseline, MachinesSave, ObjectSave, VehicleSave};
 use tp_world::terrain_stream::StoredBrick;
-use tp_world::{Command, Mode, VoxelWorld};
+use tp_world::{Command, Mode, VoxelObject, VoxelWorld};
 use web_time::Instant;
 
 use crate::codec::{FrameError, Read, Reader, Writer};
@@ -53,8 +53,17 @@ pub struct Loaded {
     pub records: usize,
 }
 
-/// What an object was at its last save: its revision, mode, place, whether a soft one still moving.
-type SeenObject = (u64, Mode, DVec3, [f64; 4], bool);
+/// What an object was when its record was last written.
+#[derive(Debug, Clone, Copy)]
+struct SeenObject {
+    revision: u64,
+    mode: Mode,
+    place: (DVec3, DQuat),
+    /// How far its farthest cell is from its place (m).
+    reach: f64,
+    /// Awake, in flight, or a soft one not at rest: written again whatever the rest.
+    moves: bool,
+}
 
 /// A world's save: its store, what was written there, what the world was at its last save.
 pub struct WorldSaver {
@@ -62,14 +71,41 @@ pub struct WorldSaver {
     scene: String,
     base: Baseline,
     written: FxHashMap<String, Written>,
+    /// Each column's edits as last written: their mark ([`tp_world::TerrainColumn::edits_mark`]), how many bricks.
     columns: FxHashMap<(i32, i32), (u64, usize)>,
-    objects: FxHashMap<ObjectId, (SeenObject, String)>,
+    /// Each object as last written (`None`: to be written again whatever it is), its record's key.
+    objects: FxHashMap<ObjectId, (Option<SeenObject>, String)>,
     water: FxHashMap<(bool, i32, i32), [u16; 2]>,
     next: u64,
     last: Option<Instant>,
     /// What went wrong with a save before the last one, which its store told late: all of the world was written again.
     pub trouble: Option<String>,
     pub stats: SaveStats,
+}
+
+impl SeenObject {
+    fn of(world: &VoxelWorld, o: &VoxelObject) -> Self {
+        let moves = match o.body.and_then(|h| world.physics.body_pose(h)) {
+            Some((.., asleep)) => !asleep && matches!(o.mode, Mode::Rigid | Mode::Debris),
+            None => o.mode != Mode::Static && (o.velocity, o.angular_velocity) != (DVec3::ZERO, DVec3::ZERO),
+        };
+        Self {
+            revision: o.revision,
+            mode: o.mode,
+            place: (o.position, o.rotation),
+            reach: o.volume.dims.as_dvec3().length() * 0.01,
+            moves: moves || o.soft.as_ref().is_some_and(|s| !s.sleeping),
+        }
+    }
+
+    /// Whether its record, written when it was `was`, still tells it: at rest then and now, the same cells, none of them 0.1 mm away. The physics
+    /// keeps a place in single precision about an origin that moves with the player: read back, or that origin moved, a body at rest is some
+    /// micrometres away.
+    fn is_as(&self, was: &SeenObject) -> bool {
+        let ((p, q), (p0, q0)) = (self.place, was.place);
+        let away = p.distance(p0) + 2.0 * (q - q0).length() * self.reach;
+        !self.moves && !was.moves && (self.revision, self.mode) == (was.revision, was.mode) && away < 1e-4
+    }
 }
 
 /// A record as the store has it.
@@ -228,7 +264,7 @@ impl WorldSaver {
                 continue;
             }
             let name = format!("col/{},{}", key.0, key.1);
-            let seen = (col.revision, col.edited_bricks.len());
+            let seen = (col.edits_mark(), col.edited_bricks.len());
             if self.columns.insert(key, seen) == Some(seen) {
                 out.keep(name);
                 continue;
@@ -245,7 +281,7 @@ impl WorldSaver {
                 continue;
             }
             let name = format!("col/{},{}", key.0, key.1);
-            let seen = (u64::MAX - s.revision, s.bricks.len());
+            let seen = (s.mark, s.bricks.len());
             if self.columns.insert(key, seen) == Some(seen) {
                 out.keep(name);
                 continue;
@@ -275,9 +311,9 @@ impl WorldSaver {
             } else if same_cells && base.is_some_and(|b| (b.1, b.2, b.3) == (o.mode, o.position, o.rotation)) {
                 continue;
             }
-            let seen: SeenObject = (o.revision, o.mode, o.position, o.rotation.to_array(), o.soft.as_ref().is_some_and(|s| !s.sleeping));
+            let seen = SeenObject::of(world, o);
             let before = self.objects.get(&oid);
-            if let Some((_, key)) = before.filter(|(was, _)| *was == seen && !was.4) {
+            if let Some((_, key)) = before.filter(|(was, _)| was.is_some_and(|w| seen.is_as(&w))) {
                 out.keep(key.clone());
                 continue;
             }
@@ -286,7 +322,7 @@ impl WorldSaver {
                 self.next += 1;
                 format!("{}/{n}", if part.is_some() { "part" } else { "obj" })
             });
-            self.objects.insert(oid, (seen, key.clone()));
+            self.objects.insert(oid, (Some(seen), key.clone()));
             if let Some(s) = world.save_object(oid, part.is_some() || !same_cells) {
                 out.record(key, object_bytes(&s));
             }
@@ -394,12 +430,13 @@ impl WorldSaver {
         self.written.values_mut().for_each(|w| *w = Written::Unknown);
         self.columns.clear();
         self.water.clear();
-        // (an object keeps its key; one seen moving is written again whatever it was)
-        self.objects.values_mut().for_each(|(seen, _)| seen.4 = true);
+        // (an object keeps its key)
+        self.objects.values_mut().for_each(|(seen, _)| *seen = None);
     }
 
     /// The save put back in `world`, just made from its scene (`Ok(None)`: nothing saved yet). `models`: the characters' models named
-    /// added to the world, as its game adds them.
+    /// added to the world, as its game adds them. What is read is known as written: the next save writes what changed since, and the records
+    /// this version would write otherwise (an older one's).
     pub fn load(&mut self, world: &mut VoxelWorld, models: &mut dyn FnMut(&mut VoxelWorld, &[String])) -> Result<Option<Loaded>, String> {
         let records = self.store.load()?;
         if records.is_empty() {
@@ -452,20 +489,31 @@ impl WorldSaver {
                 Err(e) => wrong("craters", e.to_string()),
             }
         }
+        let mut columns = Vec::new();
         for (k, b) in &records {
             let Some(key) = k.strip_prefix("col/").and_then(pair) else { continue };
             match read_column(b) {
-                Ok(bricks) => world.apply_remote_bricks(key, bricks),
+                Ok(bricks) => {
+                    if column_bytes(bricks.iter().map(|s| (s.at, Cow::Borrowed(s.runs.as_slice())))) == *b {
+                        columns.push(key);
+                    }
+                    world.apply_remote_bricks(key, bricks);
+                }
                 Err(e) => wrong(k, e.to_string()),
             }
         }
         let mut rests = Vec::new();
+        // (each object put back, its record's key, whether it is written so today)
+        let mut back: Vec<(ObjectId, &String, bool)> = Vec::new();
         let mut objects: Vec<&(String, Vec<u8>)> = records.iter().filter(|r| r.0.starts_with("obj/")).collect();
         objects.sort_unstable_by_key(|r| number(&r.0));
         for (k, b) in objects {
             match read_object(b) {
                 Ok(s) => match world.load_object(&s) {
-                    Some(oid) => rests.extend(s.rests_on.map(|on| (oid, on))),
+                    Some(oid) => {
+                        back.push((oid, k, object_bytes(&s) == *b));
+                        rests.extend(s.rests_on.map(|on| (oid, on)));
+                    }
                     None => wrong(&s.name, "its scene has it no more".into()),
                 },
                 Err(e) => wrong(k, e.to_string()),
@@ -482,7 +530,7 @@ impl WorldSaver {
         }
         for (k, b) in records.iter().filter(|r| r.0.starts_with("part/")) {
             match read_object(b) {
-                Ok(s) => drop(world.load_part(&s)),
+                Ok(s) => back.extend(world.load_part(&s).map(|oid| (oid, k, object_bytes(&s) == *b))),
                 Err(e) => wrong(k, e.to_string()),
             }
         }
@@ -521,7 +569,13 @@ impl WorldSaver {
         world.set_water_tiles(false, &[], &levels.into_iter().enumerate().collect::<Vec<_>>());
         for (k, b) in records.iter().filter(|r| r.0.starts_with("water/")) {
             match crate::server::read_water_tiles(&mut Reader::new(b)) {
-                Ok((lava, tiles)) => world.set_water_tiles(lava, &tiles, &[]),
+                Ok((lava, tiles)) => {
+                    for (tx, tz, depth) in &tiles {
+                        let (sum, wet) = depth.iter().fold((0.0, 0u16), |(s, n), &d| (s + f64::from(d), n + u16::from(d >= 0.003)));
+                        self.water.insert((lava, *tx, *tz), [(sum / 256.0 * 1000.0).round().min(65535.0) as u16, wet]);
+                    }
+                    world.set_water_tiles(lava, &tiles, &[]);
+                }
                 Err(e) => wrong(k, e.to_string()),
             }
         }
@@ -549,10 +603,43 @@ impl WorldSaver {
             }
         }
         world.refresh_statics();
-        // (what the store holds: the objects' records are numbered anew, the old ones go at the next save)
+        // (what the store holds, and the world as it holds it)
         self.written = records.iter().map(|(k, v)| (k.clone(), Written::Is(hash(v)))).collect();
+        self.objects = back
+            .into_iter()
+            .filter_map(|(oid, k, same)| Some((oid, (Some(SeenObject::of(world, world.objects.get(oid)?)).filter(|_| same), k.clone()))))
+            .collect();
+        let terrain = &world.terrain;
+        self.columns = columns
+            .into_iter()
+            .filter_map(|k| {
+                let loaded = terrain.columns.get(&k).map(|c| (c.edits_mark(), c.edited_bricks.len()));
+                Some((k, loaded.or_else(|| terrain.stored.get(&k).map(|s| (s.mark, s.bricks.len())))?))
+            })
+            .collect();
         self.next = records.iter().filter(|r| r.0.starts_with("obj/") || r.0.starts_with("part/")).map(|r| number(&r.0) + 1).max().unwrap_or(1);
         self.last = Some(Instant::now());
         Ok(Some(Loaded { players: value("players"), problems, records: records.len() }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An object seen `x` m from (40, 2, 5) and turned by `turn`, its farthest cell `reach` m from its place.
+    fn seen(x: f64, turn: f64, reach: f64, moves: bool) -> SeenObject {
+        SeenObject { revision: 3, mode: Mode::Rigid, place: (DVec3::new(40.0 + x, 2.0, 5.0), DQuat::from_rotation_y(turn)), reach, moves }
+    }
+
+    #[test]
+    fn a_record_tells_a_body_at_rest_to_a_tenth_of_a_millimetre() {
+        let was = seen(0.0, 0.0, 0.5, false);
+        assert!(seen(8e-6, 1e-7, 0.5, false).is_as(&was), "single precision, about another origin");
+        assert!(!seen(2e-4, 0.0, 0.5, false).is_as(&was));
+        assert!(seen(0.0, 1e-4, 0.5, false).is_as(&was), "0.05 mm at its farthest cell");
+        assert!(!seen(0.0, 1e-4, 4.0, false).is_as(&seen(0.0, 0.0, 4.0, false)), "0.4 mm at the end of a beam");
+        assert!(!seen(0.0, 0.0, 0.5, true).is_as(&was) && !was.is_as(&seen(0.0, 0.0, 0.5, true)), "awake, now or then");
+        assert!(!SeenObject { revision: 4, ..was }.is_as(&was));
     }
 }

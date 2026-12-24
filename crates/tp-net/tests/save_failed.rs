@@ -70,3 +70,40 @@ fn a_save_that_failed_is_written_whole_by_the_next() {
         assert!(differ.is_empty(), "threaded {threaded}: {differ:?}");
     }
 }
+
+/// A world read back whose first save is refused: all of it is written by the next, what was read known as written no more.
+#[test]
+fn a_world_read_back_whose_first_save_failed_is_written_whole_by_the_next() {
+    let id = "test-river";
+    let Some(loaded) = scene(id) else { return };
+    let made = || VoxelWorld::from_loaded_scene(&loaded);
+    let nobody = &serde_json::Value::Null;
+    for threaded in [false, true] {
+        let kept = MemoryStore::default();
+        let mut w = made();
+        let (at, stone) = (w.focus, w.palette.material_index("stone").unwrap());
+        w.apply_command(block([30, 30, 30], at + DVec3::Y * 4.0, stone));
+        w.apply_command(Command::Dig { center: at, radius_m: 0.6, material: None });
+        WorldSaver::new(Box::new(kept.clone()), id, Baseline::of(&made())).save(&w, nobody, &|_| false).unwrap();
+
+        let full = Arc::new(AtomicBool::new(false));
+        let store = Full { kept: kept.clone(), full: Arc::clone(&full) };
+        let mut w = made();
+        let mut saver = WorldSaver::new(if threaded { Box::new(Threaded::new(Box::new(store))) } else { Box::new(store) }, id, Baseline::of(&w));
+        saver.load(&mut w, &mut |_, _| {}).unwrap().expect("a save");
+        full.store(true, Ordering::Relaxed);
+        w.apply_command(Command::Dig { center: at + DVec3::X * 3.0, radius_m: 0.6, material: None });
+        assert!(saver.save(&w, nobody, &|_| false).map(|_| ()).and_then(|()| saver.flush()).is_err(), "told");
+        // (as a disk may leave it: some of what was there is no more)
+        kept.0.lock().unwrap().retain(|k, _| !k.starts_with("col/") && !k.starts_with("obj/"));
+        full.store(false, Ordering::Relaxed);
+        saver.save(&w, nobody, &|_| false).unwrap();
+        saver.flush().unwrap();
+        let whole = MemoryStore::default();
+        WorldSaver::new(Box::new(whole.clone()), id, Baseline::of(&made())).save(&w, nobody, &|_| false).unwrap();
+        let (a, b) = (kept.0.lock().unwrap().clone(), whole.0.lock().unwrap().clone());
+        assert!(a.keys().any(|k| k.starts_with("col/")) && a.keys().any(|k| k.starts_with("obj/")));
+        assert!(a.keys().eq(b.keys()), "threaded {threaded}: {:?} and {:?}", a.keys(), b.keys());
+        assert!(a == b, "threaded {threaded}");
+    }
+}

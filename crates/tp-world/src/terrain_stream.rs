@@ -221,6 +221,8 @@ pub struct TerrainColumn {
     pub mass: f64,
     /// Its volume's revision when its written bricks were last noted while the volume was shared ([`Self::note_written`]).
     noted: u64,
+    /// The revision it had once its kept edits were put back, and their mark ([`Self::edits_mark`]).
+    came_back: Option<(u64, u64)>,
 }
 
 /// An edited brick of a column that left: its place (x and z in the column, its layer counted from the terrain's origin) and its runs.
@@ -232,6 +234,8 @@ pub struct StoredBrick {
 /// What a column that left keeps of its edits (`TerrainField.stored`).
 pub struct StoredColumn {
     pub revision: u64,
+    /// What its edits go by ([`TerrainColumn::edits_mark`]).
+    pub mark: u64,
     pub bricks: Vec<StoredBrick>,
     /// Its base (voxels from the terrain's origin) when a crater reaches under the one it is generated with: it comes back as deep.
     pub base: Option<i32>,
@@ -313,6 +317,12 @@ impl TerrainColumn {
         }
     }
 
+    /// What its edits go by: a number that never comes twice for other edits of the same column, the same once it left and came back with them
+    /// (a save writes them again only when it changed).
+    pub fn edits_mark(&self) -> u64 {
+        self.came_back.filter(|c| c.0 == self.revision).map_or(self.revision, |c| c.1)
+    }
+
     /// Its edited bricks in runs (`TerrainField.edits`), `None` when it is as generated. `craters`: those it was carved by.
     fn edits(&self, craters: &Craters) -> Option<StoredColumn> {
         // (its crater's bricks are made with it, and are no edits: generated at its usual depth, the physics would stand on its base, in the
@@ -337,7 +347,7 @@ impl TerrainColumn {
                 StoredBrick { at: [x as i32, by0 + y as i32, z as i32], runs }
             })
             .collect();
-        Some(StoredColumn { revision: self.revision, bricks, base })
+        Some(StoredColumn { revision: self.revision, mark: self.edits_mark(), bricks, base })
     }
 
     pub fn world_origin(&self) -> DVec3 {
@@ -925,6 +935,7 @@ impl TerrainStream {
             carving: 0,
             mass,
             noted: 0,
+            came_back: None,
         };
         if copy.craters < oracle_craters.len() {
             carve_column_oracle(&mut col, oracle_craters, copy.craters, palette);
@@ -974,6 +985,7 @@ impl TerrainStream {
             carving: 0,
             mass,
             noted: 0,
+            came_back: None,
         }
     }
 
@@ -1031,6 +1043,7 @@ impl TerrainStream {
             carving: 0,
             mass,
             noted: 0,
+            came_back: None,
         }
     }
 
@@ -1440,6 +1453,9 @@ impl TerrainStream {
     fn restore_edits(&mut self, key: (i32, i32), tick: u64) {
         let Some(stored) = self.stored.remove(&key) else { return };
         self.put_bricks(key, &stored.bricks, Some(stored.revision), stored.base, tick, false);
+        if let Some(col) = self.columns.get_mut(&key) {
+            col.came_back = Some((col.revision, stored.mark));
+        }
     }
 
     /// Bricks put in loaded column `key` (`restore_edits`, a mirror's [`Self::apply_remote_bricks`] with `draw`: the renderer told),
@@ -2681,6 +2697,7 @@ impl TerrainStream {
                     carving: 0,
                     mass: 0.0,
                     noted: 0,
+                    came_back: None,
                 };
                 for cr in &legacy_craters {
                     apply_crater_to_column(&mut tmp, cr, None, None, None);
@@ -2831,6 +2848,7 @@ impl TerrainStream {
                     carving: 0,
                     mass: 0.0,
                     noted: 0,
+                    came_back: None,
                 };
                 for cr in &legacy_craters {
                     apply_crater_to_column(&mut tmp, cr, None, None, None);
@@ -3272,7 +3290,9 @@ impl TerrainStream {
             };
             self.render_backlog.push(([key.0 * 4 + b.at[0], b.at[1], key.1 * 4 + b.at[2]], content));
         }
-        let stored = self.stored.entry(key).or_insert_with(|| StoredColumn { revision: 0, bricks: Vec::new(), base: None });
+        let stored = self.stored.entry(key).or_insert_with(|| StoredColumn { revision: 0, mark: 0, bricks: Vec::new(), base: None });
+        stored.revision += 1;
+        stored.mark = stored.revision;
         for b in bricks {
             match stored.bricks.iter_mut().find(|s| s.at == b.at) {
                 Some(s) => s.runs = b.runs,
