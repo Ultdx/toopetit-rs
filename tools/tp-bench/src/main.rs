@@ -21,6 +21,7 @@
 //!   tp-bench net        [--scene=test-river] [--bots=4] [--seconds=12] [--walk] [--blasts=0] [--spread=6] [--quic]
 
 mod actors;
+mod blow;
 mod load;
 mod city_blast;
 mod collapse;
@@ -67,6 +68,7 @@ fn main() -> ExitCode {
         "crash" => crash::run(rest),
         "dig" => dig::run(rest),
         "fell" => fell::run(rest),
+        "blow" => blow::run(rest),
         "fine" => fine::run(rest),
         "water" => water::run(rest),
         "stream" => stream::run(rest),
