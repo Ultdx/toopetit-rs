@@ -7945,3 +7945,9 @@ a column does it now (`terrain.md`, *Columns that leave and come back*); the ste
 the edited ones a step takes 8, the nearest first, beside the pinned ones. Measured on a loaded machine, two runs: 20 columns in one step, 26.9 and 28.0 ms, before; now 8 at most, the
 longest step 0.21 and 0.25 ms for a gallery 2 m deep. For one 30 m deep it was 6.7 and 1.2 ms (0.16 to 3.8 ms in three earlier runs of the same code), with the same count of columns and
 bricks taken in and none put back by the step: not explained. A column that leaves still has its edits coded by the step (4 to 16 ms for 20 of them).
+
+## The undo log is told of the columns the steps grow
+
+A column loaded shallow for a far vehicle is deepened by a thread as a player comes near; prints, water and snow make a column higher. The undo log was told of the columns a command grows
+alone: a strict undo of an edit made before was refused. The world tells it of all of them (`VoxelWorld::follow_growth`, each step and before each command;
+`an_edit_of_a_shallow_column_is_undone_once_it_is_deep`).

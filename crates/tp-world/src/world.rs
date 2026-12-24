@@ -1409,6 +1409,13 @@ impl VoxelWorld {
         }
     }
 
+    /// The undo log follows the columns the steps grew, as it does those a command grows.
+    pub(crate) fn follow_growth(&mut self) {
+        for g in self.terrain.take_grown_columns() {
+            self.transactions.shift_column(g.key.0, g.key.1, g.layers_below, g.revision_before, g.revision_after);
+        }
+    }
+
     /// Whether a column is loaded and its plants and trees are in the world.
     pub fn column_ready(&self, key: (i32, i32)) -> bool {
         self.terrain.columns.contains_key(&key) && self.scatter_of.contains_key(&key)
@@ -1810,6 +1817,7 @@ impl VoxelWorld {
         if self.transactions.author != self.command_player {
             self.transactions.author.clone_from(&self.command_player);
         }
+        self.follow_growth();
         // (the bricks of the regional objects it writes, generated first; what it wrote in them edited at once, read as written)
         self.regional_before(&cmd);
         // (a hole in soft matter: the links of its lattice it crosses cut)
@@ -3326,6 +3334,7 @@ impl VoxelWorld {
             self.tick,
             8,
         );
+        self.follow_growth();
         self.terrain.update_physics_region(&points, &pins, self.tick);
         for finished in self.terrain.step_blasts(4.0) {
             for (key, [lx, ly, lz]) in finished.surface {

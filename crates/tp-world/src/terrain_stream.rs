@@ -603,6 +603,8 @@ pub struct TerrainStream {
     pub job_ro: Option<Arc<TerrainChunkJob>>,
     /// The job of the columns made in a command (`ensure_column`, `fit`, `deepen`), kept.
     sync_job: Option<TerrainChunkJob>,
+    /// The columns the steps grew, out of a command, since the last call to [`Self::take_grown_columns`].
+    grown_columns: Vec<GrownColumn>,
     /// What the terrain's reliefs share, made once (`job_ro`'s) and given to every job made after.
     parts: Option<ReliefParts>,
     /// The threads that make, deepen, and carve its columns out of the step, once started ([`Self::start_pool`]).
@@ -752,6 +754,7 @@ impl TerrainStream {
             origin,
             job_ro,
             sync_job: None,
+            grown_columns: Vec::new(),
             parts,
             #[cfg(not(target_arch = "wasm32"))]
             pool: None,
@@ -1528,7 +1531,9 @@ impl TerrainStream {
             return false;
         };
         if let Some(col) = self.columns.get_mut(&key) {
+            let (revision_before, layers_below) = (col.revision, ((col.y_min_cm - d.base) / 16) as u32);
             col.reshape(d.base, d.height, Some(d.volume), None, &self.palette);
+            self.grown_columns.push(GrownColumn { key, layers_below, revision_before, revision_after: col.revision });
             self.deepened_count += 1;
             self.dirty_columns.insert(key);
             self.static_keys.insert(key);
@@ -1602,7 +1607,9 @@ impl TerrainStream {
                     return false;
                 }
                 col.shallow = false;
+                let (revision_before, layers_below) = (col.revision, ((col.y_min_cm - d.base) / 16) as u32);
                 col.reshape(d.base, d.height, Some(d.volume), None, &self.palette);
+                self.grown_columns.push(GrownColumn { key, layers_below, revision_before, revision_after: col.revision });
                 self.deepened_count += 1;
                 self.dirty_columns.insert(key);
                 self.static_keys.insert(key);
@@ -2793,6 +2800,11 @@ impl TerrainStream {
         removed
     }
 
+    /// The columns the steps grew since the last call, for who keeps a place in them by its brick (the undo log).
+    pub fn take_grown_columns(&mut self) -> Vec<GrownColumn> {
+        std::mem::take(&mut self.grown_columns)
+    }
+
     /// Columns grow where a command reaches (`terrain.ts:fit`).
     pub fn fit(&mut self, shape: FitShape, up: bool, tick: u64) -> Vec<GrownColumn> {
         let Some(below) = self.gen_cfg.as_ref().map(|c| {
@@ -3008,7 +3020,9 @@ impl TerrainStream {
             });
             let Some(over) = over else { continue };
             if let Some(col) = self.columns.get_mut(&key) {
+                let revision_before = col.revision;
                 col.reshape(y_base, hi2 - y_base, None, Some(over), &self.palette);
+                self.grown_columns.push(GrownColumn { key, layers_below: 0, revision_before, revision_after: col.revision });
                 self.dirty_columns.insert(key);
                 self.static_keys.insert(key);
                 grown.push(key);

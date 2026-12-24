@@ -16,7 +16,7 @@ use serde_json::Value;
 use tp_physics::Stamp;
 use tp_scene::{FsAssetSource, TerrainChunkJob, load_scene};
 use tp_voxel::{BrickKey, SparseVolume};
-use tp_world::{COL_SIZE_M, VoxelWorld};
+use tp_world::{COL_SIZE_M, Command, CommandOutcome, FIXED_DT, ModifyOp, ModifyShape, UndoMode, VoxelWorld};
 
 fn load_golden() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/columns/columns-golden.json.gz");
@@ -470,4 +470,48 @@ fn animated_walker_counted_by_root_in_stream_pins() {
         !pins.contains(&root_col),
         "animated walker parts must NOT pin their columns as bodies (only root in rides!)"
     );
+}
+
+/// An edit of a shallow column is taken back once the threads deepened it: the undo log follows its bricks and its revision.
+#[test]
+fn an_edit_of_a_shallow_column_is_undone_once_it_is_deep() {
+    let Some(mut w) = oracle_world("caves") else { return };
+    let loaded: Vec<(i32, i32)> = w.terrain.columns.keys().copied().collect();
+    for k in loaded {
+        w.terrain.unload_column(k);
+    }
+    let ss = &load_golden()["streamShallow"];
+    let key = (ss["cx"].as_i64().unwrap() as i32, ss["cz"].as_i64().unwrap() as i32);
+    let middle = w.terrain.origin + DVec3::new(f64::from(key.0) + 0.5, 0.0, f64::from(key.1) + 0.5) * COL_SIZE_M;
+    let pins: FxHashSet<(i32, i32)> = [key].into_iter().collect();
+    w.terrain.update_stream(&[middle + DVec3::X * 60.0], &pins, Some(&pins), None, 0, usize::MAX);
+    let (base, top) = (w.terrain.columns[&key].y_min_cm, w.terrain.ground_height_m(middle.x, middle.z));
+    assert!(w.terrain.columns[&key].shallow);
+    let cells = |w: &VoxelWorld| {
+        let c = &w.terrain.columns[&key];
+        (base..base + 256).flat_map(|y| (0..64).map(move |x| (x, y))).map(|(x, y)| c.volume.get(x, y - c.y_min_cm, 32)).collect::<Vec<u8>>()
+    };
+    let whole = cells(&w);
+    let shape = ModifyShape::Sphere { center: [middle.x, top, middle.z], radius_m: 0.25 };
+    w.apply_command(Command::ModifyVolume { shape, op: ModifyOp::Remove, material: 0, only_materials: None, undo: UndoMode::Strict, targets: None });
+    let dug = cells(&w);
+    assert!(whole != dug && w.terrain.columns[&key].shallow, "dug, shallow still");
+
+    w.terrain.start_pool(1);
+    w.focus = middle.with_y(top + 1.0);
+    let mut steps = 0;
+    while w.terrain.columns[&key].shallow {
+        assert!(steps < 2000, "never deepened");
+        steps += 1;
+        w.step(FIXED_DT);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    // (grown upwards too, out of a command)
+    let c = &w.terrain.columns[&key];
+    let up = c.world_origin().y + f64::from(c.volume.dims.y) * 0.01 + 0.5;
+    assert_eq!(w.terrain.fit_up(middle, middle, up, 0), [key]);
+    assert!(w.terrain.columns[&key].y_min_cm < base && cells(&w) == dug, "deeper, dug as it was");
+    let undone = w.apply_command(Command::Undo { mode: UndoMode::Strict });
+    assert!(matches!(undone, CommandOutcome::Undone(_)), "{undone:?}");
+    assert!(cells(&w) == whole, "whole again");
 }

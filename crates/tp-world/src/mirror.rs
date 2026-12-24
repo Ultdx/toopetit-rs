@@ -107,6 +107,7 @@ impl VoxelWorld {
         let points: Vec<DVec3> = if self.focus_points.is_empty() { vec![self.focus] } else { self.focus_points.clone() };
         let pins = FxHashSet::default();
         self.terrain.update_stream(&points, &pins, None, None, self.tick, 8);
+        self.follow_growth();
         self.terrain.update_physics_region(&points, &pins, self.tick);
         self.queue_water_columns();
         self.integrate_columns(false);
