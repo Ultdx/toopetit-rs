@@ -7474,3 +7474,20 @@ After a blast near the eye the ground stood for a while in cells of 4 to 32 cm. 
   the finest the eye wants there, in one batch, each after the one over it (`submit_edit_children`): one not in the tree yet is found by its place when its children arrive (`UNPLACED`).
 - **By cubes.** The edits wait sorted by cubes of 4 bricks, the nearest first: a batch's 64 bricks share their neighbours and their parents. 13 % less time for a crater.
 - Left: the images until it is open are the edits' own time, 4 ms an image (`edit_ms`): 11,700 bricks for a crater of 2.5 m.
+
+## Grass torn off by a blast leaves the image at once, and the ground under it is fine
+
+In a meadow, grass in patches wider than what is between them, a crater of 2 m that empties them stood in cells of 8 cm for seconds, and the grass it had torn off with it. Told image by image
+(`crater_drawn_fine.rs`, `meadow`: 246 patches changed at once), before and now:
+
+| | the ground open | as fine as it ends up | open and coarse meanwhile | the last patch gone from the image |
+| --- | --- | --- | --- | --- |
+| before | 12 images | 102 | 90 | after the 100th |
+| now | 8 | **12** | 4 | **26** |
+
+- **Once each.** Every patch asked for the nodes it leaves, those it shares with its neighbours too: 5,400 parents to make again, 64 an image, where some 900 are. Each is asked for once
+  (`tidy_refresh`), those whose children the image shows first; and not at all where one made since the patch was told to leave is on its way.
+- **In turn.** One batch comes back an image, and the plants' went first: the ground waited for the last of them. They go in turn.
+- **Nothing waits for what is no more.** A plant with nothing in its place no longer holds back those about it, nor waits for them but where one waits for its own tree. In one group, the
+  meadow left when its last patch was ready.
+- **An edited brick once for all.** The finest ones are the column's as it is, whatever plants left them; those over them are asked for together, a level once all are done with the one under it.

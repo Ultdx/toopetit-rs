@@ -1961,7 +1961,8 @@ impl VoxelRenderer {
         (self.objects.build_ms, self.objects.build_bricks) = (f64::INFINITY, usize::MAX);
         // (the scattered objects drawn as objects from this frame on leave the terrain's tree)
         for o in self.objects.have_left() {
-            self.tree_lod.unstamp(&o);
+            let replaced = self.objects.takes_place_of(&o.id);
+            self.tree_lod.unstamp_as(&o, replaced);
         }
         self.tree_lod.step_parts.objects = t_part.elapsed().as_secs_f64() * 1000.0;
         let t_part = std::time::Instant::now();

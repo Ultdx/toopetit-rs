@@ -8,9 +8,9 @@
 //!   freed: nine tenths of a tree's nodes, its crown in the air;
 //! - the others are made again by the GPU generator (`RenderTreeLod::submit_refresh`, the nearest first): the relief and the other
 //!   objects there, as they were generated, their normals and coverage too;
-//! - where an edit is stored (the edits waiting there applied first), only the object's cells change, to what the world's column holds there (the column never held the object,
+//! - where an edit is stored (the edits waiting there applied first), its cells are what the world's column holds there (the column never held the object,
 //!   and a crater dug in it is in it, not in the generator), and the edited nodes over it are made again from the generator and from
-//!   their edited children: by the GPU's, a level after the other (`EditQueue::ask_anew`). Made on the CPU in the
+//!   their edited children: by the GPU's, a level after the other (`EditQueue::ask_anew`), once for all the objects that left them. Made on the CPU in the
 //!   frame, with all their plants, one of 160 m took 10 s where the ground was dug far from the eye.
 //!
 //! The oracle makes every level-0 brick under the object again on its GPU generator and stores each as an edit. Done on the CPU, a forest's
@@ -39,8 +39,11 @@ pub(crate) struct Unstamping {
     /// Its rule and its seed, and the volume they make (none until it is built, on a thread of its own).
     variant: (usize, i32),
     volume: Option<Arc<SparseVolume>>,
-    /// When it was told to leave.
+    /// Something is drawn in its place once it has left: itself as an object, its pieces.
+    replaced: bool,
+    /// When it was told to leave, and how many were with it by then.
     told: Instant,
+    nth: usize,
     /// The batches sent when it began: those still in flight may hold it.
     since: u64,
     /// The edited nodes its matter reaches, the finest first, still to make again; `None` until the tree is walked.
@@ -50,6 +53,13 @@ pub(crate) struct Unstamping {
     made: FxHashSet<(u8, [i32; 3])>,
     /// Edits waited in its box as it left: the nodes over them, reduced since, may hold it again.
     early: bool,
+}
+
+impl Unstamping {
+    /// The level of the edited nodes it is at; none before it has left, or once they are all made.
+    fn level(&self) -> Option<u8> {
+        self.asked.first().or_else(|| self.edited.as_ref()?.front()).map(|n| n.0)
+    }
 }
 
 /// The level-0 bricks the box of `inst` meets, from the first to past the last, one wider.
@@ -66,13 +76,19 @@ fn instance(rt: &mut crate::tree_lod::TerrainRuntime, o: &Stamped) -> RegionInst
 /// How long a scattered object that may leave waits at the most for those that share its nodes (seconds): [`RenderTreeLod::together_s`].
 pub(crate) const TOGETHER_S: f32 = 0.5;
 
+/// Whether the boxes of two objects meet, within a cell of the coarsest nodes that show one by the eye.
+fn meet(a: &RegionInstance, b: &RegionInstance) -> bool {
+    (0..3).all(|k| a.lo[k] < b.hi[k] + 32.0 && b.lo[k] < a.hi[k] + 32.0)
+}
+
 /// The objects of `list` still in the nodes, by groups whose boxes meet, in the order of the list: they leave in one image. No node is made with an object told to
 /// leave: the bushes gone first, their nodes made again took with them what a pine that still waited had there, and the image had it nowhere.
+/// One with nothing to draw in its place is alone in its own: it waits for those it touches, nothing waits for it. In one group, the grass a blast tore off
+/// held the whole meadow back.
 fn together(list: &[Unstamping]) -> Vec<Vec<usize>> {
-    let mut rest: Vec<usize> = (0..list.len()).filter(|&i| list[i].edited.is_none()).collect();
-    // (within a cell of the coarsest nodes that show one by the eye)
-    let meet = |a: &RegionInstance, b: &RegionInstance| (0..3).all(|k| a.lo[k] < b.hi[k] + 32.0 && b.lo[k] < a.hi[k] + 32.0);
-    let mut out = Vec::new();
+    let still = |i: &usize| list[*i].edited.is_none();
+    let mut out: Vec<Vec<usize>> = (0..list.len()).filter(|&i| !list[i].replaced).filter(still).map(|i| vec![i]).collect();
+    let mut rest: Vec<usize> = (0..list.len()).filter(|&i| list[i].replaced).filter(still).collect();
     while !rest.is_empty() {
         let mut group = vec![rest.remove(0)];
         let mut n = 0;
@@ -97,16 +113,23 @@ impl RenderTreeLod {
     /// Scattered object `o` taken out of the terrain's tree (`unstamp`): no node made from now on holds it, and it leaves those there
     /// (`pump_unstamps`). False if it was out already.
     pub fn unstamp(&mut self, o: &Stamped) -> bool {
+        self.unstamp_as(o, true)
+    }
+
+    /// The same, told whether something is drawn in its place.
+    pub(crate) fn unstamp_as(&mut self, o: &Stamped, replaced: bool) -> bool {
         let Some(rt) = self.terrain.as_mut() else { return false };
         if !rt.job.unstamped.insert(o.id.clone()) {
             return false;
         }
         rt.left.push(o.clone());
-        let inst = instance(rt, o);
+        let (inst, nth) = (instance(rt, o), rt.left.len());
         rt.unstamping.push(Unstamping {
+            nth,
             inst,
             variant: (o.rule, o.seed),
             volume: None,
+            replaced,
             told: Instant::now(),
             since: self.batches_sent,
             edited: None,
@@ -153,6 +176,17 @@ impl RenderTreeLod {
         })
     }
 
+    /// What waits of the scattered objects being taken out, in words (a test's, a bench's).
+    pub fn leaving(&self) -> String {
+        let Some(rt) = self.terrain.as_ref() else { return String::new() };
+        let of = |f: &dyn Fn(&Unstamping) -> bool| rt.unstamping.iter().filter(|u| f(u)).count();
+        let nodes: usize = rt.unstamping.iter().map(|u| u.edited.as_ref().map_or(0, |e| e.len() + u.asked.len())).sum();
+        format!(
+            "{} leave: {} with no volume yet, {} still in the nodes, {nodes} edited nodes to make again; {} parents to refresh, {} batches in flight",
+            rt.unstamping.len(), of(&|u| u.volume.is_none()), of(&|u| u.edited.is_none()), rt.refresh_queue.len(), self.batches_sent - self.batches_done
+        )
+    }
+
     /// The scattered objects being taken out leave the tree's nodes, for `ms` at most; `truth` reads the world's terrain at a voxel of the
     /// terrain's frame (None where no column is loaded). Returns the nodes left.
     pub fn pump_unstamps(&mut self, ms: f64, truth: &dyn Fn(i32, i32, i32) -> Option<u8>) -> usize {
@@ -166,9 +200,13 @@ impl RenderTreeLod {
         let size = |u: &Unstamping| (0..3).map(|a| u.inst.hi[a] - u.inst.lo[a]).product::<f64>();
         list.sort_by(|a, b| a.edited.is_some().cmp(&b.edited.is_some()).then(size(b).total_cmp(&size(a))));
         list.retain_mut(|u| u.edited.is_some() || self.prepare(u));
+        let mut left = false;
         for group in together(&list) {
             // (one that waits for what it needs: those that share nodes with it wait too, for a while)
-            let waits = group.iter().any(|&i| !self.may_leave(&list[i]));
+            let waits = group.iter().any(|&i| {
+                let u = &list[i];
+                !self.may_leave(u) || (!u.replaced && list.iter().any(|o| o.replaced && o.edited.is_none() && meet(&u.inst, &o.inst) && !self.may_leave(o)))
+            });
             if start.elapsed().as_secs_f64() * 1e3 > ms {
                 break;
             }
@@ -176,65 +214,91 @@ impl RenderTreeLod {
                 if self.may_leave(&list[i]) && (!waits || list[i].told.elapsed().as_secs_f32() > self.together_s) {
                     let (lo, hi) = bricks_of(&list[i].inst);
                     list[i].early = self.edit_queue.waits_within(lo, hi);
-                    list[i].edited = Some(self.leave_nodes(&list[i].inst));
+                    list[i].edited = Some(self.leave_nodes(&list[i].inst, list[i].since));
+                    left = true;
                 }
             }
         }
-        list.retain_mut(|u| {
-            if u.edited.is_none() || start.elapsed().as_secs_f64() * 1e3 > ms {
-                return true;
-            }
-            let (edited, volume) = (u.edited.as_mut().unwrap(), u.volume.as_ref().unwrap());
-            loop {
-                // (a level once those under it are there: each is reduced from its children)
-                if u.asked.iter().any(|&(k, b)| self.edit_queue.asked_anew(k, b)) {
-                    return true;
-                }
-                u.made.extend(u.asked.drain(..).filter(|n| n.0 > 0));
-                let Some(&(k, b)) = edited.front() else { break };
-                if k > 0 && !self.made_here(k, b) {
-                    while let Some((k, b)) = edited.pop_front_if(|n| n.0 == k) {
-                        self.edit_queue.ask_anew(k, b);
-                        u.asked.push((k, b));
-                    }
-                    return true;
-                }
-                if k == 0 && !self.stamps_ready(b) {
-                    return true;
-                }
-                // (no column there to read what it held: the relief there asked too, for all such bricks at once)
-                let bare = |this: &Self, b: [i32; 3]| truth(b[0] * 16, b[1] * 16, b[2] * 16).is_some() || this.edit_queue.bare.contains_key(&b) || this.made_here(0, b);
-                if k == 0 && !bare(self, b) {
-                    let asked: Vec<[i32; 3]> = edited.iter().filter(|n| n.0 == 0 && !bare(self, n.1)).map(|n| n.1).collect();
-                    asked.iter().for_each(|&b| self.edit_queue.ask_anew(0, b));
-                    u.asked.extend(asked.into_iter().map(|b| (0, b)));
-                    return true;
-                }
-                edited.pop_front();
-                self.remake_edited(k, b, &u.inst, volume, truth);
-                u.made.insert((k, b));
-                if start.elapsed().as_secs_f64() * 1e3 > ms {
-                    return true;
-                }
-            }
-            // (its nodes all made again: those edited since, reduced from nodes that still held it; all those over the finest where edits waited as it
-            // left, one made again then may have been reduced since from one that was not. The finest are the column's and never hold it)
-            let (lo, hi) = bricks_of(&u.inst);
-            if self.terrain.as_ref().is_some_and(|rt| rt.refreshing()) || self.edit_queue.waits_within(lo, hi) {
-                return true;
-            }
-            if std::mem::take(&mut u.early) {
-                u.made.retain(|n| n.0 == 0);
-                u.made.extend(self.edits.level(0).filter(|b| (0..3).all(|a| b[a] >= lo[a] && b[a] < hi[a])).map(|b| (0, *b)));
-            }
-            edited.extend(self.edited_under(&u.inst).into_iter().filter(|n| !u.made.contains(n)));
-            !edited.is_empty()
-        });
+        if left {
+            self.tidy_refresh();
+        }
+        let mut keep = vec![true; list.len()];
+        for i in 0..list.len() {
+            // (a level once all those about it are done with the ones under it: made again for one and then for the next, the nodes a meadow shares were as many
+            // times as it has patches there)
+            let level = list[i].level().unwrap_or(0);
+            let last = level > 0 && list[i].asked.is_empty() && list.iter().any(|o| o.level().is_some_and(|l| l < level) && meet(&o.inst, &list[i].inst));
+            keep[i] = last || self.remake_level(&mut list[i], start, ms, truth);
+        }
+        let mut keep = keep.into_iter();
+        list.retain(|_| keep.next().unwrap());
         if let Some(rt) = self.terrain.as_mut() {
             list.append(&mut rt.unstamping);
             rt.unstamping = list;
+            if rt.unstamping.is_empty() {
+                rt.refreshed.clear();
+                rt.remade.clear();
+            }
         }
         self.unstamps_waiting()
+    }
+
+    /// The edited nodes `u` left made again, up to those the generator is asked for. False once all are.
+    fn remake_level(&mut self, u: &mut Unstamping, start: Instant, ms: f64, truth: &dyn Fn(i32, i32, i32) -> Option<u8>) -> bool {
+        if u.edited.is_none() || start.elapsed().as_secs_f64() * 1e3 > ms {
+            return true;
+        }
+        let (edited, volume) = (u.edited.as_mut().unwrap(), u.volume.as_ref().unwrap());
+        loop {
+            // (a level once those under it are there: each is reduced from its children)
+            if u.asked.iter().any(|&(k, b)| self.edit_queue.asked_anew(k, b)) {
+                return true;
+            }
+            u.made.extend(u.asked.drain(..).filter(|n| n.0 > 0));
+            let Some(&(k, b)) = edited.front() else { break };
+            // (made again for another since this one was told to leave: without it too)
+            if k == 0 && self.terrain.as_ref().is_some_and(|rt| rt.remade.get(&b).is_some_and(|&n| n >= u.nth)) {
+                edited.pop_front();
+                u.made.insert((k, b));
+                continue;
+            }
+            if k > 0 && !self.made_here(k, b) {
+                while let Some((k, b)) = edited.pop_front_if(|n| n.0 == k) {
+                    self.edit_queue.ask_anew(k, b);
+                    u.asked.push((k, b));
+                }
+                return true;
+            }
+            if k == 0 && !self.stamps_ready(b) {
+                return true;
+            }
+            // (no column there to read what it held: the relief there asked too, for all such bricks at once)
+            let bare = |this: &Self, b: [i32; 3]| truth(b[0] * 16, b[1] * 16, b[2] * 16).is_some() || this.edit_queue.bare.contains_key(&b) || this.made_here(0, b);
+            if k == 0 && !bare(self, b) {
+                let asked: Vec<[i32; 3]> = edited.iter().filter(|n| n.0 == 0 && !bare(self, n.1)).map(|n| n.1).collect();
+                asked.iter().for_each(|&b| self.edit_queue.ask_anew(0, b));
+                u.asked.extend(asked.into_iter().map(|b| (0, b)));
+                return true;
+            }
+            edited.pop_front();
+            self.remake_edited(k, b, &u.inst, volume, truth);
+            u.made.insert((k, b));
+            if start.elapsed().as_secs_f64() * 1e3 > ms {
+                return true;
+            }
+        }
+        // (its nodes all made again: those edited since, reduced from nodes that still held it; all those over the finest where edits waited as it
+        // left, one made again then may have been reduced since from one that was not. The finest are the column's and never hold it)
+        let (lo, hi) = bricks_of(&u.inst);
+        if self.terrain.as_ref().is_some_and(|rt| rt.refreshing()) || self.edit_queue.waits_within(lo, hi) {
+            return true;
+        }
+        if std::mem::take(&mut u.early) {
+            u.made.retain(|n| n.0 == 0);
+            u.made.extend(self.edits.level(0).filter(|b| (0..3).all(|a| b[a] >= lo[a] && b[a] < hi[a])).map(|b| (0, *b)));
+        }
+        edited.extend(self.edited_under(&u.inst).into_iter().filter(|n| !u.made.contains(n)));
+        !edited.is_empty()
     }
 
     /// What `u` is made of, and what stands about it, asked for: made on threads of their own where they are not there, far from the eye most often. False when
@@ -269,8 +333,8 @@ impl RenderTreeLod {
     }
 
     /// The resident nodes the matter of `inst` reaches: those nothing else fills emptied, the parents of the others queued to be made
-    /// again. Returns the edited ones, the finest first.
-    fn leave_nodes(&mut self, inst: &RegionInstance) -> VecDeque<(u8, [i32; 3])> {
+    /// again, but for those asked of the generator already after batch `since`, made without it then. Returns the edited ones, the finest first.
+    fn leave_nodes(&mut self, inst: &RegionInstance, since: u64) -> VecDeque<(u8, [i32; 3])> {
         let mut edited = Vec::new();
         let Some(rt) = self.terrain.as_mut() else { return edited.into() };
         let g = rt.origin;
@@ -331,7 +395,7 @@ impl RenderTreeLod {
                     again = true;
                 }
             }
-            if again {
+            if again && !rt.refreshed.get(&id).is_some_and(|r| r.0 == self.store.stamp[id] && r.1 > since) {
                 let away = (0..3).map(|a| {
                     let lo = b[a] as f64 * 2.0 * size;
                     (lo - rt.eye_v_now[a]).max(rt.eye_v_now[a] - lo - 2.0 * size).max(0.0).powi(2)
@@ -342,13 +406,20 @@ impl RenderTreeLod {
         for id in emptied {
             self.empty_node(id);
         }
-        // (furthest first, taken from the end)
-        if let Some(rt) = self.terrain.as_mut() {
-            rt.refresh_queue.sort_by(|a, b| b.4.total_cmp(&a.4));
-        }
         edited.sort_unstable();
         edited.dedup();
         edited.into()
+    }
+
+    /// The parents to make again once each, whatever the objects that leave them: those whose children the image shows first, then the nearest (taken from the
+    /// end). Each asked for by each of them, a meadow's were made again as many times as it had patches of grass over a place, and the ground under it after them all.
+    fn tidy_refresh(&mut self) {
+        let Some(rt) = self.terrain.as_mut() else { return };
+        let mut seen = FxHashSet::default();
+        rt.refresh_queue.retain(|r| self.store.stamp.get(r.0) == Some(&r.1) && seen.insert(r.0));
+        let child = &self.store.child;
+        let shown = |r: &Refresh| (child[r.0].max(0) as usize..).take(8).any(|c| child[c] <= 0);
+        rt.refresh_queue.sort_by_cached_key(|r| (shown(r), std::cmp::Reverse((r.4 * 16.0) as u64)));
     }
 
     /// The edited nodes the matter of `inst` reaches, the finest first.
@@ -388,25 +459,35 @@ impl RenderTreeLod {
             // (made only if a cell of it has no column, and it was not asked: far from the eye it was)
             let mut without = self.edit_queue.bare.remove(&b);
             let o = b.map(|x| x * 16);
-            let lo = |a: usize| 0.max(inst.lo[a].floor() as i32 - 1 - o[a]);
-            let hi = |a: usize| 16.min(inst.hi[a].ceil() as i32 + 1 - o[a]);
-            for z in lo(2)..hi(2) {
-                for y in lo(1)..hi(1) {
-                    for x in lo(0)..hi(0) {
-                        if instance_cell(v, inst, o[0] + x, o[1] + y, o[2] + z) != 0 {
-                            let i = (x + 16 * y + 256 * z) as usize;
-                            // (no column there: what the edit emptied stays empty)
-                            cells[i] = match truth(o[0] + x, o[1] + y, o[2] + z) {
-                                Some(m) => m,
-                                None if cells[i] == 0 => 0,
-                                None => {
-                                    if without.is_none() {
-                                        without = made(self);
+            if truth(o[0], o[1], o[2]).is_some() {
+                // (its column is there: all of it as the column has it, once for all that left it)
+                for (i, c) in cells.iter_mut().enumerate().filter(|c| *c.1 != 0) {
+                    *c = truth(o[0] + (i & 15) as i32, o[1] + (i >> 4 & 15) as i32, o[2] + (i >> 8) as i32).unwrap_or(*c);
+                }
+                if let Some(rt) = self.terrain.as_mut() {
+                    rt.remade.insert(b, rt.left.len());
+                }
+            } else {
+                let lo = |a: usize| 0.max(inst.lo[a].floor() as i32 - 1 - o[a]);
+                let hi = |a: usize| 16.min(inst.hi[a].ceil() as i32 + 1 - o[a]);
+                for z in lo(2)..hi(2) {
+                    for y in lo(1)..hi(1) {
+                        for x in lo(0)..hi(0) {
+                            if instance_cell(v, inst, o[0] + x, o[1] + y, o[2] + z) != 0 {
+                                let i = (x + 16 * y + 256 * z) as usize;
+                                // (no column there: what the edit emptied stays empty)
+                                cells[i] = match truth(o[0] + x, o[1] + y, o[2] + z) {
+                                    Some(m) => m,
+                                    None if cells[i] == 0 => 0,
+                                    None => {
+                                        if without.is_none() {
+                                            without = made(self);
+                                        }
+                                        let Some(w) = without.as_ref() else { return };
+                                        w[i]
                                     }
-                                    let Some(w) = without.as_ref() else { return };
-                                    w[i]
-                                }
-                            };
+                                };
+                            }
                         }
                     }
                 }

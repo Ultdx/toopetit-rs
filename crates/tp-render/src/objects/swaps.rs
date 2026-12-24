@@ -411,6 +411,11 @@ impl SceneObjectsGpu {
         }
     }
 
+    /// Whether anything is drawn in the place of scattered object `id`, or about to be: itself, a piece of it.
+    pub(crate) fn takes_place_of(&self, id: &str) -> bool {
+        self.entries.iter().any(|e| e.id == id || root_of(&e.id) == id) || self.swaps.coming.keys().any(|c| root_of(c) == id)
+    }
+
     /// The scattered objects that leave the terrain's tree, for it to be told.
     pub(crate) fn have_left(&mut self) -> Vec<Stamped> {
         let left = std::mem::take(&mut self.swaps.left);

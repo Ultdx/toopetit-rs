@@ -265,6 +265,12 @@ pub struct TerrainRuntime {
     pub(crate) refresh_queue: Vec<crate::unstamp::Refresh>,
     /// The refreshes sent, the oldest first, with the number of their batch.
     refresh_sent: VecDeque<(u64, Vec<crate::unstamp::Refresh>)>,
+    /// Those sent since objects began to leave: their stamps, and the last batch each went with.
+    pub(crate) refreshed: FxHashMap<usize, (u32, u64)>,
+    /// The finest edited bricks made again since objects began to leave: how many had left by then.
+    pub(crate) remade: FxHashMap<[i32; 3], usize>,
+    /// The last batch sent for what changed was theirs, not the ground's (`submit_edit_children`).
+    refreshed_last: bool,
     /// Current lying snow depth (cm) reflected by the terrain render tree (`TreeLod.snowDepth`).
     pub snow_depth: i32,
     /// Surface parents waiting for progressive snow refresh, sorted furthest-first so `pop()` gets nearest-first.
@@ -347,6 +353,9 @@ impl TerrainRuntime {
             left: Vec::new(),
             refresh_queue: Vec::new(),
             refresh_sent: VecDeque::new(),
+            refreshed: FxHashMap::default(),
+            refreshed_last: false,
+            remade: FxHashMap::default(),
             snow_depth: 0,
             snow_queue: Vec::new(),
             snow_fine: Vec::new(),
@@ -2099,9 +2108,16 @@ impl RenderTreeLod {
         }
 
         if !warm_up_mode {
+            // (in turn, a batch comes back an image: the plants' first each time, the ground a blast opened stood in blocks until the last of them had left)
+            let ground_first = self.terrain.as_ref().is_some_and(|rt| rt.refreshed_last);
+            if ground_first {
+                self.submit_edit_children(ctx)?;
+            }
             self.submit_refresh(ctx)?;
             self.submit_edit_parents(ctx)?;
-            self.submit_edit_children(ctx)?;
+            if !ground_first {
+                self.submit_edit_children(ctx)?;
+            }
         }
 
         let detail = self.effective_detail(base_detail);
@@ -3504,6 +3520,8 @@ impl RenderTreeLod {
             parents: sent.iter().map(|&(id, stamp, k, b, _)| (id, stamp, k, b[0], b[1], b[2])).collect(),
             inst_empty: insts.iter().map(Vec::is_empty).collect(),
         });
+        rt.refreshed_last = true;
+        rt.refreshed.extend(sent.iter().map(|r| (r.0, (r.1, self.batches_sent))));
         rt.refresh_sent.push_back((self.batches_sent, sent));
         Ok(())
     }
@@ -3633,6 +3651,7 @@ impl RenderTreeLod {
         self.trace.batches += 1;
         self.trace.parents_sent += parents.len() as u64;
         self.batches_sent += 1;
+        rt.refreshed_last = false;
         self.pending_gen.push_back(PendingTerrainGen::Children { parents, inst_empty: insts.iter().map(Vec::is_empty).collect() });
         Ok(())
     }

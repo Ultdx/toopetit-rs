@@ -3,10 +3,34 @@
 use std::path::Path;
 
 use glam::DVec3;
+use serde_json::json;
 use tp_game::WorldSync;
 use tp_render::{Camera, GpuContext, OffscreenTarget, ShaderLibrary, VoxelRenderer};
-use tp_scene::{FsAssetSource, load_scene};
-use tp_world::{Command, FIXED_DT};
+use tp_scene::{AssetSource, FsAssetSource, SceneError, load_scene};
+use tp_world::{Command, FIXED_DT, ModifyOp, ModifyShape, UndoMode};
+
+/// The scenes of the repository, and `meadow`: the thicket's slope under grass alone, in patches that overlap.
+struct Scenes(FsAssetSource);
+
+impl AssetSource for Scenes {
+    fn read_text(&self, path: &str) -> Result<String, SceneError> {
+        if path != "meadow.json" {
+            return self.0.read_text(path);
+        }
+        let mut s: serde_json::Value = serde_json::from_str(&self.0.read_text("test-plants.json")?).expect("a scene");
+        let rules = s["terrain"]["scatter"].as_array_mut().expect("its rules");
+        rules.retain(|r| r["id"] == "fescue");
+        let r = rules[0].as_object_mut().expect("its grass");
+        for k in ["outside", "densityZone", "cluster"] {
+            r.remove(k);
+        }
+        (r["density"], r["scale"]) = (json!(7.0), json!([1.7, 2.0]));
+        Ok(s.to_string())
+    }
+    fn read_bytes(&self, path: &str) -> Result<Vec<u8>, SceneError> {
+        self.0.read_bytes(path)
+    }
+}
 
 /// What is told of a row of craters, in images: until the ground is drawn open where it is, until its walls are as fine as they end up, and between both, those drawn open and coarser.
 #[derive(Debug, Default, Clone, Copy)]
@@ -14,13 +38,16 @@ struct Told {
     open_at: usize,
     fine_at: usize,
     rough: usize,
+    /// Until none of the plants the blasts emptied is drawn any more, and how many they were.
+    bare_at: usize,
+    emptied: usize,
 }
 
 /// `craters` blasts of `radius` m in a row from 5 m ahead of the eye, one step after the other, in scene `name`.
 fn blown(name: &str, craters: usize, radius: f64) -> Option<Told> {
     let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     let ctx = GpuContext::for_tests()?;
-    let scene = load_scene(name, &FsAssetSource::new(dir)).expect("load scene");
+    let scene = load_scene(name, &Scenes(FsAssetSource::new(dir))).expect("load scene");
     let target = OffscreenTarget::new(&ctx.device, 640, 360);
     let mut r = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
     let _ = r.load_scene(&ctx, &scene).expect("renderer load_scene");
@@ -75,11 +102,36 @@ fn blown(name: &str, craters: usize, radius: f64) -> Option<Told> {
     if !tells {
         r.options.edit_ms = 200.0;
     }
+    // (some places of the matter of each plant about them, over the ground: where its blades are)
+    let grass: Vec<u8> = {
+        let mut has = [false; 256];
+        w.objects.values().filter(|o| name == "meadow" && o.scatter.is_some()).for_each(|o| o.volume.each(|_, _, _, c| has[usize::from(c)] = true));
+        (1..=255).filter(|&m| has[usize::from(m)]).collect()
+    };
+    let blades: Vec<Vec<DVec3>> = {
+        let near = |o: &&tp_world::VoxelObject| o.scatter.is_some() && centres.iter().any(|c| (*c - 0.5 * (o.world_aabb().0 + o.world_aabb().1)).with_y(0.0).length() < radius);
+        let of = |o: &tp_world::VoxelObject| {
+            let mut out = Vec::new();
+            o.volume.each(|x, y, z, c| {
+                let p = o.position + o.rotation * ((DVec3::new(f64::from(x), f64::from(y), f64::from(z)) + 0.5) * 0.01);
+                if c != 0 && (x + 3 * y + 7 * z) % 61 == 0 && p.y > w.terrain.ground_height_m(p.x, p.z) + 0.12 {
+                    out.push(p);
+                }
+            });
+            out
+        };
+        w.objects.values().filter(near).map(of).filter(|b| !b.is_empty()).collect()
+    };
+    let mut bare_at = 0;
     let mut seen: Vec<(bool, f64)> = Vec::new();
     let begun = std::time::Instant::now();
     for f in 0..400 {
         if f < craters {
             w.apply_command(Command::Explode { center: centres[f] + DVec3::new(0.0, 0.2, 0.0), radius_m: radius, force: 900.0, ignite: false, seed: 7 + f as u32 });
+            if !grass.is_empty() {
+                let shape = ModifyShape::Sphere { center: centres[f].to_array(), radius_m: radius + 1.0 };
+                w.apply_command(Command::ModifyVolume { shape, op: ModifyOp::Remove, material: 0, only_materials: Some(grass.clone()), undo: UndoMode::None, targets: None });
+            }
         }
         frame(&mut w, &mut r);
         let (mut closed, mut levels, mut looked) = (0, [0usize; 12], 0);
@@ -93,6 +145,15 @@ fn blown(name: &str, craters: usize, radius: f64) -> Option<Told> {
             let (k, _) = r.tree_lod.shown_at([p.x, y - 0.01, p.z]).unwrap_or((11, 0));
             levels[usize::from(k).min(11)] += 1;
         }
+        // (a plant is drawn while a blade of it is)
+        let drawn = |b: &&Vec<DVec3>| b.iter().any(|p| r.tree_lod.shown_at(p.to_array()).is_some_and(|(_, m)| grass.contains(&m)));
+        let left = blades.iter().filter(drawn).count();
+        if left > 0 {
+            bare_at = f + 1;
+        }
+        if tells && !grass.is_empty() && (f < 60 || f % 5 == 0) {
+            println!("      {left} of {} plants still drawn, {}", blades.len(), r.tree_lod.leaving());
+        }
         // (its level, the mean of the places')
         seen.push((closed <= looked / 50, levels.iter().enumerate().map(|(k, n)| (k * n) as f64).sum::<f64>() / looked.max(1) as f64));
         if tells && (f < 60 || f % 20 == 0) {
@@ -104,7 +165,7 @@ fn blown(name: &str, craters: usize, radius: f64) -> Option<Told> {
     }
     let end = seen[seen.len() - 1].1;
     let last = |bad: &dyn Fn(&(bool, f64)) -> bool| seen.iter().rposition(bad).map_or(0, |f| f + 1);
-    let told = Told { open_at: last(&|s| !s.0), fine_at: last(&|s| s.1 > end + 0.1), rough: seen.iter().filter(|s| s.0 && s.1 > end + 0.1).count() };
+    let told = Told { open_at: last(&|s| !s.0), fine_at: last(&|s| s.1 > end + 0.1), rough: seen.iter().filter(|s| s.0 && s.1 > end + 0.1).count(), bare_at, emptied: blades.len() };
     println!("{name}, {craters} craters of {radius} m: {told:?}");
     Some(told)
 }
@@ -113,9 +174,10 @@ fn blown(name: &str, craters: usize, radius: f64) -> Option<Told> {
 #[test]
 fn a_crater_is_drawn_fine_at_once() {
     let mut all = Vec::new();
-    for (name, craters, radius) in [("mountains", 1, 2.5), ("mountains", 6, 2.0), ("test-plants", 6, 2.0)] {
+    for (name, craters, radius) in [("mountains", 1, 2.5), ("mountains", 6, 2.0), ("test-plants", 6, 2.0), ("meadow", 1, 2.0)] {
         let Some(told) = blown(name, craters, radius) else { return };
         all.push((name, craters, told));
     }
-    assert!(all.iter().all(|(_, _, t)| t.rough <= 10 && t.fine_at <= 40), "{all:?}");
+    assert!(all.iter().all(|(_, _, t)| t.rough <= 10 && t.fine_at <= 40 && t.bare_at <= 40), "{all:?}");
+    assert!(all.iter().any(|(_, _, t)| t.emptied > 20), "plants there: {all:?}");
 }
