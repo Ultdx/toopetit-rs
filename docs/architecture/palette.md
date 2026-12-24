@@ -235,3 +235,21 @@ can be expensive on large volumes or with constantly changing skins. Group nearb
 Terrain changes restage the affected resident 16³ rows from their current contents and never enter the edit
 store. Uniform rows are temporary. Terrain marks appear only at centimetre detail. Coarser levels, terrain
 normal generation and world queries use the underlying shape. Choose object volumes for deep visual cuts.
+
+## A game's own particles, for the image alone
+
+The optional `tp_game::Game::draw_particles(&mut self, world: &tp_world::VoxelWorld, out: &mut Vec<tp_game::DustParticle>)` runs once a frame,
+after `draw_cells`: what it puts in the empty list is drawn in this image with the world's debris (sparks, embers, a trail).
+
+```rust,ignore
+let tick = world.tick as u32;
+out.push(tp_game::DustParticle { p0, v0, t0: tick, die: tick + 40, material: spark, size: 1.5, rest: false, tint: 0 });
+```
+
+- A particle flies from `p0` (m) at `v0` (m/s) under gravity since the step `t0`, shrinks over its last quarter second and is gone at the step `die`;
+  `rest`: it stays at `p0`. `size` is in cm, `material` an entry of the world's palette: one that gives light stretches with its speed.
+- The game keeps its list from frame to frame. The world has nothing of it: not in `max_particles`, in a save, nor sent. A host's image and a guest's
+  each have what their own game gives.
+- `tint`: 0 for the matter's colour, `DustParticle::tint_of([r, g, b])` for another. With `| DustParticle::TINT_GLOWS` the light its matter gives is
+  of that colour too, as strong as the matter's: one entry that gives light serves sparks of any colour.
+- An image has 65,536 particles at most, the world's first.

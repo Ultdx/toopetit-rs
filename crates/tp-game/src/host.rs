@@ -306,6 +306,10 @@ pub trait Game: 'static {
     /// Omit a cell to show its current source again. If repeated, the last valid entry wins.
     /// This hook never edits the simulation. See [crate::CellAppearance] for coordinates and scope.
     fn draw_cells(&mut self, _world: &VoxelWorld, _out: &mut Vec<crate::CellAppearance>) {}
+    /// After [`Self::draw_cells`], each frame: the game's own particles put in an empty list (sparks, embers, a trail), drawn in this image with the
+    /// world's debris. Neither the world, nor its count of debris, nor a save, nor the other players have any of them: each machine gives its
+    /// own, a host's and a guest's alike.
+    fn draw_particles(&mut self, _world: &VoxelWorld, _out: &mut Vec<crate::DustParticle>) {}
     /// What happened in the world since the last frame.
     fn on_event(&mut self, _cx: &mut GameContext, _event: &GameEvent) {}
     /// A session asked for while one runs ([`GameContext::play`]) could not start (the server does not answer, refuses this player, plays
@@ -1133,6 +1137,7 @@ impl Running {
         if let Some(cells) = self.sync.appearance.update(world, |out| self.game.draw_cells(world, out)) {
             self.renderer.tree_lod.draw_terrain_cells(cells);
         }
+        self.sync.draw_particles(&self.gpu.ctx, &mut self.renderer, |out| self.game.draw_particles(world, out));
         self.sync.objects_at(&mut self.world, &mut self.renderer, alpha);
         self.sync.terrain(&mut self.world, &mut self.renderer);
         self.renderer.options.time_of_day = self.hour.at(self.world.sun_hour, dt);

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use glam::{DQuat, DVec3};
-use tp_physics::ObjectId;
+use tp_physics::{DustParticle, ObjectId};
 use tp_render::splashes::{Jet, SplashWorld, Splashes};
 use tp_render::{Camera, GpuContext, SeaMapData, VoxelRenderer};
 use tp_world::VoxelWorld;
@@ -42,6 +42,9 @@ pub struct WorldSync {
     softs: crate::soft::SoftDraws,
     /// The page's own drops (`renderer.ts:splash`): bodies falling into the water, the rain on the ground, the waterfalls, the jets.
     pub splashes: Splashes,
+    /// The segments [`Self::water`] last gave the renderer (the world's, the drops), and the game's own for this image.
+    particles: Vec<f32>,
+    given: Vec<DustParticle>,
     /// Last uploaded `sea_map` revision (re-uploaded when coastal edits expand the sea mask).
     sea_revision: u64,
     /// The actors whose model has a skin, as the renderer was last told them: their parts and the revision of each, those cut from their parent.
@@ -57,10 +60,10 @@ impl WorldSync {
     pub fn new(ctx: &GpuContext, renderer: &mut VoxelRenderer, world: &mut VoxelWorld, camera: &Camera, aspect: f64) -> Self {
         let mut splashes = Splashes::new(world.palette.material_index("snow").unwrap_or(0));
         let mut actor_water = HashMap::new();
-        sync_water(ctx, renderer, world, &mut splashes, &mut actor_water, camera, aspect, true, true);
+        let particles = sync_water(ctx, renderer, world, &mut splashes, &mut actor_water, camera, aspect, true, true);
         let revisions = world.objects.iter().map(|(id, o)| (id, (o.name.clone(), o.revision))).collect();
         let sea_revision = world.sea_map_revision();
-        let mut me = Self { appearance: Default::default(), revisions, prev_poses: HashMap::new(), softs: Default::default(), splashes, sea_revision, skins: HashMap::new(), cloths: HashMap::new(), actor_water };
+        let mut me = Self { appearance: Default::default(), revisions, prev_poses: HashMap::new(), softs: Default::default(), splashes, particles, given: Vec::new(), sea_revision, skins: HashMap::new(), cloths: HashMap::new(), actor_water };
         me.sync_skins(world, renderer);
         me
     }
@@ -265,7 +268,19 @@ impl WorldSync {
         if sea_dirty {
             self.sea_revision = world.sea_map_revision();
         }
-        sync_water(ctx, renderer, world, &mut self.splashes, &mut self.actor_water, camera, aspect, false, sea_dirty);
+        self.particles = sync_water(ctx, renderer, world, &mut self.splashes, &mut self.actor_water, camera, aspect, false, sea_dirty);
+    }
+
+    /// Particles of the game's own drawn with the world's and the drops in this image ([`Self::water`] before it): `give` puts them in an
+    /// empty list. The world has none of them.
+    pub fn draw_particles(&mut self, ctx: &GpuContext, renderer: &mut VoxelRenderer, give: impl FnOnce(&mut Vec<DustParticle>)) {
+        self.given.clear();
+        give(&mut self.given);
+        if self.given.is_empty() {
+            return;
+        }
+        self.given.iter().for_each(|p| p.pack(&mut self.particles));
+        renderer.set_particles(ctx, &self.particles);
     }
 
     /// The terrain's bricks dug, built, blasted or pressed (its render tree draws them, the columns are never drawn), the grass over
@@ -328,7 +343,8 @@ pub fn shake_camera(camera: &Camera, shakes: &mut Vec<(Instant, f64)>) -> Camera
 }
 
 /// Hand the world's water to the renderer: the sea's map (`first`, a scene loaded), then the water and lava tiles
-/// changed since the last call (`first`: all of them; else at most 384 a layer, the rest at the next frame).
+/// changed since the last call (`first`: all of them; else at most 384 a layer, the rest at the next frame). The particles' segments, as given
+/// to it too.
 #[allow(clippy::too_many_arguments)]
 fn sync_water(
     ctx: &GpuContext,
@@ -340,7 +356,7 @@ fn sync_water(
     aspect: f64,
     first: bool,
     sea_dirty: bool,
-) {
+) -> Vec<f32> {
     // (the authority's weather events, when they changed: the same sky, rain and bolts as the world's)
     renderer.sync_weather(&world.scene_weather);
     let mut falls = Vec::new();
@@ -583,6 +599,7 @@ fn sync_water(
         let clusters = world.particle_water_volumes();
         renderer.sync_fluid_clusters(rev, clusters);
     }
+    particles
 }
 
 #[cfg(test)]

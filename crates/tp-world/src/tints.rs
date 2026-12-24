@@ -2,18 +2,13 @@
 //! world's, right where they fall; in the air they keep the colour they had on it, looked up once where they left.
 
 use glam::{DVec3, IVec3};
+use tp_physics::DustParticle;
 use tp_voxel::{OwnLook, VOXEL};
 
 use crate::world::VoxelWorld;
 
 /// How far from the object a speck may be found once it moved on (m): a step or two of a character running.
 const NEAR: f64 = 0.12;
-
-/// A colour as a speck carries it: 2 and up (under 2²⁴, whole in an `f32`), its square roots in 255 levels.
-fn coded(c: [f64; 3]) -> u32 {
-    let [r, g, b] = c.map(|v| (v.clamp(0.0, 1.0).sqrt() * 254.0).round() as u32);
-    2 + r + 255 * (g + 255 * b)
-}
 
 impl VoxelWorld {
     /// What was thrown since the last step given the colour of the model it left, if it left one painted.
@@ -42,7 +37,7 @@ impl VoxelWorld {
                 None if own.1.entries.iter().any(|e| e.matter == m) => self.palette.colour_of(Some(paint), m),
                 None => None,
             };
-            *tint = colour.map_or(1, coded);
+            *tint = colour.map_or(1, DustParticle::tint_of);
         }
     }
 }

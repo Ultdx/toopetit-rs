@@ -313,9 +313,11 @@ impl Granular {
 
 }
 
-/// A segment's colour (`particle.wgsl`): 0, its matter's.
+/// A segment's colour (`particle.wgsl`): 0, its matter's; below 0, that of the light its matter gives too.
 fn tinted(tint: u32) -> f32 {
-    if tint > 1 { tint as f32 } else { 0.0 }
+    let colour = tint & !DustParticle::TINT_GLOWS;
+    let c = if colour > 1 { colour as f32 } else { 0.0 };
+    if colour == tint { c } else { -c }
 }
 
 /// Visual-only ballistic spall/dust particle (`debris-field.ts`).
@@ -328,8 +330,37 @@ pub struct DustParticle {
     pub material: u8,
     pub size: f32,
     pub rest: bool,
-    /// The colour it shows where its matter's look is not it (`tp_world::tints`; 0: not looked up, 1: its matter's).
+    /// The colour it shows where its matter's look is not it ([`Self::tint_of`], `tp_world::tints`; 0: not looked up, 1: its matter's).
     pub tint: u32,
+}
+
+impl DustParticle {
+    /// With a colour in `tint`: the light its matter gives is of that colour too, as strong as the matter's.
+    pub const TINT_GLOWS: u32 = 1 << 31;
+
+    /// A colour as `tint` carries it: 2 and up (under 2²⁴, whole in an `f32`), its square roots in 255 levels.
+    pub fn tint_of(color: [f64; 3]) -> u32 {
+        let [r, g, b] = color.map(|v| (v.clamp(0.0, 1.0).sqrt() * 254.0).round() as u32);
+        2 + r + 255 * (g + 255 * b)
+    }
+
+    /// Its segment for the card (`SEGMENT_FLOATS`), after those of `out`.
+    pub fn pack(&self, out: &mut Vec<f32>) {
+        out.extend_from_slice(&[
+            self.p0.x,
+            self.p0.y,
+            self.p0.z,
+            self.t0 as f32,
+            self.v0.x,
+            self.v0.y,
+            self.v0.z,
+            if self.rest { 1.0 } else { 0.0 },
+            self.die as f32,
+            self.material as f32,
+            self.size,
+            tinted(self.tint),
+        ]);
+    }
 }
 
 /// World-space visual spall & dust particle system (packed directly into GPU segments).
@@ -411,22 +442,7 @@ impl DebrisField {
     /// Pack active dust segments (`SEGMENT_FLOATS = 12` floats per particle) for GPU upload.
     pub fn pack_segments(&self) -> Vec<f32> {
         let mut out = Vec::with_capacity(self.particles.len() * SEGMENT_FLOATS);
-        for p in &self.particles {
-            out.extend_from_slice(&[
-                p.p0.x,
-                p.p0.y,
-                p.p0.z,
-                p.t0 as f32,
-                p.v0.x,
-                p.v0.y,
-                p.v0.z,
-                if p.rest { 1.0 } else { 0.0 },
-                p.die as f32,
-                p.material as f32,
-                p.size,
-                tinted(p.tint),
-            ]);
-        }
+        self.particles.iter().for_each(|p| p.pack(&mut out));
         out
     }
 }

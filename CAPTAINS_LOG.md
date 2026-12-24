@@ -7911,3 +7911,9 @@ the game's part of it (`scene_loaded`, `init`: a `Game` is not `Send`) stays on 
 Ground given another look for a while (`draw_cells`) when the card's store of cells was full was given a row all the same, and showed the cells of another brick, unless the engine shared the memory out by
 itself: the other half of what was put right for the bricks themselves. A brick of one matter stays as it was, one with cells of its own keeps them, and both take their look once there is room
 (`a_look_the_card_has_no_room_for_waits`).
+
+## A game's own particles, for the image alone
+
+`Game::draw_particles`, beside `draw_cells` (`palette.md`): each frame a game gives particles of its own, drawn with the world's debris and the drops. The world has none of them: they are neither
+counted, saved nor sent, and a guest's game has its own as a host's (the world's debris is the server's, a guest's image had that alone). A tint may colour the light its matter gives too
+(`DustParticle::TINT_GLOWS`); what does not ask for it is drawn as before (`a_games_own_particles_are_the_images_alone`).

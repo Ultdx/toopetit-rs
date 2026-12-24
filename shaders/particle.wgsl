@@ -128,10 +128,12 @@ fn torchTint() -> vec3f {
     light += P.lightColor[i].xyz * a * a * (0.4 + 0.6 * max(0.0, dot(normal, L / max(d, 1e-4))));
   }
   var o: Particle;
-  let emit = select(vec3f(0.0), glow * max(P.looks[4 * l + 1].w, 1.0), is_emissive);
+  var emit = select(vec3f(0.0), glow * max(P.looks[4 * l + 1].w, 1.0), is_emissive);
   // (a piece of a model whose palette is its own: the colour it had there, tp-world's tints.rs)
-  var albedo = lookColor(l); let t = u32(a2.w + 0.5);
-  if (t > 1u) { let c = vec3f(vec3u(t - 2u, (t - 2u) / 255u, (t - 2u) / 65025u) % vec3u(255u)) / 254.0; albedo = c * c; }
+  var albedo = lookColor(l); let t = u32(abs(a2.w) + 0.5);
+  if (t > 1u) { let c = vec3f(vec3u(t - 2u, (t - 2u) / 255u, (t - 2u) / 65025u) % vec3u(255u)) / 254.0; albedo = c * c;
+    // (below 0: the light it gives is of that colour too, as strong)
+    if (a2.w < 0.0) { emit = albedo * max(emit.x, max(emit.y, emit.z)) / max(max(albedo.x, max(albedo.y, albedo.z)), 1e-4); } }
   o.tint = albedo * light + emit;
   o.dist = distance(w, P.eye.xyz);
   o.ray = w - P.eye.xyz;
