@@ -647,12 +647,10 @@ impl ObjectTreeEntry {
         // (a regional object's neighbour not here: left coarse, nothing in it to be split, or not sampled yet. Its cells are asked of the generator, which tells most
         // neighbours whole: the brick's own border cell in their place, a surface that stops at the top of its brick was lit from the side, a line along it)
         let told: [std::cell::Cell<Option<i16>>; 27] = Default::default();
+        let centre = |cell: [i32; 3]| cell.map(|c| (c << k) + ((1 << k) >> 1));
         let given = |r: &RegionalEntry, dx: i32, dy: i32, dz: i32| {
             let cell = [ox + dx, oy + dy, oz + dz];
-            let at = cell.map(|c| (c << k) + ((1 << k) >> 1));
-            if at.iter().zip(self.dims).any(|(&c, d)| !(0..d).contains(&c)) {
-                return None;
-            }
+            let at = centre(cell);
             let beside = &told[((dx >> 4) + 1 + 3 * ((dy >> 4) + 1) + 9 * ((dz >> 4) + 1)) as usize];
             let whole = beside.get().unwrap_or_else(|| {
                 let lo = IVec3::from_array(cell.map(|c| (c >> 4) << (4 + k)));
@@ -660,8 +658,11 @@ impl ObjectTreeEntry {
                 beside.set(Some(c));
                 c
             });
-            Some(if whole >= 0 { whole as u8 } else { r.generator.at(at[0], at[1], at[2]) })
+            if whole >= 0 { whole as u8 } else { r.generator.at(at[0], at[1], at[2]) }
         };
+        // (past a regional object: as if it went on, another often stands against it. Told by its size, never by what is here: the empty nodes over its end are, at the
+        // coarse levels alone)
+        let past = |cell: [i32; 3]| self.regional.is_some() && centre(cell).iter().zip(self.dims).any(|(&c, d)| !(0..d).contains(&c));
         let unknown = |x: i32, y: i32, z: i32| {
             self.regional.as_deref().is_some_and(|r| {
                 x < 0 || y < 0 || z < 0 || !r.has(k, BrickKey::new((x >> 4) as u32, (y >> 4) as u32, (z >> 4) as u32))
@@ -671,14 +672,17 @@ impl ObjectTreeEntry {
             cells,
             |dx, dy, dz| {
                 let (x, y, z) = (ox + dx, oy + dy, oz + dz);
-                if (0..16).contains(&dx) && (0..16).contains(&dy) && (0..16).contains(&dz) || !unknown(x, y, z) {
+                if (0..16).contains(&dx) && (0..16).contains(&dy) && (0..16).contains(&dz) {
                     return self.shown(k, self.cell_at(k, x, y, z)) != 0;
                 }
-                if let Some(m) = self.regional.as_deref().and_then(|r| given(r, dx, dy, dz)) {
-                    return self.shown(k, m) != 0;
+                if past([x, y, z]) {
+                    return cells[(dx.clamp(0, 15) + 16 * dy.clamp(0, 15) + 256 * dz.clamp(0, 15)) as usize] != 0;
                 }
-                // (past the object: as if it went on, another often stands against it)
-                cells[(dx.clamp(0, 15) + 16 * dy.clamp(0, 15) + 256 * dz.clamp(0, 15)) as usize] != 0
+                let m = match self.regional.as_deref().filter(|_| unknown(x, y, z)) {
+                    Some(r) => given(r, dx, dy, dz),
+                    None => self.cell_at(k, x, y, z),
+                };
+                self.shown(k, m) != 0
             },
             0xff,
             None,
