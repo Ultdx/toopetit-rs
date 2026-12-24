@@ -7951,3 +7951,11 @@ bricks taken in and none put back by the step: not explained. A column that leav
 A column loaded shallow for a far vehicle is deepened by a thread as a player comes near; prints, water and snow make a column higher. The undo log was told of the columns a command grows
 alone: a strict undo of an edit made before was refused. The world tells it of all of them (`VoxelWorld::follow_growth`, each step and before each command;
 `an_edit_of_a_shallow_column_is_undone_once_it_is_deep`).
+
+## The jobs that grow columns are kept, and one matter needs none
+
+Under a cut that goes deeper than its columns, the step makes the layers they lack. With more than four columns it made a job (`TerrainChunkJob`) for each share rayon cut the list in, about
+five a call, and dropped them: 75 to 199 ms a call in a mine, two calls of three for layers all of one matter, which need none. `grow` fills those first (`layers_of_one`), then gives what is
+left to the step's own job (four columns or fewer) or to four jobs kept beside it, a column always to the same one, so that its relief serves again. Measured on a loaded machine, two runs of
+two cuts over displaced ground: 26 jobs made before, 4 now, none by the second cut, which took 841 and 1,778 ms and takes 489 and 307; the first gains nothing. The four jobs hold 64 MB
+there.

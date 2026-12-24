@@ -308,6 +308,10 @@ A column that leaves keeps its edited bricks aside (`stored`) and itself as gene
   `want_columns`) pass before and are not counted. One made and not taken yet is not here for anybody (`is_pending`, `terrain_cell` tells `None`); its edits are
   still in `stored`, where a save reads them. A command that needs it takes it at once.
 
+**A column that grows** (`fit`, `fit_up`, then `grow`) gains whole blocks of 64 voxels in the step that needs them. The matter known under it (`TerrainColumn::under`, no
+crater there) fills its layers without a generator. Four columns or fewer that need one take the step's own job, one after the other; more of them take `GROW_JOBS` (4) jobs
+side by side, made once and kept, a column always by the same one. `grown_by_job` and `grow_jobs_made` count them.
+
 ## Fresh water a game gives (`LoadedScene::give_fresh_water`)
 
 Beside a relief given by tiles, its rivers and its lakes, whole, in `Game::scene_loaded`: the same on every machine. They stand where they are told (`tp_world::StandingRivers`), never stepped, as a scene's rivers without water of their own do.
