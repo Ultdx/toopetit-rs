@@ -68,8 +68,9 @@ pub struct GpuContext {
 impl GpuContext {
     /// Create a headless GPU context without any OS window (for automated benchmarks & parity tests).
     pub fn new_headless() -> Result<Self, RenderError> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        pollster::block_on(Self::from_instance(instance, None))
+        // (without OpenGL, asked for along with the others by default: its driver opens windows of its own, and four tests that asked at once waited for one another for good)
+        let asked = wgpu::InstanceDescriptor { backends: wgpu::Backends::PRIMARY, ..wgpu::InstanceDescriptor::new_without_display_handle() };
+        pollster::block_on(Self::from_instance(wgpu::Instance::new(asked), None))
     }
 
     /// The context of a test that draws: `None` where the tests are run without a graphics card and say so (`TP_GPU_TESTS=off`, the machines of the
