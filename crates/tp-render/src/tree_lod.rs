@@ -114,6 +114,27 @@ struct TreeWalk {
     view: Option<WarmFrustum>,
     stack: Vec<(usize, u32, u8, i32, i32, i32)>,
     wants: Vec<priority::Request>,
+    /// It let some nodes go.
+    pruned: bool,
+}
+
+/// A walk that found nothing to make and nothing to let go, seen from there with that detail, and when it ended.
+pub(crate) struct WalkedWhole {
+    at: Instant,
+    eye_v: [f64; 3],
+    forward: [f64; 3],
+    detail: [f64; 4],
+}
+
+/// How long after it another begins, nothing having changed (s): what the rays ask for is no older, and what they ask for finer is sent before any walk.
+const WALK_RESTS: f64 = 0.25;
+
+impl WalkedWhole {
+    /// Seen from there still: to a voxel, and a fifth of a degree.
+    fn holds(&self, eye_v: [f64; 3], forward: [f64; 3], detail: [f64; 4]) -> bool {
+        let near = (0..3).all(|a| (self.eye_v[a] - eye_v[a]).abs() < 1.0) && (0..3).map(|a| self.forward[a] * forward[a]).sum::<f64>() > 1.0 - 6e-6;
+        near && self.detail == detail && self.at.elapsed().as_secs_f64() < WALK_RESTS
+    }
 }
 
 /// Priority score matching `tree-lod.ts:wantKey`.
@@ -1126,6 +1147,8 @@ pub struct RenderTreeLod {
     /// The walk of the tree under way (`tree-lod.ts:step`): resumed every frame for `walk_ms` at most, from the eye where it began;
     /// at its end its wants sorted into `want_queue`, which the generator's batches take from until the next walk ends.
     walk: Option<TreeWalk>,
+    /// The last walk, when it found all as it should be: [`WALK_RESTS`] until the next one, unless the eye moves or the ground is written meanwhile.
+    pub(crate) walked_whole: Option<WalkedWhole>,
     /// The leaves that wanted children at the last walk's end, the best first (key, id, stamp, level, brick, urgent), `want_next`
     /// the next to send; one freed, split or closed meanwhile is passed over.
     want_queue: Vec<priority::Request>,
@@ -1318,6 +1341,7 @@ impl RenderTreeLod {
             packed: Vec::new(),
             let_go: Vec::new(),
             walk: None,
+            walked_whole: None,
             want_queue: Vec::new(),
             want_next: 0,
             fine_next: 0,
@@ -1404,6 +1428,7 @@ impl RenderTreeLod {
         self.sent.clear();
         (self.packing, self.packed, self.let_go) = (None, Vec::new(), Vec::new());
         self.walk = None;
+        self.walked_whole = None;
         self.want_queue.clear();
         (self.want_next, self.fine_next) = (0, 0);
         // (an atlas a scene before grew starts again at its first size: its rows and memory are the scene's, `ville` left 256 MB)
@@ -2312,8 +2337,12 @@ impl RenderTreeLod {
             None => {
                 let unseen = if warm_up_mode { 1.0 } else { 1.0 + (UNSEEN_COARSER - 1.0) * self.unseen };
                 let view = if !warm_up_mode && self.near_retention > 0 && unseen > 1.0 { self.near_view } else { None };
-                let mut w = TreeWalk { eye_v, forward, split2, join2, buried_f, unseen, view, stack: Vec::new(), wants: Vec::new() };
-                for (slot_idx, &root_id) in self.store.roots.iter().enumerate() {
+                let mut w = TreeWalk { eye_v, forward, split2, join2, buried_f, unseen, view, stack: Vec::new(), wants: Vec::new(), pruned: false };
+                // (begun again without end, it took up to `walk_ms` of every image, the eye still and all made)
+                let still = !warm_up_mode && generated == 0 && self.pending_gen.is_empty() && self.asked_queue.is_empty();
+                let rests = still && self.walked_whole.as_ref().is_some_and(|r| r.holds(eye_v, forward, [split2, join2, buried_f, unseen]));
+                let roots = if rests { &[][..] } else { &self.store.roots[..] };
+                for (slot_idx, &root_id) in roots.iter().enumerate() {
                     if root_id <= 0 {
                         continue;
                     }
@@ -2377,6 +2406,7 @@ impl RenderTreeLod {
                             drop_subtree_coords(&self.store, child as usize + o, &mut rt.node_coords);
                         }
                         self.store.prune(id);
+                        walk.pruned = true;
                     }
                 } else if k > 0 {
                     let first = child as usize;
@@ -2477,6 +2507,10 @@ impl RenderTreeLod {
         self.step_parts.walk = t_part.elapsed().as_secs_f64() * 1000.0;
         let t_part = Instant::now();
         if walk.stack.is_empty() {
+            if walked > 0 {
+                let found = walk.pruned || !walk.wants.is_empty();
+                self.walked_whole = (!found).then(|| WalkedWhole { at: Instant::now(), eye_v: weye, forward: wfwd, detail: [split2, join2, buried_f, walk.unseen] });
+            }
             // (its end: the wants the best first, sent from here as the generator frees up)
             priority::schedule(std::mem::take(&mut walk.wants), &mut self.want_queue);
             self.fine_next = self.want_queue.partition_point(|w| w.0 >= SEEN_COARSE);

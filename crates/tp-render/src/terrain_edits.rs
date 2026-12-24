@@ -336,6 +336,7 @@ impl RenderTreeLod {
     /// Level-0 bricks of the terrain written by the world (`editColumns`): queued, the latest content of each kept, applied
     /// by `flush_terrain_edits`.
     pub fn queue_terrain_edits(&mut self, edits: Vec<([i32; 3], NodeContent)>) {
+        self.walked_whole = None;
         for (b, content) in edits {
             if self.edit_queue.latest.insert(b, content).is_none() {
                 self.edit_queue.order.push_back(b);
@@ -594,6 +595,7 @@ impl RenderTreeLod {
 
     /// Edited node `(k, b)` stored with `cells`, and written where it is resident.
     pub(crate) fn store_edited(&mut self, k: u8, b: [i32; 3], cells: Cells) {
+        self.walked_whole = None;
         let id = self.node_at(k, b);
         if id > 0 {
             self.write_edited(id, cells.clone());

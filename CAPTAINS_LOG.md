@@ -7657,3 +7657,10 @@ A volume read elsewhere (by the picture, by a search beside the steps, by a save
   0.001, 0.003 and 0.024 ms now. A cell written where nobody else reads: 17 to 27 ns before, 20 to 27 now.
 - **Which of a brick's 64 sub-blocks have matter** was asked four cells at a time, 1,000 ns a brick each time one arrives or is written. The four rows of the four layers a sub-block spans are gathered
   first: 120 ns (`a_bricks_sub_blocks_are_those_its_cells_are_in`).
+
+## The walk of the terrain's tree rests when it finds nothing to do
+
+The eye still and all made, the walk that looks for nodes to make finer or to let go began again at each image, for up to 3 ms of it, and found nothing. One that ended with nothing found is not begun
+again for a quarter of a second, unless the eye moves (a voxel, a fifth of a degree), the detail changes, the rays ask for something or the ground is written meanwhile.
+Measured (`tp-bench gpu --scene=test-river`, a still eye, its arrival included, two runs each in turn): the walk 1.75 and 1.86 ms an image on average before, 1.24 and 1.20 now; the frame 11.0
+and 11.0 ms, 10.5 and 10.1 now. Running at 12 m/s, nothing changes.

@@ -118,6 +118,7 @@ impl RenderTreeLod {
 
     /// The same, told whether something is drawn in its place.
     pub(crate) fn unstamp_as(&mut self, o: &Stamped, replaced: bool) -> bool {
+        self.walked_whole = None;
         let Some(rt) = self.terrain.as_mut() else { return false };
         if !rt.job.unstamped.insert(o.id.clone()) {
             return false;
