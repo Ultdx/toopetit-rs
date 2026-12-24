@@ -299,7 +299,16 @@ pub fn capsules_of(d: &ModelData, p: usize) -> Vec<Capsule> {
     // (longer than it is wide: its cells are fewer than a trunk's of its length has)
     let l = len(sub(to, from)).max(1.0);
     let limb = heads[p].is_some() && cells.len() as f64 / l < 0.6 * l * l;
-    fit(p, &cells, from, to, limb)
+    let mut all = fit(p, &cells, from, to, limb);
+    // (a limb's round end is in the part it turns about; a root's has nothing under it: it starts a radius up, for its end to be its cells'. A ball as wide as the
+    // hips hung between the thighs, and the back of a skirt slid up over it as its wearer crouched)
+    if heads[p].is_none() {
+        for c in &mut all {
+            let t = (c.ra / len(sub(c.b, c.a)).max(1e-9)).min(0.8);
+            (c.a, c.ra) = ([0, 1, 2].map(|k| c.a[k] + (c.b[k] - c.a[k]) * t), c.ra + (c.rb - c.ra) * t);
+        }
+    }
+    all
 }
 
 /// The capsules around `cells` from `from` to `to`, carried by part `p`; `limb`: an arm, a leg, longer than it is wide.
