@@ -127,6 +127,11 @@ impl RenderTreeLod {
     /// Walk only links published in the draw table. A child being generated
     /// but not yet reachable from its parent does not count as resident.
     pub(super) fn displayed_node(&self, rt: &TerrainRuntime, v: [i32; 3]) -> Option<(usize, u8, i32)> {
+        self.displayed_down_to(rt, v, 0)
+    }
+
+    /// The same, no finer than level `least`.
+    pub(super) fn displayed_down_to(&self, rt: &TerrainRuntime, v: [i32; 3], least: u8) -> Option<(usize, u8, i32)> {
         let root = v.map(|c| c.div_euclid(rt.root_size_voxels()));
         let s = rt.slots;
         let slot = (root[0].rem_euclid(s[0]) + s[0] * (root[1].rem_euclid(s[1]) + s[1] * root[2].rem_euclid(s[2]))) as usize;
@@ -136,7 +141,7 @@ impl RenderTreeLod {
         let (mut id, mut k) = (*self.store.roots.get(slot)? as usize, rt.root_level);
         loop {
             let child = *self.tree_table.get(id * 4 + 1)?;
-            if k == 0 || child <= 0 {
+            if k <= least || child <= 0 {
                 return Some((id, k, self.tree_table[id * 4]));
             }
             let o = v.map(|c| ((c >> (k + 3)) & 1) as usize);

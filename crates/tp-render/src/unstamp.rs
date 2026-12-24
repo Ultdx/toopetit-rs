@@ -264,7 +264,9 @@ impl RenderTreeLod {
                 continue;
             }
             if k > 0 && !self.made_here(k, b) {
-                while let Some((k, b)) = edited.pop_front_if(|n| n.0 == k) {
+                // (all the levels at once: they are back the finest first, each reduced from those under it. A trip to the card a level, the light grid read the
+                // grass a blast tore off in its cells of 16 cm for most of a second after it had left the image, and the crater's floor was dark)
+                while let Some((k, b)) = edited.pop_front() {
                     self.edit_queue.ask_anew(k, b);
                     u.asked.push((k, b));
                 }

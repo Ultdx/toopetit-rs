@@ -1509,9 +1509,14 @@ impl RenderTreeLod {
     /// The finest cell the GPU's table shows at world point `p`: its level and matter (a ray stops there or above it). None without
     /// the root.
     pub fn shown_at(&self, p: [f64; 3]) -> Option<(u8, u8)> {
+        self.shown_down_to(p, 0)
+    }
+
+    /// The same in the nodes of level `least` and over: what the fine light grid reads there, at 4 (`sky_grid.wgsl`: matterAt).
+    pub fn shown_down_to(&self, p: [f64; 3], least: u8) -> Option<(u8, u8)> {
         let rt = self.terrain.as_ref()?;
         let v = [0, 1, 2].map(|a| ((p[a] - rt.origin[a]) * 100.0).floor() as i32);
-        let (id, k, row) = self.displayed_node(rt, v)?;
+        let (id, k, row) = self.displayed_down_to(rt, v, least)?;
         let at = v.map(|c| ((c >> k) & 15) as usize);
         let matter = if row < 0 { -row as u8 } else if row > 0 { self.store.cell(id, at[0] + 16 * at[1] + 256 * at[2])? } else { 0 };
         Some((k, matter))

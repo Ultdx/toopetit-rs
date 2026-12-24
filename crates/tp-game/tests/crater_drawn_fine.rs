@@ -41,6 +41,8 @@ struct Told {
     /// Until none of the plants the blasts emptied is drawn any more, and how many they were.
     bare_at: usize,
     emptied: usize,
+    /// Until none of them is in the cells the light is worked out from, over the crater.
+    lit_at: usize,
 }
 
 /// `craters` blasts of `radius` m in a row from 5 m ahead of the eye, one step after the other, in scene `name`.
@@ -122,7 +124,7 @@ fn blown(name: &str, craters: usize, radius: f64) -> Option<Told> {
         };
         w.objects.values().filter(near).map(of).filter(|b| !b.is_empty()).collect()
     };
-    let mut bare_at = 0;
+    let (mut bare_at, mut lit_at) = (0, 0);
     let mut seen: Vec<(bool, f64)> = Vec::new();
     let begun = std::time::Instant::now();
     for f in 0..400 {
@@ -151,6 +153,14 @@ fn blown(name: &str, craters: usize, radius: f64) -> Option<Told> {
         if left > 0 {
             bare_at = f + 1;
         }
+        // (the fine light grid's cells: those of 16 cm, level 4)
+        let dims = |p: &DVec3| {
+            let mut heights = (1..20).map(|i| w.terrain.ground_height_m(p.x, p.z) + 0.08 + 0.16 * f64::from(i)).take_while(|y| *y < p.y + 1.2);
+            heights.any(|y| r.tree_lod.shown_down_to([p.x, y, p.z], 4).is_some_and(|(_, m)| grass.contains(&m)))
+        };
+        if grid.iter().any(dims) {
+            lit_at = f + 1;
+        }
         if tells && !grass.is_empty() && (f < 60 || f % 5 == 0) {
             println!("      {left} of {} plants still drawn, {}", blades.len(), r.tree_lod.leaving());
         }
@@ -165,7 +175,7 @@ fn blown(name: &str, craters: usize, radius: f64) -> Option<Told> {
     }
     let end = seen[seen.len() - 1].1;
     let last = |bad: &dyn Fn(&(bool, f64)) -> bool| seen.iter().rposition(bad).map_or(0, |f| f + 1);
-    let told = Told { open_at: last(&|s| !s.0), fine_at: last(&|s| s.1 > end + 0.1), rough: seen.iter().filter(|s| s.0 && s.1 > end + 0.1).count(), bare_at, emptied: blades.len() };
+    let told = Told { open_at: last(&|s| !s.0), fine_at: last(&|s| s.1 > end + 0.1), rough: seen.iter().filter(|s| s.0 && s.1 > end + 0.1).count(), bare_at, emptied: blades.len(), lit_at };
     println!("{name}, {craters} craters of {radius} m: {told:?}");
     Some(told)
 }
@@ -182,4 +192,6 @@ fn a_crater_is_drawn_fine_at_once() {
     let bare = if cfg!(debug_assertions) { 60 } else { 40 };
     assert!(all.iter().all(|(_, _, t)| t.rough <= 10 && t.fine_at <= 40 && t.bare_at <= bare), "{all:?}");
     assert!(all.iter().any(|(_, _, t)| t.emptied > 20), "plants there: {all:?}");
+    // (then the light, 5 images later; 13 while the levels it is worked out from were made again one after the other, the crater's shaded ground black meanwhile)
+    assert!(all.iter().all(|(_, _, t)| t.lit_at <= t.bare_at + 9), "{all:?}");
 }

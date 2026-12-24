@@ -21,7 +21,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use tp_scene::scatter::instance_cell;
 use tp_voxel::{BRICK_CELLS, BrickTree, NodeCellsRef, NodeContent, ThinMode, reduce_octant, uniform_material_of};
 
-use crate::tree_lod::{RenderTreeLod, TerrainRuntime};
+use crate::tree_lod::{OCT, RenderTreeLod, TerrainRuntime};
 
 /// Bricks reduced together (their shared parents reduced once), then the time looked at (the oracle's groups of 64: 256 at a
 /// time overran the frame's 4 ms, 7.6 ms with a blast's parents generated here).
@@ -477,6 +477,13 @@ impl RenderTreeLod {
             while let Some((_, b, made)) = made.next_if(|m| m.0 == k) {
                 let Some(octants) = self.edit_queue.parents.remove(&(k, b)) else { continue };
                 let anew = self.edit_queue.anew.remove(&(k, b));
+                // (one under it asked since it was sent: both again, that one first)
+                if anew && k > 0 && OCT.iter().any(|d| self.edit_queue.asked_anew(k - 1, [2 * b[0] + d[0], 2 * b[1] + d[1], 2 * b[2] + d[2]])) {
+                    self.edit_queue.anew.insert((k, b));
+                    self.edit_queue.parents.insert((k, b), octants);
+                    self.edit_queue.asks.push_back((k, b));
+                    continue;
+                }
                 if k == 0 {
                     self.edit_queue.bare.insert(b, made);
                     continue;
