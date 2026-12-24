@@ -5199,7 +5199,7 @@ P2P between two machines.
 
 ### Session 50 — 12–13/12/2026 : A Relief in Volume, and What a Game of Cliffs Asked of the Engine
 
-**Asked:** fourteen points met while building a game in the calanques (a relief in volume first), solved in the engine and for any game.
+**Asked:** fourteen points met while building a game among sea cliffs (a relief in volume first), solved in the engine and for any game.
 `docs/architecture/terrain.md` holds the design; here, what was found and measured. The game itself was not touched: its scene was copied.
 
 **Done, by point:**
@@ -5246,7 +5246,7 @@ cubed, the fissures that open and close, `lean`, `blocks` without a fissure runn
 - `water_pbf_gpu`'s vase fails about one run in twenty, as before this session: its particles do not move the same from run to run, the vase drifts by
   1 to 6 mm for a limit of 5 (5 of 95 runs on the engine before, 5 of 100 on this one, medians 2.4 and 2.3 mm). Left as it is.
 
-**A column's cost** (one thread, the calanque copied, six rules and three needles, 400 columns; the same cells at each step):
+**A column's cost** (one thread, that game's cliffs copied, six rules and three needles, 400 columns; the same cells at each step):
 
 | Step | By the cliff's foot | By its top |
 | --- | ---: | ---: |
@@ -5279,11 +5279,10 @@ engine for the ground under each of its 106 objects, before and after.
 **The scenes without it**, `tp-bench gpu`, 150 frames, the engine before and after, A-B three times (a frame, then its GPU, ms): `dunes` 13.36 / 4.67 and
 13.31 / 4.68; `mountains` 11.02 / 5.48 and 10.98 / 5.50; `test-landscape` 11.43 / 4.24 and 11.32 / 4.25, its load 2.91 and 3.04 s.
 
-**Measured:** `gen-parity` on seven scenes at 0 and 10 cm of snow: PASS; `test-cliffs` 20 cells of 15.9 million, the calanque 26; the six others as before.
+**Measured:** `gen-parity` on seven scenes at 0 and 10 cm of snow: PASS; `test-cliffs` 20 cells of 15.9 million, that game's cliffs 26; the six others as before.
 `column`: bit for bit the oracle's, its times as before. Memory of the game's view: 3.6 GB against 3.2.
 
-**The real calanques** (IGN LiDAR HD, 0.5 m, tiles of 400 m): median slope of the land 33° at En-Vau, 29° Figuerolles, 27° Sormiou, 24° Sugiton, 17°
-Port d'Alon; 1 to 6 % over 75°. The game's map: 55°, 15 %.
+**Real limestone coves** (a public LiDAR survey, 0.5 m, five tiles of 400 m): median slope of the land 33, 29, 27, 24 and 17°; 1 to 6 % over 75°. The game's map: 55°, 15 %.
 
 **Tests:** 506 pass in release, 14 ignored; 43 are this session's. The core crates and the SDK check on `wasm32`. The game's own 30 pass against this
 engine, its sources as they are; a world it saved on the engine before opens on this one.

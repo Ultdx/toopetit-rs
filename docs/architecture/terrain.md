@@ -108,9 +108,9 @@ What holds:
   about it, down to twice their depths together, is six times these depths wide; less under that, and more again little by little
   around (the ground beside a needle read it from afar, and drew a part of it there). Judged by how thin the rock is one way, in place of how much
   stands together, the steps and spurs of every cliff were thin too and lost their fissures. Now: 99.0 % of the moves kept on the
-  calanque's walls, 5 litres in the air round its needle in pieces of a third of a litre at most.
+  sea cliffs' walls, 5 litres in the air round its needle in pieces of a third of a litre at most.
 - **Integers only** (1/16 of a voxel), the same on the CPU and the GPU; only the relief itself is read in floats. `gen-parity`: 20 cells of
-  15.9 million differ on `test-cliffs`, 0.006 % under 10 cm of snow (0.08 % on the calanque).
+  15.9 million differ on `test-cliffs`, 0.006 % under 10 cm of snow (0.08 % on a game's sea cliffs).
 - In cells of a voxel the depth is told every second voxel and averaged between; in coarser ones at their middles, a rule left out where its
   blocks are under four cells.
 - **So for the slabs and the borders**: the zones a recipe's are made into (its part of the rock, where its slabs are) are bytes both read alike.
@@ -126,7 +126,7 @@ recipes (a table for each the node reads, two records a column) and slabs.
 driver took minutes to compile it, and the scene never came. What a constant turns off it still goes through: the code of several recipes and of
 slabs stands between lines `//#if` and `//#end`, left out of the text (`without_blocks`) for a terrain that has no use for it.
 
-**Cost, one thread** (Ryzen 7 5700X): a column no rule reaches costs what it did. On the cliffs of a calanque under six rules, **9 to 13.7 ms a
+**Cost, one thread** (Ryzen 7 5700X): a column no rule reaches costs what it did. On limestone sea cliffs under six rules, **9 to 13.7 ms a
 column against 1.0**: well over the twice that was asked. Six threads make up for it: a player running along the wall at 12 m/s never misses a
 column within 2 m. Played through, that game keeps 60 to 62 frames a second against 70 to 74 without displacement, 44 against 58 while it is
 teleported about (RTX 2070, 1280 × 720). Each teleport to the foot of a cliff freezes it for 0.35 to 0.5 s, its columns waited for, against 0.1 to 0.2.
@@ -292,7 +292,7 @@ A walker with a steepest slope (`WalkerState::max_slope`, a character's `maxSlop
 - **Caught in a nook no wider than itself** (three quarters of a second asked to move, held within 35 cm on every side), it draws itself in to a third of
   its width until it is out.
 
-Of 300 runs over a game's calanque, each let go after 3 s: 27 ended over nothing and 2 could not leave; 3 and none now, the three across a cleft.
+Of 300 runs over a game's sea cliffs, each let go after 3 s: 27 ended over nothing and 2 could not leave; 3 and none now, the three across a cleft.
 A character without `maxSlope` walks as the oracle's. One let go in the air comes down, its feet told all the way (`ModelActor::falling`); the
 SDK's controller gives a character its body at once, so that one put in the air falls too.
 
