@@ -33,8 +33,6 @@ pub const CHUNK_SLIDES: u32 = 600;
 pub const LANDING_DUST_CELLS: usize = 20_000;
 /// The speed a chunk tips off an edge or a side at (m/s, `CHUNK_TIP`).
 pub const CHUNK_TIP: f64 = 0.8;
-/// The speed the middle of one that leans on a single end goes down at (m/s).
-const LEAN_SPEED: f64 = 0.4;
 pub const SMASH_LEAST: usize = 24576;
 pub const SMASH_CELLS: usize = 12288;
 pub const SMASH_MOST: usize = 12;
@@ -331,8 +329,6 @@ pub struct FlyingChunk {
     /// It flies through what is left of its parent (`through`: a wave's, an object's broken where it stands).
     pub through: bool,
     pub bounced: bool,
-    /// Let fall again, a single end of it borne: what it leans on stays, its middle goes down, until it is borne on both sides.
-    pub leans: bool,
     pub settled: bool,
 }
 
@@ -511,14 +507,6 @@ fn step_single_chunk(
                 ch.velocity = v;
                 continue;
             }
-            // (let fall again, borne by an end alone: it turns about it, its other end going down)
-            if ch.leans && l > 0.01 && !borne(&mut cur, feet.iter().map(|&f| from + ch.rotation * f)) {
-                ch.slides += 1;
-                v = DVec3::ZERO;
-                ch.velocity = v;
-                ch.angular_velocity = DVec3::new(dz / l, 0.0, -dx / l) * (LEAN_SPEED / l).min(8.0);
-                continue;
-            }
             // (on what is under it, hard and large: it breaks there)
             let speed = v.length();
             if ch.cells >= SMASH_LEAST && speed >= 5.0 && tick.saturating_sub(ch.born_tick) >= 30 {
@@ -630,9 +618,8 @@ pub fn chunk_holder(statics: &StaticMatter, own: ObjectId, feet: &[DVec3], posit
 /// How near its feet a chunk at rest has what holds it (m): it froze within a few millimetres of it, turned a little.
 const CHUNK_NEAR: f64 = 0.03;
 
-/// What is around a chunk at rest ([`StaticCursor::around`], its own object `own` left out), and whether what its feet have against them, under or beside, bears it: its middle lies between
-/// them, seen from above. One that nothing touches hangs, one that leans on a single end does too, whatever [`chunk_holder`] meets a hand's breadth under its middle. `None`: some of the ground
-/// there is not loaded.
+/// What is around a chunk at rest ([`StaticCursor::around`], its own object `own` left out), and whether any of its feet has matter against it, under or beside: with none it hangs, whatever
+/// [`chunk_holder`] meets a hand's breadth under its middle. `None`: some of the ground there is not loaded.
 pub fn chunk_around(statics: &StaticMatter, own: ObjectId, feet: &[DVec3], position: DVec3, rotation: DQuat, was: Option<u64>) -> Option<(u64, bool)> {
     let at: Vec<DVec3> = feet.iter().map(|&f| position + rotation * f).collect();
     let (lo, hi) = at.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |s, &p| (s.0.min(p), s.1.max(p)));
@@ -647,21 +634,10 @@ pub fn chunk_around(statics: &StaticMatter, own: ObjectId, feet: &[DVec3], posit
     if was == Some(around) {
         return Some((around, true));
     }
-    Some((around, borne(&mut cur, at.iter().copied())))
-}
-
-/// Whether what a chunk's feet (`at`) have against them, under or beside, bears it: its middle lies between them, seen from above.
-fn borne(cur: &mut StaticCursor<'_>, at: impl Iterator<Item = DVec3> + Clone) -> bool {
-    let (lo, hi) = at.clone().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |s, p| (s.0.min(p), s.1.max(p)));
     let ways = [DVec3::NEG_Y, DVec3::X, DVec3::NEG_X, DVec3::Z, DVec3::NEG_Z, DVec3::Y];
     let mut matter = |p: DVec3| cur.at(p.x, p.y, p.z) != 0;
-    let held: Vec<DVec3> = at.filter(|&p| matter(p) || ways.iter().any(|&w| (1..=3).any(|k| matter(p + w * (CHUNK_NEAR * f64::from(k) / 3.0))))).collect();
-    // (whichever way one looks from the middle, one of them lies that way, or as good as under it)
-    let middle = 0.5 * (lo + hi);
-    (0..16).all(|k| {
-        let (s, c) = (f64::from(k) * std::f64::consts::TAU / 16.0).sin_cos();
-        held.iter().any(|p| (p.x - middle.x) * c + (p.z - middle.z) * s > -CHUNK_NEAR)
-    })
+    let touched = at.iter().any(|&p| matter(p) || ways.iter().any(|&w| (1..=3).any(|k| matter(p + w * (CHUNK_NEAR * f64::from(k) / 3.0)))));
+    Some((around, touched))
 }
 
 /// Advance flying chunks ballistically against [`StaticMatter`] (`rayon`-parallel on native),

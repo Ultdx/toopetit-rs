@@ -1237,7 +1237,6 @@ impl VoxelWorld {
             slides: 0,
             through,
             bounced: false,
-            leans: false,
             settled: false,
         });
         oid
