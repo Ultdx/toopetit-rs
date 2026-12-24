@@ -114,11 +114,22 @@ fn a_dressed_character_is_drawn_by_its_skin() {
     assert!(differ(&whole, &again) < 60, "{} pixels", differ(&whole, &again));
 
     // A forearm cut off: a surface of its own, still drawn. Each image meanwhile: no part of it drawn out to the eye, whose object is gone and whose surface is not made again yet.
+    // (beside the same moments of the same scene, its arm whole)
+    let Some(mut other) = Play::new("test-cloth", Some(Camera::look_at([0.6, 0.9, 2.6], [0.0, 0.6, 0.0], 45.0))) else { return };
+    other.images(40, false);
+    (0..7).for_each(|_| drop(other.images(2, true)));
     p.act(json!({ "id": "crouched", "sever": "foreArmL" }));
+    let mut most = 0;
     for image in 0..12 {
-        let now = p.images(1, false);
-        assert!(differ(&again, &now) < (W * H / 12) as usize, "{} pixels {image} images after the cut", differ(&again, &now));
+        let (cut, whole) = (p.images(1, false), other.images(1, false));
+        if let Some(d) = std::env::var_os("TP_PICTURES") {
+            p.target.save_png(&p.ctx, &std::path::Path::new(&d).join(format!("arm-cut-{image}.png"))).unwrap();
+            other.target.save_png(&other.ctx, &std::path::Path::new(&d).join(format!("arm-whole-{image}.png"))).unwrap();
+        }
+        eprintln!("{image} images after the cut: {} pixels from the arm whole, {} from the image before", differ(&whole, &cut), differ(&again, &cut));
+        most = most.max(differ(&whole, &cut));
     }
+    assert!(most < (W * H / 40) as usize, "{most} pixels");
     let a = p.world.model_actors.list.iter().find(|a| a.id == "crouched").unwrap();
     assert!(a.cut.iter().any(|&c| c), "cut off");
     assert!(p.renderer.skins.drawn("crouched"));
