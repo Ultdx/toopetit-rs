@@ -7723,3 +7723,4 @@ A long blade through a grove cut some trees of 170,000 to 330,000 cells in one s
 A world saved with cut trees lying about opened with sixteen steps of 76 to 190 ms: its bodies stood over columns not loaded, and each of their contacts read the relief these would be made from. The
 columns under them are made as the world is loaded, side by side, those of the bodies awake first, 48 at most (`load_ground_under_bodies`); they are kept five seconds, for the bodies to lie down.
 The load takes that time instead: 15 columns of displaced rock with plants in 1.7 s, on a machine at work. Bodies thrown over ground that is not loaded read its relief as before.
+The load of a saved world does not call it for now: what it saves the first steps is not measured in a game yet, and it makes each load longer.

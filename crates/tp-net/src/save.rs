@@ -548,7 +548,6 @@ impl WorldSaver {
                 world.apply_command_here(Command::Ignite { center, radius_m: 0.1 });
             }
         }
-        world.load_ground_under_bodies();
         world.refresh_statics();
         // (what the store holds: the objects' records are numbered anew, the old ones go at the next save)
         self.written = records.iter().map(|(k, v)| (k.clone(), Written::Is(hash(v)))).collect();
