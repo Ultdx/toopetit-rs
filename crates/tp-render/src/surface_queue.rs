@@ -1,29 +1,51 @@
 //! The bricks whose smooth surface waits to be fitted to their cells (`surface_fit.wgsl`), a few an image: until then their cells are drawn square.
 
+use std::collections::VecDeque;
+use std::collections::hash_map::Entry;
+
 use rustc_hash::FxHashMap;
 
-/// The atlas's rows that wait, each by its turn. They were a set, taken in no order: while the land sent more an image than are fitted, a brick of a small object
-/// waited for seconds, another of it not.
+/// The atlas's rows that wait, each by its turn, in two lines: the land's and the objects'. They were a set, taken in no order: while the land sent more an image than are fitted, a
+/// brick of a small object waited for seconds, another of it not.
 #[derive(Default)]
 pub struct SurfaceQueue {
-    waiting: FxHashMap<u32, (bool, u64)>,
+    /// Each row's line, and its turn there.
+    waiting: FxHashMap<u32, (usize, u64)>,
+    /// In the order they came, those given back since among them.
+    lines: [VecDeque<(u32, u64)>; 2],
+    /// How many wait in each.
+    counts: [usize; 2],
     came: u64,
 }
+
+/// How many of a line may be given back ones, over as many as wait, before they are taken out of it.
+const GIVEN_BACK: usize = 1024;
 
 impl SurfaceQueue {
     /// The brick of `row`, an object's or the land's, has new cells. One that waits keeps its turn.
     pub fn insert(&mut self, row: u32, object: bool) {
+        let Entry::Vacant(e) = self.waiting.entry(row) else { return };
+        let k = usize::from(object);
         self.came += 1;
-        self.waiting.entry(row).or_insert((object, self.came)).0 = object;
+        e.insert((k, self.came));
+        self.lines[k].push_back((row, self.came));
+        self.counts[k] += 1;
+        // (a scene that is not drawn smooth never takes any)
+        if self.lines[k].len() > 2 * self.counts[k] + GIVEN_BACK {
+            let waiting = &self.waiting;
+            self.lines[k].retain(|&(row, turn)| waiting.get(&row) == Some(&(k, turn)));
+        }
     }
 
     /// `row` was given back.
     pub fn remove(&mut self, row: u32) {
-        self.waiting.remove(&row);
+        if let Some((k, _)) = self.waiting.remove(&row) {
+            self.counts[k] -= 1;
+        }
     }
 
     pub fn clear(&mut self) {
-        self.waiting.clear();
+        *self = Self::default();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -38,20 +60,22 @@ impl SurfaceQueue {
         self.waiting.contains_key(&row)
     }
 
-    /// The next `most` at most, no longer waiting: in the order they came, half of them objects' and half the land's while both have as many, so that neither holds the other.
+    /// The next `most` at most, no longer waiting: in the order they came, half of them objects' and half the land's while both have as many, so that neither holds the other. What
+    /// waits is not gone through: 44 000 do as one flies into a land.
     pub fn take(&mut self, most: usize) -> Vec<u32> {
-        let mut of = [Vec::new(), Vec::new()];
-        self.waiting.iter().for_each(|(&row, &(object, turn))| of[usize::from(object)].push((turn, row)));
-        let [land, objects] = of.each_ref().map(Vec::len);
+        let [land, objects] = self.counts;
         let from_objects = objects.min((most / 2).max(most.saturating_sub(land)));
-        let mut rows = Vec::with_capacity(most);
-        for (list, n) in of.iter_mut().zip([land.min(most - from_objects), from_objects]) {
-            if n < list.len() {
-                list.select_nth_unstable(n);
+        let mut rows = Vec::with_capacity(most.min(land + objects));
+        for (k, n) in [land.min(most - from_objects), from_objects].into_iter().enumerate() {
+            let end = rows.len() + n;
+            while rows.len() < end {
+                let Some((row, turn)) = self.lines[k].pop_front() else { break };
+                if self.waiting.get(&row) == Some(&(k, turn)) {
+                    self.remove(row);
+                    rows.push(row);
+                }
             }
-            rows.extend(list[..n].iter().map(|&(_, row)| row));
         }
-        rows.iter().for_each(|r| self.remove(*r));
         rows
     }
 }
@@ -59,6 +83,20 @@ impl SurfaceQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rows that come and are given back, none ever taken (a scene not drawn smooth): the lines stay as short as what waits.
+    #[test]
+    fn what_was_given_back_does_not_pile_up() {
+        let mut q = SurfaceQueue::default();
+        for r in 0..100_000u32 {
+            q.insert(r % 500, r % 3 == 0);
+            q.remove((r + 250) % 500);
+        }
+        assert!(q.lines.iter().all(|l| l.len() <= 2 * 500 + GIVEN_BACK), "{:?}", q.lines.each_ref().map(VecDeque::len));
+        let n = q.len();
+        assert_eq!((q.counts[0] + q.counts[1], q.take(10_000).len()), (n, n));
+        assert!(q.is_empty() && q.lines.iter().all(VecDeque::is_empty));
+    }
 
     /// An object's bricks are fitted at the next image, however many of the land's wait and come; the land's in the order they came, half of each image at least.
     #[test]

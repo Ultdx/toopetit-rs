@@ -7966,3 +7966,10 @@ A column's top is put over its relief, its displaced rock included, with its hea
 to find that out. A lone column grown upwards had been measured at 461 ms in a mine; that its relief was the cost is a deduction, not a measure. The layers over the top are empty now where
 that is sure (`TerrainColumn::clear_over`): a terrain of blocks, and no deeper snow than when the column was made. `fit_up` (prints, water, snow) goes by `grow` too. Measured on a loaded
 machine, two runs: 100 columns made higher over displaced rock took 638 and 547 ms, and take 2.0 and 2.3 ms, cell for cell the same.
+
+## The bricks that wait for their smooth surface are not gone through
+
+`SurfaceQueue::take` went through all that wait, at each image, to find the first 128: 44 000 of them as an eye flies into a land at 12 m/s. Two lines in the order they came, the land's and the objects',
+their first taken; those given back meanwhile are passed over there, and taken out of a line once they are more than what waits, a scene not drawn smooth never taking any.
+In one program, both ways side by side over 200 takes, the same rows at each: 604 µs an image with 44 000 waiting and 12 now, 154 and 8 with 10 000, 8.5 and 1.8 with 1 000 (medians of one run, other
+programs beside it).
