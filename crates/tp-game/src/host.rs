@@ -27,11 +27,11 @@ use tp_sdk::game::input::{Controls, View};
 use tp_world::{FIXED_DT, VoxelWorld};
 use web_time::Instant;
 use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalSize;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{CursorGrabMode, Window, WindowId};
+use winit::window::{CursorGrabMode, Fullscreen, Window, WindowAttributes, WindowId};
 
 use crate::WorldSync;
 use crate::video::{Drawn, FrameSync, VideoSettings};
@@ -44,6 +44,9 @@ pub struct HostOptions {
     pub scenes_dir: PathBuf,
     pub shaders_dir: PathBuf,
     pub size: (u32, u32),
+    /// The window over the whole of its screen, without borders, from its first image on; `size` is what it has once it leaves it
+    /// ([`GameContext::set_fullscreen`]). With `shot`, a window all the same: the image saved is of `size`.
+    pub fullscreen: bool,
     /// `--shot`: the image saved there after so many seconds, then the game closes (a test's, a bench's).
     pub shot: Option<(PathBuf, f64)>,
     /// `--shot-ui`: the shot with the game's interface over it, as the window shows it (without it, the image alone).
@@ -247,6 +250,7 @@ impl HostOptions {
             scenes_dir: scenes_dir.into(),
             shaders_dir: ShaderLibrary::default_dir(),
             size: (1280, 720),
+            fullscreen: false,
             shot: None,
             shot_ui: false,
             settings: HostSettings::default(),
@@ -348,6 +352,7 @@ pub struct GameContext<'a> {
     /// The camera as drawn, the image's size (egui's points).
     camera: Camera,
     screen: [f32; 2],
+    fullscreen: bool,
     /// The server being joined ([`Self::play`]).
     joining: Option<&'a str>,
     asks: &'a mut Asks,
@@ -375,6 +380,7 @@ struct Asks {
     image_style: Option<Box<tp_scene::style::ImageStyle>>,
     shakes: Vec<(Instant, f64)>,
     quit: bool,
+    fullscreen: Option<bool>,
     events: Vec<GameEvent>,
     capture: Option<bool>,
     frame_path: Option<PathBuf>,
@@ -541,6 +547,15 @@ impl GameContext<'_> {
     /// those alone, until told again (none: all seen). What a camera in a character's head asks for.
     pub fn hide_from_eye(&mut self, objects: impl IntoIterator<Item = String>) {
         self.asks.hidden = Some(objects.into_iter().collect());
+    }
+    /// The window over the whole of its screen, without borders, or back where it was and as large, once this frame is shown. Kept from a session to the next
+    /// ([`Self::play`]). Nothing where an image is to be saved (`HostOptions::shot`).
+    pub fn set_fullscreen(&mut self, on: bool) {
+        self.asks.fullscreen = Some(on);
+    }
+    /// Whether the window is over the whole of its screen: as it is, not as last asked.
+    pub fn fullscreen(&self) -> bool {
+        self.fullscreen
     }
     /// The game closes.
     pub fn quit(&mut self) {
@@ -718,7 +733,29 @@ fn shown_by(sync: FrameSync, fastest: wgpu::PresentMode) -> wgpu::PresentMode {
     }
 }
 
+/// The window as it opens.
+fn window_of(o: &HostOptions) -> WindowAttributes {
+    let (w, h) = o.size;
+    // (one that only takes a picture leaves the keyboard to who has it)
+    let window = Window::default_attributes().with_title(o.title.clone()).with_inner_size(PhysicalSize::new(w, h)).with_active(o.shot.is_none());
+    if !o.fullscreen || o.shot.is_some() {
+        return window;
+    }
+    // (on Windows it is shown, then put over the screen: hidden until then, else seen small for a moment)
+    window.with_fullscreen(Some(Fullscreen::Borderless(None))).with_visible(!cfg!(windows))
+}
+
 impl Gpu {
+    fn is_fullscreen(&self) -> bool {
+        self.window.fullscreen().is_some()
+    }
+
+    fn set_fullscreen(&self, on: bool) {
+        if self.shot.is_none() && on != self.is_fullscreen() {
+            self.window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+        }
+    }
+
     /// The player's choices told to the renderer and to the window, those changed since the last frame with them.
     fn choose_video(&mut self) {
         self.settings.video.apply(&mut self.renderer.options);
@@ -828,7 +865,7 @@ impl Running {
         client: Option<Box<tp_net::NetClient>>,
     ) -> Result<Box<Self>, String> {
         let (gpu, game) = (kept_gpu.as_mut().expect("the window's GPU"), kept_game.as_mut().expect("the game"));
-        let screen = gpu.screen();
+        let (screen, fullscreen) = (gpu.screen(), gpu.is_fullscreen());
         let Gpu { config, ctx, renderer, settings, shot, .. } = &mut **gpu;
         // (joining: the server's welcome first, its scene the one played)
         let mut net = Net::Solo;
@@ -929,6 +966,7 @@ impl Running {
                 drawn: Drawn::default(),
                 camera,
                 screen,
+                fullscreen,
                 joining: None,
                 asks: &mut asks,
                 players: &[],
@@ -1008,7 +1046,7 @@ impl Running {
 
     /// The game's hook `f` called with a context of this frame.
     fn call<R>(&mut self, alpha: f64, f: impl FnOnce(&mut dyn Game, &mut GameContext) -> R) -> R {
-        let (screen, camera) = (self.gpu.screen(), self.gpu.seen(&self.camera));
+        let (screen, camera, fullscreen) = (self.gpu.screen(), self.gpu.seen(&self.camera), self.gpu.is_fullscreen());
         let mut cx = GameContext {
             world: &mut self.world,
             controls: self.gpu.settings.keys.controls(&self.down, self.camera.yaw, self.camera.pitch),
@@ -1020,6 +1058,7 @@ impl Running {
             drawn: self.drawn,
             camera,
             screen,
+            fullscreen,
             joining: self.joining.as_ref().map(|j| j.address.as_str()),
             asks: &mut self.asks,
             players: &self.players,
@@ -1296,7 +1335,7 @@ impl Running {
         let status = self.net_status();
         let tags = self.name_tags_now(&shaken);
         let ppp = self.gpu.window.scale_factor() as f32;
-        let screen = self.gpu.screen();
+        let (screen, fullscreen) = (self.gpu.screen(), self.gpu.is_fullscreen());
         let full = {
             let mut cx = GameContext {
                 world: &mut self.world,
@@ -1309,6 +1348,7 @@ impl Running {
             drawn: self.drawn,
                 camera: shaken,
                 screen,
+                fullscreen,
                 joining: self.joining.as_ref().map(|j| j.address.as_str()),
                 asks: &mut asks,
                 players: &self.players,
@@ -1393,6 +1433,9 @@ impl Running {
         }
         if shot.is_some() || self.asks.quit {
             return After::Close;
+        }
+        if let Some(on) = self.asks.fullscreen.take() {
+            self.gpu.set_fullscreen(on);
         }
         if std::mem::take(&mut self.asks.stop_joining) {
             self.joining = None;
@@ -1695,11 +1738,11 @@ impl ApplicationHandler for Host {
         if self.running.is_some() || self.gpu.is_some() {
             return;
         }
-        let (w, h) = self.options.size;
-        // (one that only takes a picture leaves the keyboard to who has it)
-        let attrs = Window::default_attributes().with_title(self.options.title.clone()).with_inner_size(PhysicalSize::new(w, h)).with_active(self.options.shot.is_none());
-        let window = match event_loop.create_window(attrs) {
-            Ok(w) => Arc::new(w),
+        let window = match event_loop.create_window(window_of(&self.options)) {
+            Ok(w) => {
+                w.set_visible(true);
+                Arc::new(w)
+            }
             Err(e) => {
                 self.failed = Some(format!("window: {e}"));
                 return event_loop.exit();
@@ -1728,6 +1771,12 @@ impl ApplicationHandler for Host {
             WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => {
                 (r.gpu.config.width, r.gpu.config.height) = (size.width, size.height);
                 r.gpu.surface.configure(&r.gpu.ctx.device, &r.gpu.config);
+                // (a cursor held stays where it was held: out of a window that is no more over the whole screen, the next click went to another's)
+                if r.captured {
+                    r.capture(false);
+                    let _ = r.gpu.window.set_cursor_position(PhysicalPosition::new(size.width / 2, size.height / 2));
+                    r.capture(true);
+                }
             }
             WindowEvent::RedrawRequested => match r.frame() {
                 After::Go => {}
@@ -1826,6 +1875,18 @@ impl ApplicationHandler for Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Over the whole screen from its first image where the game asks for it; a window of the size asked for where an image is to be saved.
+    #[test]
+    fn a_window_opens_as_asked() {
+        let mut o = HostOptions::new("a game", "lab", "scenes");
+        assert!(window_of(&o).fullscreen.is_none() && window_of(&o).visible);
+        o.fullscreen = true;
+        assert_eq!(window_of(&o).fullscreen, Some(Fullscreen::Borderless(None)));
+        assert_eq!(window_of(&o).inner_size, Some(PhysicalSize::new(1280, 720).into()), "what it has once it leaves the screen");
+        o.shot = Some((PathBuf::from("shot.png"), 8.0));
+        assert!(window_of(&o).fullscreen.is_none() && window_of(&o).visible && !window_of(&o).active);
+    }
 
     #[test]
     fn prewarm_views_reject_invalid_eyes_and_cap_the_whole_path() {

@@ -12,9 +12,10 @@
 //!   walks (top right; Esc for the cursor).
 //! - With others: `--host[=addr]`, `--join=<host:port>`, `--steam-host`, `--steam-join=<id>`, `--name=`; the world kept with `--world=<name>`.
 //!
+//! - The whole screen, or a window (`F11`, `--fullscreen`).
 //! - A server that does not answer, refuses or closes leaves the player alone on the demo's scene, told why.
 //!
-//! `exploration-demo [--scene=<id>] [--scenes-dir=<folder>] [--world=<name>] [--fov=<degrees>] [--shot=<png> [--shot-after=<s>] [--shot-ui]]`
+//! `exploration-demo [--scene=<id>] [--scenes-dir=<folder>] [--world=<name>] [--fov=<degrees>] [--fullscreen] [--shot=<png> [--shot-after=<s>] [--shot-ui]]`
 
 use std::path::{Path, PathBuf};
 
@@ -1250,6 +1251,10 @@ impl Game for Demo {
                     cx.toast(format!("{name}: {r:.2} m"));
                 }
             }
+            KeyCode::F11 => {
+                let on = !cx.fullscreen();
+                cx.set_fullscreen(on);
+            }
             KeyCode::KeyZ => match undo(cx.world) {
                 Ok(id) => cx.toast(format!("Undid #{id}")),
                 Err(why) => cx.toast(why),
@@ -1507,6 +1512,7 @@ fn main() {
     let after = flag("shot-after").and_then(|s| s.parse().ok()).unwrap_or(8.0);
     options.shot = flag("shot").map(|p| (PathBuf::from(p), after));
     options.shot_ui = has("shot-ui");
+    options.fullscreen = has("fullscreen");
     options.steam = has("steam") || has("steam-host") || flag("steam-join").is_some();
     if let Some(fov) = flag("fov").and_then(|s| s.parse().ok()) {
         options.settings.fov_deg = fov;
