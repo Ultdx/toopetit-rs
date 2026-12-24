@@ -49,8 +49,35 @@ const RELEASED_BUDGET: usize = 12;
 const BESIDE_CELLS: u64 = 20_000;
 /// How many times one is begun again whose object was cut meanwhile (a blade at work for several steps): then shared out in the step.
 const BESIDE_TRIES: u32 = 4;
-/// Shared out two steps after their cut, and one more for as many bricks as this.
-const BESIDE_BRICKS: usize = 300;
+
+/// Work begun beside the steps, one after the other, its parallel loops on threads of their own (a quarter of the machine's, two to four). On those the steps' own
+/// loops run on, a step waited behind the pieces of a tree, for up to a third of a second.
+#[cfg(not(target_arch = "wasm32"))]
+fn begin_beside(job: impl FnOnce() + Send + 'static) {
+    use std::sync::{Mutex, OnceLock, mpsc};
+    type Job = Box<dyn FnOnce() + Send>;
+    static JOBS: OnceLock<Mutex<mpsc::Sender<Job>>> = OnceLock::new();
+    let jobs = JOBS.get_or_init(|| {
+        let (send, jobs) = mpsc::channel::<Job>();
+        let n = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let threads = rayon::ThreadPoolBuilder::new().num_threads((n / 4).clamp(2, 4)).thread_name(|i| format!("tp-cuts-{i}")).build().expect("the cuts' threads");
+        std::thread::Builder::new()
+            .name("tp-cuts".into())
+            .spawn(move || {
+                for job in jobs {
+                    // (one that fails is told by the reply it never sends: `share_cuts` does its work itself)
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| threads.install(job)));
+                }
+            })
+            .expect("the cuts' thread");
+        Mutex::new(send)
+    });
+    let _ = jobs.lock().unwrap_or_else(|e| e.into_inner()).send(Box::new(job));
+}
+#[cfg(target_arch = "wasm32")]
+fn begin_beside(job: impl FnOnce() + Send + 'static) {
+    job();
+}
 
 /// A piece cut off whose body is made with the others of its pass (`boxes`: those of its body, when they are known).
 pub(crate) struct BodyToMake {
@@ -88,15 +115,15 @@ struct CutPlan {
     falling: Vec<(Vec<[i32; 4]>, bool)>,
 }
 
-/// A cut shared out beside the steps (`VoxelWorld::cuts_beside`): its object and its matter as it was read, the step it is made at.
+/// A cut shared out beside the steps (`VoxelWorld::cuts_beside`): its object and its matter as it was read, and what comes of it.
 pub(crate) struct Sharing {
     oid: ObjectId,
     volume: std::sync::Arc<SparseVolume>,
+    removed: std::sync::Arc<Vec<IVec3>>,
     bottom: Vec<(i32, i32)>,
-    due: u64,
     /// How many times it was begun before, its object cut again meanwhile.
     tries: u32,
-    thread: std::thread::JoinHandle<(Vec<IVec3>, Option<CutPlan>)>,
+    plan: std::sync::Mutex<std::sync::mpsc::Receiver<Option<CutPlan>>>,
 }
 
 /// Where cells `removed` of `o` were, for what rested on them.
@@ -185,15 +212,24 @@ impl VoxelWorld {
     /// The cut resting objects looked at (`splitDisconnected`'s pass over them): each one's removed cells searched, what stands kept,
     /// what falls made bodies, the object released when nothing holds it any more; then what rests where matter went is checked.
     pub fn split_cut_objects(&mut self) {
+        self.share_cuts(false);
+    }
+
+    /// [`Self::split_cut_objects`]; `wait`: for those worked out beside the steps too, else taken once they are there.
+    fn share_cuts(&mut self, wait: bool) {
         // (a regional object's left for its own pass, bounded, at the next step: `regional.rs`, `split_regional`; searched here through
         // its generated bricks only, a cut would end where they end and the building be released)
         self.stats.cuts_ms = 0.0;
-        let due: Vec<Sharing> = {
-            let tick = self.tick;
-            let (due, later) = std::mem::take(&mut self.cuts_shared).into_iter().partition(|s| s.due <= tick);
-            self.cuts_shared = later;
-            due
-        };
+        let mut due: Vec<(Sharing, Option<Option<CutPlan>>)> = Vec::new();
+        for mut s in std::mem::take(&mut self.cuts_shared) {
+            use std::sync::mpsc::TryRecvError::Empty;
+            let plan = s.plan.get_mut().unwrap_or_else(|e| e.into_inner());
+            match if wait { plan.recv().map_err(|_| None) } else { plan.try_recv().map_err(|e| Some(e).filter(|e| *e == Empty)) } {
+                Ok(plan) => due.push((s, Some(plan))),
+                Err(Some(_)) => self.cuts_shared.push(s),
+                Err(None) => due.push((s, None)),
+            }
+        }
         let waited = |w: &Self, id: ObjectId| w.cuts_shared.iter().any(|s| s.oid == id);
         let ids: Vec<ObjectId> =
             self.objects.iter().filter(|(id, o)| !o.removed.is_empty() && o.regional.is_none() && !waited(self, *id)).map(|(id, _)| id).collect();
@@ -206,18 +242,18 @@ impl VoxelWorld {
         let mut read = 0u64;
         // (those worked out beside the steps: applied, unless their object changed meanwhile, which is then begun again)
         let mut again: Vec<(ObjectId, u32)> = Vec::new();
-        for s in due {
-            let Some((removed, plan)) = s.thread.join().ok() else { continue };
+        for (s, plan) in due {
             let Some(o) = self.objects.get_mut(s.oid) else { continue };
-            if std::sync::Arc::ptr_eq(&o.volume, &s.volume) && Self::cut_resting(o) {
+            let same = std::sync::Arc::ptr_eq(&o.volume, &s.volume) && Self::cut_resting(o);
+            if let Some(plan) = plan.filter(|_| same) {
                 drop(s.volume);
-                regions.push(removed_region(s.oid, o, &removed));
+                regions.push(removed_region(s.oid, o, &s.removed));
                 if let Some(plan) = plan {
-                    self.share_out(s.oid, plan, &removed, &s.bottom, &mut regions);
+                    self.share_out(s.oid, plan, &s.removed, &s.bottom, &mut regions);
                 }
             } else {
-                o.removed.extend(removed);
-                again.push((s.oid, s.tries + 1));
+                o.removed.extend(s.removed.iter().copied());
+                again.push((s.oid, if same { BESIDE_TRIES } else { s.tries + 1 }));
             }
         }
         for oid in again.iter().map(|a| a.0).chain(ids.into_iter().filter(|id| !again.iter().any(|a| a.0 == *id))) {
@@ -250,13 +286,10 @@ impl VoxelWorld {
             let tries = again.iter().find(|a| a.0 == oid).map_or(0, |a| a.1);
             if beside && tries < BESIDE_TRIES && volume.solid_count > BESIDE_CELLS {
                 read -= cells;
-                let due = self.tick + 2 + (volume.bricks.len() / BESIDE_BRICKS) as u64;
-                let (v, b) = (std::sync::Arc::clone(&volume), bottom.clone());
-                let thread = std::thread::spawn(move || {
-                    let plan = cut.plan(&v, &removed, &b);
-                    (removed, plan)
-                });
-                self.cuts_shared.push(Sharing { oid, volume, bottom, due, tries, thread });
+                let (removed, (told, plan)) = (std::sync::Arc::new(removed), std::sync::mpsc::channel());
+                let (v, r, b) = (std::sync::Arc::clone(&volume), std::sync::Arc::clone(&removed), bottom.clone());
+                begin_beside(move || drop(told.send(cut.plan(&v, &r, &b))));
+                self.cuts_shared.push(Sharing { oid, volume, removed, bottom, tries, plan: plan.into() });
                 continue;
             }
             regions.push(region);
@@ -500,9 +533,10 @@ impl VoxelWorld {
         if self.cuts_shared.is_empty() {
             return;
         }
-        self.cuts_shared.iter_mut().for_each(|s| s.due = 0);
         let beside = std::mem::replace(&mut self.cuts_beside, false);
-        self.split_cut_objects();
+        while !self.cuts_shared.is_empty() {
+            self.share_cuts(true);
+        }
         self.cuts_beside = beside;
     }
 

@@ -245,7 +245,7 @@ pub struct VoxelWorld {
     /// What a cut frees of an object is grains up to this many cells, a body over it (0: `RUBBLE_VOXELS`). A game that fells many trees sets some
     /// hundreds: a pine's tufts are a dozen bodies of under 500 cells.
     pub least_piece: usize,
-    /// A large resting object cut (a tree) is shared out beside the steps, and what falls of it falls a few steps after the blow, a number of them its size alone tells: the
+    /// A large resting object cut (a tree) is shared out beside the steps, on threads of their own, and what falls of it falls once that is done, a few steps after the blow: the
     /// step that would have done it all took three frames' time. `false`: in the step after the cut, as the oracle.
     pub cuts_beside: bool,
     /// The voxels an island search explores at most in a regional object of a scene (`world.regionalIslands`, `regional.rs`).
