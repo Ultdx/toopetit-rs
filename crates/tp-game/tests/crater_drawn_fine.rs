@@ -178,6 +178,8 @@ fn a_crater_is_drawn_fine_at_once() {
         let Some(told) = blown(name, craters, radius) else { return };
         all.push((name, craters, told));
     }
-    assert!(all.iter().all(|(_, _, t)| t.rough <= 10 && t.fine_at <= 40 && t.bare_at <= 40), "{all:?}");
+    // (the nodes the torn plants leave are made again on the processor, as many an image as it has time for: 23 to 31 images, 31 to 47 with the assertions, the most on a loaded machine)
+    let bare = if cfg!(debug_assertions) { 60 } else { 40 };
+    assert!(all.iter().all(|(_, _, t)| t.rough <= 10 && t.fine_at <= 40 && t.bare_at <= bare), "{all:?}");
     assert!(all.iter().any(|(_, _, t)| t.emptied > 20), "plants there: {all:?}");
 }

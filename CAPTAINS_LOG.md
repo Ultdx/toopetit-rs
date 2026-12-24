@@ -7676,3 +7676,14 @@ At a first launch the driver compiles every program of the renderer, one after t
 
 **Tried and left:** threads of their own for the picture of the pieces of a tree cut (their slopes are read on the threads the physics' loops use): thirteen to fifteen steps over 16.7 ms after a blow
 through a grove either way. Nearly all of each is the sharing out of the cut trees, which `cuts_beside` takes away.
+
+## The whole suite, with the assertions
+
+- **911 of 952 passed**, 38 left out, the line built with the debug assertions; three did not, one of them for its bound (below, set since). The skirt behind who crouches
+  (`a_skirt_stays_down_behind_who_crouches`), known. A client's feet over a low obstacle (`tp-net/moves`): the four tests of that file compare what two worlds show, and another client is drawn by the
+  real clock. They pass on a machine left to them; six at once, a program of the day before fails 19 of its 48 tests, this one 13. Another client is then told swimming, on the ground, swimming again:
+  to look at, a slow machine may show it.
+- `a_crater_is_drawn_fine_at_once` had a bound of 40 images for the torn grass to leave, set on programs built without the assertions. With them the line takes 31 to 47 images, the most on a loaded
+  machine, and what was there before tonight 39 and 40: its bound is 60 there, still 40 without. Without them: 30 and 31 images, against 23 to 30. With the time a game gives the edits (`TP_TELL`): 25
+  and 26 images (1.1 and 1.3 s), against 27 and 28 (2.0 and 4.2 s).
+- `Brick::cells` is a `Cells` since the bricks are shared: who hands a copy of them to `replace_brick_cells` writes `Box::new(*brick.cells)`.
