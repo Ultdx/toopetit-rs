@@ -7888,3 +7888,20 @@ long step at the server, a slow machine), all of them went on past it, then back
   one: the others were drawn elsewhere than the test looked for them. So told, climbing, hauling up and swimming passed 48 times each with four programs of them at once, with this correction or without: what
   they saw was the machine's speed, and the defect above has a test of its own.
 - Test: `another_player_is_never_drawn_going_back`: back by 15.3 cm before, never now, the same in two runs of each.
+
+## A roof holds over the crossing of two galleries
+
+What holds a cell of rock over a hollow was looked for along x and along z. In a gallery one of the two meets a wall at once; over the crossing of two galleries both follow one: nothing found, and the
+roof came down with its four corners 1.4 m away. Where neither holds it, it looks across as well, each cell there counted for its true distance (√2, rounded up). A room too wide still gives way in its
+middle. A game's rule (`Relaxation::across`, set by `VoxelWorld`), like its falls moved as cells: the oracle's own is off, and its goldens are compared so. Tests: `tests/roofs.rs`.
+
+## A session opens beside the window
+
+The scene read, its image, its world and its save held the window's thread for as long as they took: it answered nothing and showed the last image. They are made on a thread of their own (`host/opening.rs`);
+the game's part of it (`scene_loaded`, `init`: a `Game` is not `Send`) stays on the window's.
+
+- **`Game::opening`** is called meanwhile, thirty times a second at most, with the stage (`OpeningStage`), how much of it is done and the time since. A game that draws something says so; else the window
+  keeps its last image, and answers. The demo shows a bar.
+- **The world is made beside the image.** Neither reads anything of the other but the objects' volumes: the second to ask for them waits for the first (`VolumeCache`), else each made them all.
+- `TP_LOAD_TRACE=1` tells each stage, the terrain's part, the crowns', the world's and what a save compares with. In a large world, most of 23 s known was the renderer's: 5 s for its terrain, 5 for the
+  objects' volumes, 4 for its first warm-up.
