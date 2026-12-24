@@ -962,7 +962,7 @@ impl VoxelWorld {
 
     /// A few chunks at rest looked at again (`roundSettled`, `SETTLED_ROUND` a step): one with nothing under it falls again. What took its
     /// support did not always say so (a piece frozen against a facade, the facade blown away later): they hung in the air for good.
-    /// What is around one is told by a number: once it changed, one that was wedged falls again, and one that nothing touches any more, though something lies a hand's breadth under its middle.
+    /// What is around one is told by a number: once it changed, one that was wedged falls again, and one that nothing bears any more, though something lies a hand's breadth under its middle.
     pub(crate) fn round_settled(&mut self) {
         // (while others fly, not: two that hold each other would let each other fall in turn for good)
         let still = self.flying_chunks.is_empty();
@@ -984,9 +984,9 @@ impl VoxelWorld {
             let held = tp_physics::chunk_holder(&self.static_matter, oid, &s.feet, o.position, o.rotation).is_some();
             let falls = if held || s.wedged {
                 let now = if still { tp_physics::chunk_around(&self.static_matter, oid, &s.feet, o.position, o.rotation, s.around) } else { None };
-                now.is_some_and(|(around, touched)| {
+                now.is_some_and(|(around, bears)| {
                     let was = s.around.replace(around);
-                    if held { !touched } else { was.is_some_and(|w| w != around) }
+                    if s.wedged { was.is_some_and(|w| w != around) } else { !bears }
                 })
             } else {
                 true
