@@ -7764,6 +7764,7 @@ cove 1,575 white pixels an image in the water away from the shore, then 13; on a
 A model's clips were copied with every model made from it, and decoded again for every actor: a character of 85 clips is 5.9 MB of text and 4.4 MB of numbers, each time. `ModelData::skeleton` is a
 `Rig` now: cloned, the same one, decoded once for all its actors (`pose::skeleton_data`); changed, a copy of its own. Alike in two models of a scene, or in one that is added, they are made one.
 The time it spares is not measured. Test: `a_model_made_from_another_has_its_skeleton_until_it_changes_it`.
+What a game must change: `ModelData::skeleton` is a `Rig`, no longer a `SkeletonJson`. Its fields are read through it as before; a function or a closure that names the type takes `&Rig`.
 
 ## A brick lit alike beside one that is not here
 
