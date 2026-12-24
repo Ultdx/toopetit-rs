@@ -572,7 +572,8 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
     foam += smoothstep(0.85, 1.15, crest) * smoothstep(0.55, 0.8, foamN) * (1.0 - smoothstep(25.0, 60.0, d));
     foam += clamp(wk.z, 0.0, 1.0) * smoothstep(0.25, 0.65, foamN + 0.2);
     // (against a rock: whole at its foot, then holes in it, then its last streaks)
-    if (surf > 0.0) { foam += 0.9 * smoothstep(0.95 - 1.2 * surf, 1.25 - 1.2 * surf, foamN + 0.25); }
+    // (and nothing where there is hardly any: the noise's peaks alone were white dots, metres away from the shore)
+    if (surf > 0.0) { let least = 0.95 - 1.2 * surf + 0.3 * (1.0 - smoothstep(0.0, 0.35, surf)); foam += 0.9 * smoothstep(least, least + 0.3, foamN + 0.25); }
     // (a river's rapids, the port's: white where its water runs over 2 m/s, in streaks carried with it)
     if (fast > 0.0) {
       let t = fract(now / 1.6 + vec2f(0.0, 0.5)); let w = 1.0 - abs(2.0 * t - 1.0);

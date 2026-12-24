@@ -7752,3 +7752,9 @@ Any other piece thrown again (a blast, its support gone) was in the list once mo
 
 - **A piece leaves the list as it falls again** (`relaunch_chunk`, whatever threw it) and is back in it once at rest, unless it is wedged.
 - Test: `a_wedged_piece_is_let_fall_once`.
+
+## No foam where the shore's rollers hardly are
+
+White dots lay on the sea, metres away from a half-sheltered shore. As soon as a roller had any foam at all, the peaks of the foam's noise passed its threshold and were white at
+once. The threshold now starts over those peaks and comes down with the amount (`sea.wgsl`, `waterShade`). Two views from above, 36 images each, once before and once after: in a sheltered
+cove 1,575 white pixels an image in the water away from the shore, then 13; on an open coast 4,040, then 2,379, its rollers still there. A line of a shader: its cost was not measured.
