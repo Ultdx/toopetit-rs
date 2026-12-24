@@ -7905,3 +7905,9 @@ the game's part of it (`scene_loaded`, `init`: a `Game` is not `Send`) stays on 
 - **The world is made beside the image.** Neither reads anything of the other but the objects' volumes: the second to ask for them waits for the first (`VolumeCache`), else each made them all.
 - `TP_LOAD_TRACE=1` tells each stage, the terrain's part, the crowns', the world's and what a save compares with. In a large world, most of 23 s known was the renderer's: 5 s for its terrain, 5 for the
   objects' volumes, 4 for its first warm-up.
+
+## A temporary look waits for room on the card
+
+Ground given another look for a while (`draw_cells`) when the card's store of cells was full was given a row all the same, and showed the cells of another brick, unless the engine shared the memory out by
+itself: the other half of what was put right for the bricks themselves. A brick of one matter stays as it was, one with cells of its own keeps them, and both take their look once there is room
+(`a_look_the_card_has_no_room_for_waits`).

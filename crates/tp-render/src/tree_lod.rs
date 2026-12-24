@@ -2912,7 +2912,8 @@ impl RenderTreeLod {
             };
             self.appearance.apply(b, &mut cells);
             // The source's packed data and masks no longer describe the staged bytes.
-            if !atlas.try_stage_brick(device, queue, row, &cells, None) && (self.near_retention > 0 || atlas.automatic.is_some()) {
+            if !atlas.try_stage_brick(device, queue, row, &cells, None) {
+                // (the card has no room for it: a row without cells of its own would show another brick's)
                 if fresh {
                     self.appearance.uniform.remove(&id);
                     atlas.release_row(row);
@@ -3922,6 +3923,80 @@ mod tests {
         }
         lod.sync_nodes(device, queue, &mut atlas, 1, true);
         assert_eq!(ids.iter().filter(|id| lod.store.modified.contains(*id)).count(), waits - 16);
+    }
+
+    /// Ground given another look for a while when the card's store of cells is full: it waits, shown as it was, and takes that look once there is room.
+    #[test]
+    fn a_look_the_card_has_no_room_for_waits() {
+        let scenes = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
+        if !scenes.is_dir() {
+            return;
+        }
+        let Some(ctx) = crate::GpuContext::for_tests() else { return };
+        let (device, queue) = (&*ctx.device, &*ctx.queue);
+        let target = crate::OffscreenTarget::new(device, 320, 180);
+        let mut r = crate::VoxelRenderer::new(&ctx, crate::ShaderLibrary::default_dir(), target.format).expect("a renderer");
+        let loaded = tp_scene::load_scene("test-river", &tp_scene::FsAssetSource::new(scenes)).expect("the scene");
+        let mut cam = r.load_scene(&ctx, &loaded).expect("loaded");
+        // (the eye 3 m from the ground, for its bricks at the centimetre)
+        let mut world = tp_world::VoxelWorld::from_loaded_scene(&loaded);
+        world.focus = glam::DVec3::from_array(cam.eye);
+        for _ in 0..60 {
+            world.step(tp_world::FIXED_DT);
+        }
+        let ahead = glam::DVec3::from_array(cam.forward());
+        let at = world.raycast(world.focus, ahead, 60.0).expect("the ground before the eye").point;
+        cam = crate::Camera::look_at((at - glam::DVec3::new(ahead.x, 0.0, ahead.z).normalize() * 2.2 + glam::DVec3::Y * 2.0).to_array(), at.to_array(), cam.fov_deg);
+        r.options.detail_scale = 0.4;
+        r.warm_up(&ctx, &cam, 320, 180, 8).expect("warm_up");
+        // (two bricks at the centimetre, of a few matters each: with more of them, one takes more room)
+        let few = |lod: &RenderTreeLod| -> Vec<[i32; 3]> {
+            let rt = lod.terrain.as_ref().unwrap();
+            let of = |id: &usize| lod.tree_rows.contains_key(id) && lod.store.cells(*id).is_some_and(|c| crate::atlas::brick_format(&c.into_owned()).size < 8);
+            let mut found: Vec<_> = rt.node_coords.iter().filter(|(id, c)| c.0 == 0 && of(id)).map(|(_, c)| [c.1, c.2, c.3]).filter(|b| lod.node_at(0, *b) != 0).collect();
+            found.sort_unstable();
+            found
+        };
+        for _ in 0..300 {
+            r.render_frame(&ctx, &cam, &target.view, 320, 180, 1.0).expect("a frame");
+            let _ = device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+            if few(&r.tree_lod).len() > 1 {
+                break;
+            }
+        }
+        let (lod, atlas) = (&mut r.tree_lod, &mut r.atlas);
+        let levels = |lod: &RenderTreeLod| lod.terrain.as_ref().unwrap().node_coords.values().fold([0; 16], |mut n, c| (n[c.0 as usize] += 1, n).1);
+        let found = few(lod);
+        assert!(found.len() > 1, "no such bricks: {found:?}, by level {:?}", levels(lod));
+        // (one of them made of one matter: it has no cells there any more)
+        let (one, few) = (found[0], found[1]);
+        lod.queue_terrain_edits(vec![(one, tp_voxel::NodeContent::Uniform(1))]);
+        assert_eq!(lod.flush_terrain_edits(1e9), 0);
+        lod.sync_nodes(device, queue, atlas, 1, true);
+        assert_eq!(lod.store.kind[lod.node_at(0, one)], 1);
+        // (the memory the player's own choice, not shared out by the engine)
+        atlas.limit(None, Some(0), device);
+        let many: [u8; tp_voxel::BRICK_CELLS] = std::array::from_fn(|i| 1 + (i % 251) as u8);
+        let mut others = Vec::new();
+        while let Some(row) = atlas.alloc_row(device, queue) {
+            if !atlas.try_stage_brick(device, queue, row, &many, None) {
+                atlas.release_row(row);
+                break;
+            }
+            others.push(row);
+        }
+        let look = |b: [i32; 3]| (0..tp_voxel::BRICK_CELLS as i32).map(move |i| ([b[0] * 16 + (i & 15), b[1] * 16 + (i >> 4 & 15), b[2] * 16 + (i >> 8)], 1 + (i % 60) as u8));
+        lod.draw_terrain_cells(look(one).chain(look(few)));
+        lod.sync_nodes(device, queue, atlas, 2, true);
+        let shown = |lod: &RenderTreeLod| lod.appearance.uniform.contains_key(&lod.node_at(0, one));
+        let waits = |lod: &RenderTreeLod| [one, few].map(|b| lod.appearance.refresh.contains(&b));
+        println!("{} bricks of others, {} MB held: {one:?} has a row: {}, waiting: {:?}", others.len(), atlas.cell_occupancy().0 >> 20, shown(lod), waits(lod));
+        assert!(!shown(lod) && waits(lod) == [true; 2], "a row without cells of its own: {}, waiting: {:?}", shown(lod), waits(lod));
+        // (some leave)
+        others.drain(..64).for_each(|row| atlas.release_row(row));
+        let before = atlas.cell_occupancy().0;
+        lod.sync_nodes(device, queue, atlas, 3, true);
+        assert!(shown(lod) && waits(lod) == [false; 2] && atlas.cell_occupancy().0 > before + tp_voxel::BRICK_CELLS, "{:?}", waits(lod));
     }
 
     #[test]
