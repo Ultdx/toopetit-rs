@@ -7687,3 +7687,39 @@ through a grove either way. Nearly all of each is the sharing out of the cut tre
   machine, and what was there before tonight 39 and 40: its bound is 60 there, still 40 without. Without them: 30 and 31 images, against 23 to 30. With the time a game gives the edits (`TP_TELL`): 25
   and 26 images (1.1 and 1.3 s), against 27 and 28 (2.0 and 4.2 s).
 - `Brick::cells` is a `Cells` since the bricks are shared: who hands a copy of them to `replace_brick_cells` writes `Box::new(*brick.cells)`.
+
+## Leaves that keep their side as one walks by
+
+The plants parted by a walker shivered about them, and jumped from one side to the other at some ways. Three errors of the gap between the two sides:
+
+- **Its wander was read from the walker's feet**, so its waves went over the leaves with them. It is read in the world now, by waves whose phases at the eye come with the bodies (`partings::rows`):
+  counted from the eye, they keep their precision far from the origin.
+- **The direction across the way was brought within a half turn**: there, the two sides changed places. By whole turns, it only turns.
+- **The way trembled with the feet**: it is the one walked over the last 25 cm or so (`WAY_OVER`).
+
+The shader's own field, run on the card for a walk of 2 m along four ways: of some 118,000 places pushed on each, none changes side from one image to the next
+(`a_leaf_keeps_its_side_as_a_body_walks_by`). Not timed: the field has two waves as before.
+
+## A grain with nowhere to pour stays on its edge
+
+Loose matter laid on an object poured off its edge into what stood beside it, another object's or the ground's, which the object's own cells do not tell: it was in that matter at once, laid back where
+it came from, and poured off again at every step, for good. An edge with static matter beside it is not one to pour off now. The flow's tests against the oracle are unchanged.
+
+## A cut worked out before it lands
+
+A long blade through a grove cut some trees of 170,000 to 330,000 cells in one step: the step told where each tree parts, copied its pieces, weighed them and read their bodies' boxes.
+
+- **All a cut makes is made in its plan** (`CutPlan`): the pieces' matter, their masses, their boxes, the small ones' too, on the threads that plan. The step has but to put them in the world.
+- **A game that knows a blow ahead gives its commands** (`GameContext::prepare_cuts`, `VoxelWorld::prepare_cuts`, `cuts_ahead.rs`): what each takes and what becomes of the plant are worked out beside the
+  steps. The blow asks for the same commands as ever; one on a plant changed since is worked out as before. The step that shares a grove out took 111, 124 and 215 ms, and 9.6, 8.3 and 8.0
+  prepared (three runs of `a_large_blow_prepared_falls_in_its_step_in_the_same_pieces`, on a machine at work). To the bit, what falls is what falls without it.
+- Prepared, a large blow falls in one step, where it took a few: more of its pieces may be past the world's budget of bodies (`fragment_budget`, 16), and grains.
+- **The ground cut free is looked for beside the steps** with `cuts_beside` (`islands_beside.rs`), on a copy that shares the columns' bricks: what was dug or joined meanwhile is looked at again.
+- **A brick is packed for the card eight cells at a time**, not one by one: the same words (`a_brick_is_packed_eight_cells_at_a_time_as_one_by_one`). Not timed yet.
+- `tp-bench blow` draws such a blade at the clock's pace and tells what its longest images are made of.
+
+## The ground under a saved world's bodies comes with it
+
+A world saved with cut trees lying about opened with sixteen steps of 76 to 190 ms: its bodies stood over columns not loaded, and each of their contacts read the relief these would be made from. The
+columns under them are made as the world is loaded, side by side, those of the bodies awake first, 48 at most (`load_ground_under_bodies`); they are kept five seconds, for the bodies to lie down.
+The load takes that time instead: 15 columns of displaced rock with plants in 1.7 s, on a machine at work. Bodies thrown over ground that is not loaded read its relief as before.
