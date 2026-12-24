@@ -142,7 +142,9 @@ mod tests {
             // (a cell written, or the one under it)
             let (_, wx, wz) = cell(random(600) as i32);
             h.wrote(None, wx, 5 - random(2) as i32, wz);
-            (0..4).for_each(|a| drop(known.remove(&(a, wx, wz))));
+            for a in 0..4 {
+                known.remove(&(a, wx, wz));
+            }
         }
         h.end();
         assert_eq!(h.next(&Walk::new(None, [0, 5, 0], (1, 0)), 9, 650), 9, "nothing known between two passes");

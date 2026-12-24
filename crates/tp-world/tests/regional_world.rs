@@ -232,7 +232,7 @@ fn a_cut_away_from_a_keep_does_not_read_every_object_at_each_command() {
     }
     let (cells, before) = (w.objects[wall].volume.solid_count, w.static_matter.reads);
     for k in 0..10 {
-        w.apply_command(Command::Dig { center: DVec3::new(x + 0.3 + 0.25 * f64::from(k), y + 0.6, z + 0.15), radius_m: 0.08, energy_j: 5000.0, impulse: DVec3::ZERO });
+        w.apply_command(Command::Dig { center: DVec3::new(x + 0.3 + 0.25 * f64::from(k), y + 0.6, z + 0.15), radius_m: 0.08, material: None });
     }
     let (dug, reads) = (cells - w.objects[wall].volume.solid_count, w.static_matter.reads - before);
     eprintln!("{dug} cells dug by ten commands, every static object read {reads} times");
@@ -243,6 +243,6 @@ fn a_cut_away_from_a_keep_does_not_read_every_object_at_each_command() {
     let at = DVec3::new(0.5 * (lo.x + hi.x), lo.y + 0.5, 0.5 * (lo.z + hi.z));
     let known = |w: &VoxelWorld| w.objects[keep].regional.as_ref().unwrap().regional.known.len();
     let few = known(&w);
-    w.apply_command(Command::Dig { center: at, radius_m: 1.0, energy_j: 5000.0, impulse: DVec3::ZERO });
+    w.apply_command(Command::Dig { center: at, radius_m: 1.0, material: None });
     assert!(known(&w) >= few && !w.static_matter.objects.is_empty(), "the static matter is there after it");
 }

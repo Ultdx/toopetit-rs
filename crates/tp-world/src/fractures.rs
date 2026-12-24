@@ -1171,7 +1171,7 @@ mod tests {
         run(&mut w, 300);
         eprintln!("the post gone: {:.3} m over the floor", over(&w, beam));
         assert!(over(&w, beam) < 0.03, "the beam hangs {:.3} m over the floor", over(&w, beam));
-        walls.map(|id| w.remove_object(id));
+        walls.iter().for_each(|&id| w.remove_object(id));
         run(&mut w, 300);
         eprintln!("the walls gone: {:.3} m over the floor", over(&w, wedged));
         assert!(over(&w, wedged) < 0.2 && w.flying_chunks.is_empty(), "the wedged one hangs {:.3} m over the floor", over(&w, wedged));
