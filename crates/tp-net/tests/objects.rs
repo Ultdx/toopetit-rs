@@ -338,3 +338,37 @@ fn a_client_drives_a_scene_vehicle_the_server_moves() {
     assert!(client.distance(server) < 0.5, "the client's where the server has it now");
     let _ = pilot.leave(&mut g.clients[0].1);
 }
+
+/// A body the server holds until its ground is loaded is still for its clients too, where the server has it, then goes on and lies where the server's does.
+/// (A client has what the server's own side adds under a name of its own: `slab__0`.)
+#[test]
+fn a_body_that_waits_for_its_ground_waits_for_the_client_too() {
+    let id = "test-cliffs";
+    let Some(loaded) = scene(id) else { return };
+    let mut g = Game::new(&loaded, id);
+    g.join(&loaded, id, DVec3::ZERO);
+    g.step(20);
+    let w = &mut g.server_world;
+    let stone = w.palette.material_index("stone").unwrap();
+    let mut v = tp_voxel::SparseVolume::new([80, 20, 60].into());
+    (0..80 * 20 * 60).for_each(|i| v.set(i % 80, i / 80 % 20, i / 1600, stone));
+    let top = w.relief_top(DVec3::new(20.0, 0.0, -20.0), DVec3::new(20.8, 0.0, -19.4), DVec3::ZERO);
+    let at = DVec3::new(20.0, top + 0.1, -20.0);
+    let oid = w.add_object("slab", Mode::Rigid, v, at, glam::DQuat::IDENTITY);
+    w.apply_command(Command::SetVelocity { object: oid, linear: DVec3::new(1.0, 0.0, 0.0), angular: None });
+    let mut waited = 0;
+    for _ in 0..900 {
+        g.step(1);
+        if g.server_world.stats.waiting > 0 {
+            waited += 1;
+            assert_eq!(g.server_world.objects[oid].velocity, DVec3::ZERO);
+            if let Some(c) = g.clients[0].1.objects.values().find(|c| c.name.starts_with("slab")) {
+                assert!(c.position.distance(at) < 0.01 && c.velocity.length() < 1e-6, "the client has it at {:?}, {:?} m/s", c.position, c.velocity);
+            }
+        }
+    }
+    assert!(waited > 0, "it waited for its ground");
+    let (s, c) = (g.server_world.objects[oid].position, g.clients[0].1.objects.values().find(|c| c.name.starts_with("slab")).expect("on the client").position);
+    println!("waited {waited} steps; at {s:.2?} on the server, {c:.2?} on the client");
+    assert!(s.distance(at) > 0.02 && s.distance(c) < 0.01, "{s:?} on the server, {c:?} on the client");
+}

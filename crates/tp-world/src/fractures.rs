@@ -615,6 +615,9 @@ impl VoxelWorld {
         for (id, o) in &self.objects {
             let Some(h) = o.body.filter(|_| o.fragment && o.mode == Mode::Rigid) else { continue };
             let Some((_, _, v, w, asleep)) = self.physics.body_pose(h) else { continue };
+            if self.physics.held_motion(h).is_some() {
+                continue;
+            }
             if (asleep || (v.length() <= 0.08 && w.length() <= 0.3)) && !self.fractures.queue.iter().any(|f| f.body == id) {
                 resting.push((o.position.distance(center), id));
             }

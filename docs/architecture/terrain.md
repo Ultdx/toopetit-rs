@@ -275,6 +275,22 @@ a thousandth of a turn is 16 m at 16 km.
 - Sizes and tints drawn for each plant, plants that lean with the ground or that one walks through, two zones for a rule: `plants.md`.
 - `radialArray` and `pathArray` count as `repeat` does among an object's 4 096 nodes.
 
+## Bodies over ground that is not loaded
+
+The relief a column would be made from is known without it (`TerrainChunkJob::relief_probe`), at some 5 us a cell where it is displaced: what reads
+many cells never reads it there. `tp_world::ground_wait` looks at each moving body before the physics' step:
+
+- **It could touch ground that is not loaded: it is held** (`PhysicsEngine::hold_still`), its velocities kept, until its columns are there, 3 s at most
+  (`WAIT_MOST`): past that it goes on over the relief, read as all did. What
+  sets or pushes a body's velocity goes through the engine (`apply_impulse…`) or lets go of it first (`let_go`); what judges a body at rest by its
+  velocity asks `held_motion`. What joints hold together waits together.
+- **It is over all of it** (`VoxelWorld::column_top`, the edits kept and the snow counted): that ground is air for it (`ContactBodyTask::over_missing`).
+- Its columns are made before the others, those it flies to asked for a second ahead (`columns_ahead`), and none under a body is let go for the
+  number of columns loaded.
+- Never held: a limp actor's parts, what a hand holds, soft bodies, vehicles. They read the relief, as all did.
+
+`WorldStats::waiting` counts those held, `VoxelContactStats::reliefs` the relief read in a step.
+
 ## Walking on it
 
 A character takes `maxSlope` (degrees; `actor-spawn/v1`, `actor/v1`, `CharacterController::max_slope`, 50 by default in the SDK): over it, it does

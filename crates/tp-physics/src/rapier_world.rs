@@ -245,6 +245,14 @@ pub fn friction_of(palette: &Palette, m: u8) -> f64 {
     mat.friction.or(matter.friction).unwrap_or_else(|| tp_voxel::default_friction(&matter.id))
 }
 
+/// What a body held still goes on with: its velocities, what it was free to do.
+#[derive(Debug, Clone, Copy)]
+struct Motion {
+    linear: Vector,
+    angular: Vector,
+    axes: LockedAxes,
+}
+
 /// Core in-process `rapier3d` simulation wrapper with floating origin and voxel-contact solver.
 pub struct PhysicsEngine {
     pub origin: FloatingOrigin,
@@ -279,6 +287,8 @@ pub struct PhysicsEngine {
     dozing: FxHashMap<RigidBodyHandle, (DVec3, Rotation, u8)>,
     /// The bodies put back asleep where they were saved, held for the next step ([`Self::lay_asleep`]), each with the axes it is locked along.
     laid: FxHashMap<RigidBodyHandle, LockedAxes>,
+    /// The bodies held still where they are ([`Self::hold_still`]), each with the motion it goes on with.
+    still: FxHashMap<RigidBodyHandle, Motion>,
     /// Spherical joint half-turn guard records.
     pub half_turn_joints: Vec<HalfTurnJoint>,
     /// The groups of bodies whose velocities `velocity/v1` set with `contacts`, held off the static matter at this step (`holds`):
@@ -333,6 +343,7 @@ impl PhysicsEngine {
             calm_anchors: FxHashMap::default(),
             dozing: FxHashMap::default(),
             laid: FxHashMap::default(),
+            still: FxHashMap::default(),
             half_turn_joints: Vec::new(),
             holds: Vec::new(),
             jolt_history: FxHashMap::default(),
@@ -534,6 +545,7 @@ impl PhysicsEngine {
         self.calm_anchors.remove(&handle);
         self.dozing.remove(&handle);
         self.laid.remove(&handle);
+        self.still.remove(&handle);
         self.jolt_history.remove(&handle);
         self.walker_bodies.remove(handle);
         self.bodies.remove(
@@ -563,6 +575,45 @@ impl PhysicsEngine {
             DVec3::new(av.x as f64, av.y as f64, av.z as f64),
             rb.is_sleeping(),
         ))
+    }
+
+    /// A moving body held where it is, its velocities kept for when it is let go ([`Self::let_go`]). It weighs on nothing and nothing moves it, what
+    /// lies on it lies on it still: put to sleep instead, it is woken by whatever touches it, and falls. It touches nothing meanwhile.
+    pub fn hold_still(&mut self, h: RigidBodyHandle) {
+        if self.still.contains_key(&h) {
+            return;
+        }
+        let Some(rb) = self.bodies.get_mut(h).filter(|rb| rb.is_dynamic()) else { return };
+        // (laid asleep a step ago, and woken since: its own axes)
+        let axes = self.laid.remove(&h).unwrap_or(rb.locked_axes());
+        self.still.insert(h, Motion { linear: rb.linvel(), angular: rb.angvel(), axes });
+        rb.set_locked_axes(LockedAxes::all(), false);
+        rb.set_linvel(Vector::ZERO, false);
+        rb.set_angvel(Vector::ZERO, false);
+        self.contacts.let_go(h, &mut self.colliders);
+        self.calm_anchors.remove(&h);
+    }
+
+    /// A body held still goes on, with the velocities it had.
+    pub fn let_go(&mut self, h: RigidBodyHandle) {
+        let (Some(m), Some(rb)) = (self.still.remove(&h), self.bodies.get_mut(h)) else { return };
+        rb.set_locked_axes(m.axes, false);
+        rb.set_linvel(m.linear, false);
+        rb.set_angvel(m.angular, false);
+        rb.wake_up(true);
+    }
+
+    /// The velocities (m/s, rad/s) a body held still goes on with; none for one that is not.
+    pub fn held_motion(&self, h: RigidBodyHandle) -> Option<(DVec3, DVec3)> {
+        let d = |v: Vector| DVec3::new(f64::from(v.x), f64::from(v.y), f64::from(v.z));
+        self.still.get(&h).map(|m| (d(m.linear), d(m.angular)))
+    }
+
+    /// `f` on a body held still, free for it alone: a push goes to the motion it will go on with.
+    fn on_free(&mut self, h: RigidBodyHandle, f: impl FnOnce(&mut Self)) {
+        self.let_go(h);
+        f(self);
+        self.hold_still(h);
     }
 
     /// A body put back asleep where it was saved. At the next step Rapier finds what it touches, wakes both and moves them by their weight, nothing under them
@@ -645,8 +696,21 @@ impl PhysicsEngine {
         }
     }
 
+    /// Apply a world-space impulse at a body's centre of mass.
+    pub fn apply_impulse(&mut self, handle: RigidBodyHandle, impulse: DVec3) {
+        if self.still.contains_key(&handle) {
+            return self.on_free(handle, |s| s.apply_impulse(handle, impulse));
+        }
+        if let Some(rb) = self.bodies.get_mut(handle) {
+            rb.apply_impulse(Vector::new(impulse.x as f32, impulse.y as f32, impulse.z as f32), true);
+        }
+    }
+
     /// Apply a world-space impulse at world-space `point`, optionally capping rim spin.
     pub fn apply_impulse_at_point(&mut self, handle: RigidBodyHandle, point: DVec3, impulse: DVec3) {
+        if self.still.contains_key(&handle) {
+            return self.on_free(handle, |s| s.apply_impulse_at_point(handle, point, impulse));
+        }
         let local_pt = self.origin.world_to_rapier(point);
         if let Some(rb) = self.bodies.get_mut(handle) {
             if rb.is_dynamic() {
@@ -664,6 +728,9 @@ impl PhysicsEngine {
     /// the farthest corner of its object's box from its centre of mass, `mid` its box's middle and `half` its half diagonal, m), then the
     /// push applied whole at the centre of mass with that angular impulse; under the bound (or not finite), at the point as before.
     pub fn apply_impulse_spun(&mut self, handle: RigidBodyHandle, point: DVec3, impulse: DVec3, spin: f64, mid: DVec3, half: f64) {
+        if self.still.contains_key(&handle) {
+            return self.on_free(handle, |s| s.apply_impulse_spun(handle, point, impulse, spin, mid, half));
+        }
         let origin = &self.origin;
         let Some(rb) = self.bodies.get_mut(handle) else { return };
         if !rb.is_dynamic() {
@@ -1170,6 +1237,18 @@ impl PhysicsEngine {
         }
     }
 
+    /// A body and every dynamic body joints hold it with.
+    pub fn jointed(&mut self, h: RigidBodyHandle) -> Vec<RigidBodyHandle> {
+        let mut all = Vec::new();
+        self.jointed_do(h, |_, x| all.push(x));
+        all
+    }
+
+    /// The object a body is of, by its colliders.
+    pub fn object_of(&self, h: RigidBodyHandle) -> Option<ObjectId> {
+        self.bodies.get(h)?.colliders().iter().find_map(|c| self.collider_objects.get(c).copied())
+    }
+
     fn jointed_do(&mut self, h: RigidBodyHandle, mut each: impl FnMut(&mut rapier3d::prelude::RigidBody, RigidBodyHandle)) {
         let mut stack = vec![h];
         let mut seen: FxHashSet<RigidBodyHandle> = FxHashSet::default();
@@ -1555,6 +1634,7 @@ mod tests {
                     angvel: av,
                     mass: rb.mass() as f64,
                     skip_terrain: false,
+                    over_missing: false,
                     first_placement: tick == 0,
                     ignored: FxHashSet::default(),
                     breaking_objects: FxHashSet::default(),

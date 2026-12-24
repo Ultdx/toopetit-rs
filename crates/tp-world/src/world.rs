@@ -31,7 +31,7 @@ use crate::queries::{WorldRayHit, find_spawn, raycast_world};
 use crate::rules::{RenderObjectPose, RenderSnapshot};
 use crate::step_rules::{NoRules, RulesState, StepRules};
 use crate::supports::{RestsOn, SupportRegion};
-use crate::terrain_stream::{COL_SIZE_M, TerrainGenConfig, TerrainStream};
+use crate::terrain_stream::{TerrainGenConfig, TerrainStream};
 use crate::transactions::{
     BrickDelta, TargetVolume, TransactionEntry, TransactionLog, apply_shape_to_volume,
 };
@@ -183,6 +183,8 @@ pub struct WorldStats {
     pub total_blasts: u64,
     /// Bodies that fell under the world's floor (`kill_y`) and were removed or stopped.
     pub fallen: u64,
+    /// Bodies held still until the ground they could touch is loaded, a few seconds at most (`ground_wait.rs`).
+    pub waiting: usize,
 }
 
 /// What the boxes of an object's body are read from: apart from the world, for several to be read at once.
@@ -364,8 +366,10 @@ pub struct VoxelWorld {
     pub(crate) spawn_group_seq: u64,
     /// The felled objects not yet lying (`felling`): their spin damped once they are (`damp_felled`).
     pub(crate) felling: Vec<ObjectId>,
-    /// The top of the generated relief over each column a moving body was over (`stream_pins`).
-    pin_tops: FxHashMap<(i32, i32), f64>,
+    /// The top of the generated relief over each column a moving body was over (`stream_pins`, `ground_wait.rs`).
+    pub(crate) pin_tops: FxHashMap<(i32, i32), crate::ground_wait::ColumnTop>,
+    /// The bodies held still until the ground they could touch is loaded (`ground_wait.rs`).
+    pub(crate) ground_waits: Vec<crate::ground_wait::Waiting>,
     /// The columns a game wants loaded, until which step ([`Self::want_columns`]).
     pub(crate) columns_wanted: FxHashMap<(i32, i32), u64>,
     /// The pieces cut off in the pass under way, whose bodies wait for its end (`cut_resting.rs`).
@@ -518,6 +522,7 @@ impl VoxelWorld {
             spawn_group_seq: 1,
             felling: Vec::new(),
             pin_tops: FxHashMap::default(),
+            ground_waits: Vec::new(),
             columns_wanted: FxHashMap::default(),
             bodies_to_make: None,
             cuts_shared: Vec::new(),
@@ -1425,7 +1430,7 @@ impl VoxelWorld {
 
     fn pins_of(
         &self,
-        tops: &mut FxHashMap<(i32, i32), f64>,
+        tops: &mut FxHashMap<(i32, i32), crate::ground_wait::ColumnTop>,
     ) -> (FxHashSet<(i32, i32)>, FxHashSet<(i32, i32)>, FxHashSet<(i32, i32)>) {
         let mut pins = FxHashSet::default();
         let mut rides = FxHashSet::default();
@@ -1573,18 +1578,22 @@ impl VoxelWorld {
             let ((ax, az), (bx, bz)) = (t.col_coords(lo.x, lo.z), t.col_coords(hi.x, hi.z));
             let mut top = f64::NEG_INFINITY;
             for k in (az..=bz).flat_map(|cz| (ax..=bx).map(move |cx| (cx, cz))) {
-                top = top.max(*tops.entry(k).or_insert_with(|| {
-                    let a = t.origin + DVec3::new(f64::from(k.0), 0.0, f64::from(k.1)) * COL_SIZE_M;
-                    self.relief_top(a, a + DVec3::new(COL_SIZE_M, 0.0, COL_SIZE_M), DVec3::ZERO)
-                }));
+                let (most, whole) = *tops.entry(k).or_insert_with(|| self.column_top(k));
+                top = top.max(if whole { most } else { f64::INFINITY });
             }
-            if lo.y > top + 6.0 {
+            if lo.y > top + crate::ground_wait::OVER_TOP {
                 continue;
             }
             for k in t.columns_under(lo, hi, 0.1) {
                 pins.insert(k);
                 under.insert(k);
             }
+        }
+
+        // (those held until their ground is there, asleep or not)
+        for k in self.ground_waits.iter().flat_map(|w| &w.columns) {
+            pins.insert(*k);
+            under.insert(*k);
         }
 
         (pins, rides, under)
@@ -2097,6 +2106,7 @@ impl VoxelWorld {
                 angular,
             } => {
                 if let Some(h) = self.objects.get(object).and_then(|o| o.body) {
+                    self.physics.let_go(h);
                     if let Some(rb) = self.physics.bodies.get_mut(h) {
                         rb.set_linvel(
                             Vector::new(linear.x as f32, linear.y as f32, linear.z as f32),
@@ -3320,16 +3330,17 @@ impl VoxelWorld {
             self.focus_points.clone()
         };
         let (pins, rides, under) = self.stream_pins();
+        let ahead = self.columns_ahead();
         let now = self.tick;
         self.columns_wanted.retain(|_, until| *until > now);
         let wanted = &self.columns_wanted;
-        let loads: FxHashSet<(i32, i32)> = if rides.is_empty() && wanted.is_empty() {
+        let loads: FxHashSet<(i32, i32)> = if rides.is_empty() && wanted.is_empty() && ahead.is_empty() {
             pins.clone()
         } else {
-            pins.iter().chain(rides.iter()).chain(wanted.keys()).copied().collect()
+            pins.iter().chain(rides.iter()).chain(wanted.keys()).chain(ahead.iter()).copied().collect()
         };
         let rides_only: FxHashSet<(i32, i32)> =
-            rides.iter().copied().filter(|k| !pins.contains(k) && !wanted.contains_key(k)).collect();
+            rides.iter().copied().filter(|k| !pins.contains(k) && !wanted.contains_key(k) && !ahead.contains(k)).collect();
         self.terrain.update_stream(
             &points,
             &loads,
@@ -3444,6 +3455,7 @@ impl VoxelWorld {
 
         // 6. Vehicles: each one's autopilot, wheels on the ground (read in the voxels) and air (`vehicles_world.rs`).
         let chassis_bodies = self.vehicles_before(dt);
+        let over_missing = self.wait_for_ground(dt, &chassis_bodies);
 
         // 7. Dynamic voxel-contact tasks and Rapier step (the grabs' springs with it).
         let mut contact_tasks: Vec<ContactBodyTask> = Vec::new();
@@ -3463,7 +3475,8 @@ impl VoxelWorld {
             let Some((pos, rot, lv, av, sleeping)) = self.physics.body_pose(h) else {
                 continue;
             };
-            if sleeping {
+            // (one held until its ground is loaded touches nothing)
+            if sleeping || self.physics.held_motion(h).is_some() {
                 continue;
             }
             if let Some(rb) = self.physics.bodies.get(h) {
@@ -3497,6 +3510,7 @@ impl VoxelWorld {
                     angvel: av,
                     mass: rb.mass() as f64,
                     skip_terrain,
+                    over_missing: over_missing.contains(&h),
                     first_placement,
                     ignored,
                     breaking_objects: self.struck.now(self.tick),
@@ -3675,6 +3689,7 @@ impl VoxelWorld {
             cuts_ahead: self.stats.cuts_ahead,
             total_blasts: self.stats.total_blasts,
             fallen: self.stats.fallen,
+            waiting: self.ground_waits.iter().filter(|w| w.held).count(),
         };
 
         self.build_render_snapshot()

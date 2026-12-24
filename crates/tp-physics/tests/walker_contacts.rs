@@ -45,6 +45,7 @@ fn step(p: &mut PhysicsEngine, tick: u64, statics: &StaticMatter, palette: &Pale
         linvel: lv,
         angvel: av,
         mass: rb.mass() as f64,
+        over_missing: false,
         skip_terrain: false,
         first_placement: tick == 0,
         ignored: FxHashSet::default(),

@@ -34,6 +34,8 @@ pub const MAX_COLUMN: i32 = 16384 - COL_BLOCK;
 /// The cells of a cut over several columns from which it is shared between threads: about a millisecond's work.
 const SHARED_CELLS: f64 = 200_000.0;
 
+/// The columns this near a player (m) are made before all others, with those under a body.
+const UNDERFOOT: f64 = 2.0;
 /// Distance (m) beyond which a column wanted only by vehicles/walkers (`rides`) is generated shallow (without cave depth).
 pub const SHALLOW_FAR: f64 = 32.0;
 /// Distance (m) within which a shallow column is deepened to its full cave depth.
@@ -657,7 +659,7 @@ pub struct TerrainStream {
     parts: Option<ReliefParts>,
     /// The threads that make, deepen, and carve its columns out of the step, once started ([`Self::start_pool`]).
     #[cfg(not(target_arch = "wasm32"))]
-    pool: Option<ColumnPool>,
+    pub(crate) pool: Option<ColumnPool>,
     /// The copies of the columns that left (`TerrainField.copies`): `(copy, seq, left_at_ms)`.
     copies: FxHashMap<(i32, i32), (Arc<ColumnCopy>, u64, f64)>,
     /// The copies in the order they left, each with its number (an entry whose copy was taken or kept again since is stale).
@@ -941,6 +943,12 @@ impl TerrainStream {
     #[inline]
     pub fn pristine_top_most(&self, wx: f64, wz: f64) -> Option<f64> {
         self.job_ro.as_ref()?.top_most_at_world(wx, wz)
+    }
+
+    /// The top of the bricks kept of column `key`'s edits while it is not loaded (m; none: `NEG_INFINITY`).
+    pub(crate) fn stored_top(&self, key: (i32, i32)) -> f64 {
+        let top = self.stored.get(&key).and_then(|s| s.bricks.iter().map(|b| b.at[1] + 1).max());
+        top.map_or(f64::NEG_INFINITY, |y| self.origin.y + f64::from(y) * 0.16)
     }
 
     /// The highest generated matter at world `(wx, wz)`, the relief's displacement counted (`pristine_height_at` without it).
@@ -1990,7 +1998,11 @@ impl TerrainStream {
                 continue;
             }
             let pinned = pins.contains(&key);
-            let p = if pinned || d <= self.physics_radius {
+            // (under a body, or a player's feet: before all others. After those about the players, a piece 60 m away waited as long as one ran on)
+            let near = points.iter().map(|&p| self.distance_to_col(key.0, key.1, p)).fold(f64::INFINITY, f64::min);
+            let p = if under.is_some_and(|u| u.contains(&key)) || near < UNDERFOOT {
+                -2.0 + near.min(999.0) / 1000.0
+            } else if pinned || d <= self.physics_radius {
                 -1.0 + d / 100.0
             } else {
                 d / 8.0
@@ -2445,7 +2457,8 @@ impl TerrainStream {
         let mut victims: Vec<(i32, (i32, i32))> = self
             .columns
             .iter()
-            .filter(|(_, c)| !c.edited && c.carving == 0)
+            // (nor one a body or a vehicle needs, however far: it was asked for again as it left)
+            .filter(|(k, c)| !c.edited && c.carving == 0 && !self.last_pins.contains(k))
             .map(|(&k, _)| {
                 let dx = k.0 - fcx;
                 let dz = k.1 - fcz;

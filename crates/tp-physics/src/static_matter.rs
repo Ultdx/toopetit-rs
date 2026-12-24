@@ -341,6 +341,15 @@ impl StaticMatter {
         }
     }
 
+    /// The terrain's columns a box (m) reaches over that are not loaded: their ground is known by the relief they would be made from alone.
+    pub fn missing_columns(&self, lo: DVec3, hi: DVec3) -> Vec<(i32, i32)> {
+        let Some((tv, job)) = self.terrain.as_ref().and_then(|tv| Some((tv, tv.job.as_ref()?))) else { return Vec::new() };
+        let at = |p: DVec3| ((p - tv.origin) / COLUMN_METRES).floor().as_ivec3();
+        let (a, b) = (at(lo), at(hi));
+        let all = (a.z..=b.z).flat_map(|cz| (a.x..=b.x).map(move |cx| (cx, cz)));
+        all.filter(|k| !tv.columns.contains_key(k) && job.in_extent(k.0, k.1)).collect()
+    }
+
     /// The objects whose box reaches over a box of x and z (m), in their order.
     pub fn objects_over(&self, lo: [f64; 2], hi: [f64; 2]) -> Vec<&StaticObjectEntry> {
         let over = |o: &&StaticObjectEntry| o.lo.x <= hi[0] && o.hi.x >= lo[0] && o.lo.z <= hi[1] && o.hi.z >= lo[1];
@@ -448,6 +457,10 @@ pub struct StaticCursor<'a> {
     pub hit_matter: u8,
     pub lookups: u64,
     pub rays: u64,
+    /// The generated relief read at a place whose column is not loaded: some 5 us each where it is displaced, against 0.07 for a loaded one.
+    pub reliefs: u64,
+    /// All it asks for is over the ground of the columns that are not loaded: they are read as air ([`ContactBodyTask::over_missing`](crate::ContactBodyTask)).
+    pub over_missing: bool,
     stamp: Vec<u32>,
     stamp_gen: u32,
     last_relief: f64,
@@ -467,6 +480,8 @@ impl<'a> StaticCursor<'a> {
             hit_matter: 0,
             lookups: 0,
             rays: 0,
+            reliefs: 0,
+            over_missing: false,
             stamp: vec![0; statics.objects.len()],
             stamp_gen: 0,
             last_relief: f64::NEG_INFINITY,
@@ -805,7 +820,7 @@ impl<'a> StaticCursor<'a> {
                         }
                     }
                 } else if let Some(ref job) = tv.job {
-                    if !job.in_extent(cx, cz) {
+                    if self.over_missing || !job.in_extent(cx, cz) {
                         continue;
                     }
                     let x0 = lo.x.max(tv.origin.x + (cx as f64) * COLUMN_METRES);
@@ -855,7 +870,7 @@ impl<'a> StaticCursor<'a> {
         for cz in cz0..=cz1 {
             for cx in cx0..=cx1 {
                 let Some(col) = tv.columns.get(&(cx, cz)) else {
-                    if tv.job.as_ref().is_some_and(|j| j.in_extent(cx, cz)) {
+                    if !self.over_missing && tv.job.as_ref().is_some_and(|j| j.in_extent(cx, cz)) {
                         return None;
                     }
                     continue;
@@ -938,7 +953,8 @@ impl<'a> StaticCursor<'a> {
             return m;
         }
         if let Some(ref job) = tv.job {
-            if job.in_extent(cx, cz) {
+            if !self.over_missing && job.in_extent(cx, cz) {
+                self.reliefs += 1;
                 if let Some((full, h)) = tv.relief.probe(job, DVec3::new(x, y, z)) {
                     self.last_relief = h;
                     if full {

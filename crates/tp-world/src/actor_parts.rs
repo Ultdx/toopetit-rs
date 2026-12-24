@@ -6,7 +6,6 @@
 //! next step (`ModelActors::step`, `checkCuts`), a piece holding a joint's pivot joined there (`stump`).
 
 use glam::{DVec3, IVec3};
-use rapier3d::prelude::Vector;
 use rustc_hash::FxHashSet;
 use tp_physics::{CollisionFilterMeta, ObjectId};
 use tp_voxel::{BrickKey, SparseVolume};
@@ -488,8 +487,8 @@ impl VoxelWorld {
                 if note_hit {
                     self.kick_soft(object, pt, impulse);
                 }
-            } else if let Some(rb) = self.physics.bodies.get_mut(h) {
-                rb.apply_impulse(Vector::new(impulse.x as f32, impulse.y as f32, impulse.z as f32), true);
+            } else {
+                self.physics.apply_impulse(h, impulse);
             }
             CommandOutcome::Ok
         } else {

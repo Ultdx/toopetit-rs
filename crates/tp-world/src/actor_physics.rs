@@ -66,6 +66,9 @@ impl VoxelWorld {
             if matches!(o.mode, Mode::Static | Mode::Kinematic) || mounted {
                 continue;
             }
+            if let Some(h) = o.body {
+                self.physics.let_go(h);
+            }
             if let Some(rb) = o.body.and_then(|h| self.physics.bodies.get_mut(h)) {
                 if let Some(v) = b.linear {
                     rb.set_linvel(Vector::new(v.x as f32, v.y as f32, v.z as f32), true);

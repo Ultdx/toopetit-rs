@@ -252,6 +252,8 @@ pub struct ContactBodyTask {
     pub angvel: DVec3,
     pub mass: f64,
     pub skip_terrain: bool,
+    /// It is over the ground of every column it reaches that is not loaded, and touches nothing of them in this step.
+    pub over_missing: bool,
     pub first_placement: bool,
     pub ignored: FxHashSet<ObjectId>,
     pub breaking_objects: FxHashSet<ObjectId>,
@@ -280,6 +282,7 @@ pub struct ContactBodyResult {
     pub points_checked: u64,
     pub lookups: u64,
     pub rays: u64,
+    pub reliefs: u64,
     pub over_skipped: u64,
     /// The body's position and rotation, its farthest point from there (m).
     at: (DVec3, DQuat, f64),
@@ -304,6 +307,8 @@ pub struct VoxelContactStats {
     pub reused: u64,
     pub lookups: u64,
     pub rays: u64,
+    /// The generated relief read where a column is not loaded ([`StaticCursor::reliefs`]).
+    pub reliefs: u64,
     pub over_skipped: u64,
     /// How long the last body to begin waited for a thread, and the longest one took on its own (ms): the first grows when others hold the threads, the second when the ground has to be
     /// worked out, its column not there yet.
@@ -413,6 +418,20 @@ impl VoxelContacts {
         self.kept.remove(&body);
     }
 
+    /// What `body` touched let go of: held still a while, it touches nothing until it moves again.
+    pub(crate) fn let_go(&mut self, body: RigidBodyHandle, colliders: &mut ColliderSet) {
+        for h in self.pools.get(&body).into_iter().flatten() {
+            if let Some(c) = colliders.get_mut(*h).filter(|c| c.is_enabled()) {
+                c.set_enabled(false);
+            }
+        }
+        self.enabled_count.remove(&body);
+        self.held.remove(&body);
+        self.kept.remove(&body);
+        self.last.remove(&body);
+        self.lingering.remove(&body);
+    }
+
     pub fn has_pool(&self, body: RigidBodyHandle) -> bool {
         self.pools.contains_key(&body)
     }
@@ -488,6 +507,7 @@ impl VoxelContacts {
             self.stats.waited_ms = self.stats.waited_ms.max(res.times[0]);
             self.stats.longest_ms = self.stats.longest_ms.max(res.times[1]);
             self.stats.rays += res.rays;
+            self.stats.reliefs += res.reliefs;
             self.stats.over_skipped += res.over_skipped;
             self.stats.points += res.points_checked;
 
@@ -714,6 +734,7 @@ fn eval_body_contacts(
     lingers: bool,
 ) -> ContactBodyResult {
     let mut cur = statics.cursor();
+    cur.over_missing = task.over_missing;
     let n = shape.local.len();
     let ranges = &shape.box_starts;
     let nb = ranges.len().saturating_sub(1);
@@ -772,6 +793,7 @@ fn eval_body_contacts(
                     points_checked: 0,
                     lookups: cur.lookups,
                     rays: cur.rays,
+                    reliefs: cur.reliefs,
                     over_skipped: 0,
                     at: (task.world_pos, task.rotation, far),
                     times: [0.0; 2],
@@ -1074,6 +1096,7 @@ fn eval_body_contacts(
         points_checked,
         lookups: cur.lookups,
         rays: cur.rays,
+        reliefs: cur.reliefs,
         over_skipped,
         at: (task.world_pos, task.rotation, far),
         times: [0.0; 2],

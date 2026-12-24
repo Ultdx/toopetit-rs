@@ -1210,7 +1210,7 @@ impl VoxelWorld {
             if o.mode != Mode::Rigid || !(freed.is_some() || (o.broken_of.is_some() && o.volume.solid_count > RUBBLE_LEAST)) {
                 continue;
             }
-            let Some(h) = o.body else { continue };
+            let Some(h) = o.body.filter(|&h| self.physics.held_motion(h).is_none()) else { continue };
             // (a felled one while it may still be falling; standing after that, it trembled on its foot for good)
             if o.felled && self.felling.contains(&id) && freed.is_none_or(|at| tick < at + FELLED_FALL) {
                 continue;

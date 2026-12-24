@@ -195,6 +195,7 @@ the file holds the world of one moment. The last save, as a game closes, is trie
 | Pieces of the ground cut free, looked for beside the steps (`cuts_beside`, `islands_beside.rs`, a few steps) | as they fall: the cells taken, their bodies and grains | the same | looked for first (`finish_cuts`) |
 | Cuts worked out before their blow lands (`prepare_cuts`, `cuts_ahead.rs`) | none: a mirror cuts nothing itself; the blow, prepared or not, is sent as it is made | none | none: it is asked for again, or worked out at the blow |
 | Columns a game wants loaded ahead (`want_columns`, seconds) | nothing: a mirror's own columns are about its player | the same | nothing |
+| Bodies held until their ground is loaded (`ground_wait.rs`) | nothing: told still, where the server has them | the same | in `obj/…`, awake, with the motion they go on with |
 | Objects and actors gone | `end`, `gone` | `gone` | `gone`, `actors-gone` |
 | Vehicles (made, wheels, riders) | `vehicle`, `vehicles` | both | `vehicles` (riders with their players) |
 | Actors, limp ones, cut parts | `actors`, `poses` | spawned as they are | `actors`, `part/…`; players' characters with their players |

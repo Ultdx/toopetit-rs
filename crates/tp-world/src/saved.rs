@@ -230,6 +230,10 @@ impl VoxelWorld {
         if let Some(b) = o.body.filter(|_| o.mode != Mode::Static).and_then(|h| self.physics.body_pose(h)) {
             (p, q, v, w, asleep) = b;
         }
+        // (held until its ground is loaded: it goes on from here with the motion it had, in the world loaded too)
+        if let Some(kept) = o.body.and_then(|h| self.physics.held_motion(h)) {
+            ((v, w), asleep) = (kept, false);
+        }
         let mut bricks = Vec::new();
         if let Some(part) = o.regional.as_deref() {
             let mut keys: Vec<BrickKey> = part.regional.edited.iter().copied().collect();

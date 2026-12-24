@@ -186,6 +186,9 @@ impl VoxelWorld {
             let d = |v: rapier3d::prelude::Vector| DVec3::new(f64::from(v.x), f64::from(v.y), f64::from(v.z));
             Some(Motion { at: w.physics.origin.rapier_to_world(c), velocity: d(v), spin: d(a) })
         };
+        if let Some(h) = self.objects[oid].body {
+            self.physics.let_go(h);
+        }
         let was = motion(self, oid).unwrap_or_default();
         let group = self.spawn_group_seq;
         self.spawn_group_seq += 1;
@@ -344,6 +347,7 @@ impl VoxelWorld {
             return;
         }
         let at = self.physics.origin.world_to_rapier(s.position);
+        self.physics.let_go(body);
         if let Some(rb) = self.physics.bodies.get_mut(body) {
             let q = s.rotation.as_quat();
             rb.set_position(rapier3d::prelude::Pose::from_parts(at, rapier3d::prelude::Rotation::from_xyzw(q.x, q.y, q.z, q.w)), true);
