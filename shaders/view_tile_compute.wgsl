@@ -1084,8 +1084,9 @@ var<private> partA: f32; var<private> partB: f32; var<private> partBy: array<i32
 var<private> partSide: array<vec2f, 4>;
 fn findPartings(rd: vec3f) {
   partA = 1e9; partB = -1.0; partN = 0;
-  for (var i = 0; i < i32(P.partings[0].x); i++) {
+  for (var i = 0; i < 8; i++) {
     let c = P.partings[1 + 2 * i]; let s = P.partings[2 + 2 * i];
+    if (c.w <= 0.0) { break; }
     // (the ray in the body's upright cylinder)
     let a = max(dot(rd.xz, rd.xz), 1e-9); let b = dot(rd.xz, c.xz); let d = b * b - a * (dot(c.xz, c.xz) - c.w * c.w);
     if (d <= 0.0) { continue; }
@@ -1105,7 +1106,8 @@ fn unparted(p0: vec3f) -> vec4f {
     let o = p.xz - c.xz; let d = length(o);
     if (d >= c.w) { continue; }
     // (to the side it is on already, no leaf forward nor back: a few cm at most, more at the top than at the foot, less and less away from the body. What each leaf
-    // moves changes by a sixth of a cm a cm at most: it keeps its shape. The gap left is no straight one: its middle wanders by a leaf or two)
+    // moves changes by a sixth of a cm a cm at most: it keeps its shape. The gap left is no straight one: its middle wanders by a leaf or two, by waves that
+    // stand still in the world, their phases at the eye in P.partings[0].zw: a leaf stays on its side as the body goes by)
     let h = p.y - c.y; let side = partSide[j];
     let a = s.x * s.z * smoothstep(5.0, 90.0, h) * (1.0 - smoothstep(s.y, s.y + 35.0, h)) * (1.0 - smoothstep(0.0, c.w, d));
     if (all(side == vec2f(0.0))) {
@@ -1114,8 +1116,8 @@ fn unparted(p0: vec3f) -> vec4f {
       p = vec3f(p.x - o.x * a / d, p.y, p.z - o.y * a / d);
       continue;
     }
-    let along = o.y * side.x - o.x * side.y;
-    let x = dot(o, side) + 3.0 * sin(0.17 * h + 0.11 * along) + 2.0 * sin(0.41 * h - 0.29 * along);
+    let w = vec2f(dot(p, vec3f(0.066, 0.17, 0.088)), dot(p, vec3f(-0.23, 0.41, 0.17))) + P.partings[0].zw;
+    let x = dot(o, side) + 3.0 * sin(w.x) + 2.0 * sin(w.y);
     if (abs(x) <= a) { return vec4f(0.0); }
     let back = side * sign(x) * a;
     p = vec3f(p.x - back.x, p.y, p.z - back.y);
@@ -1291,11 +1293,11 @@ fn viewTileAt(tile: i32, l: vec3u) {
   tileOwn((px.x >> 3u) + (px.y >> 3u) * ((size.x + 7u) >> 3u));
   seePixel(px.xy);
 }
-// The leaves pushed aside, after the rays that went through where they stood, over the tiles their bodies reach (P.partings[0].yz the first, a workgroup each): a
+// The leaves pushed aside, after the rays that went through where they stood, over the tiles their bodies reach (P.partings[0].xy the first, a workgroup each): a
 // program of its own. Within the rays', its code alone, none of it run, cost their pass 1.5 ms of 4.
 @group(1) @binding(2) var hitBack: texture_storage_2d<r32float, read_write>;
 @compute @workgroup_size(8, 8) fn viewParted(@builtin(global_invocation_id) g: vec3u) {
-  let px = g.xy + vec2u(P.partings[0].yz) * 8u;
+  let px = g.xy + vec2u(P.partings[0].xy) * 8u;
   if (any(px >= vec2u(P.resolution))) { return; }
   let position = vec4f(vec2f(px) + 0.5, 0.0, 1.0);
   let at = position.xy + P.jitter.xy;

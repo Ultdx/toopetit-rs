@@ -18,6 +18,8 @@ const ASIDE: f64 = 0.06;
 const BEHIND: f64 = 0.6;
 /// A character's way follows its steps, so many radians a second at most: turned at once, the leaves at its sides would jump from the one to the other.
 const TURNS: f64 = 3.0;
+/// And over so much ground (m): from one image to the next feet go 2 cm, and half a millimetre aside turned the way by two degrees, the leaves ahead from one side to the other with it.
+const WAY_OVER: f64 = 0.25;
 
 /// What follows a character: where what it pushed is, how fast it comes back, and the character's way (radians).
 struct Behind {
@@ -70,12 +72,12 @@ impl Partings {
             let height = a.capsule.map_or(1.75, |c| c[0]);
             let there_yet = self.behind.remove(&a.id).filter(|b| b.at.distance(feet) < LEAP);
             let Behind { mut at, mut speed, mut way, feet: before } = there_yet.unwrap_or(Behind { at: feet, speed: DVec3::ZERO, way: a.yaw.to_radians(), feet });
-            // (the way it goes, a third of a metre a second and more; the last one while it stands. A way and the opposite one part the leaves alike)
+            // (the way it goes, a third of a metre a second and more; the last one while it stands, or goes back the way it came: the same sides)
             let gone = (feet - before).with_y(0.0);
             if gone.length() > 0.3 * dt && dt > 0.0 {
                 let half = std::f64::consts::FRAC_PI_2;
                 let turn = (gone.x.atan2(gone.z) - way + half).rem_euclid(2.0 * half) - half;
-                way += turn.clamp(-TURNS * dt, TURNS * dt);
+                way += (turn * (1.0 - (-gone.length() / WAY_OVER).exp())).clamp(-TURNS * dt, TURNS * dt);
             }
             let w = 2.0 * std::f64::consts::PI * SWINGS;
             // (in steps the spring holds at, however long the frame was)
@@ -140,11 +142,30 @@ mod tests {
         };
         let off = |way: f64, x: f64, z: f64| (way.sin() * z - way.cos() * x).abs() / x.hypot(z);
         let along = *go(1.5, 0.0, 90).last().unwrap();
-        assert!(off(along, 1.0, 0.0) < 1e-6, "{along}");
+        assert!(off(along, 1.0, 0.0) < 1e-3, "{along}");
         let turned = go(0.0, 1.5, 90);
-        assert!(turned.windows(2).all(|w| (w[1] - w[0]).abs() <= TURNS / 60.0 + 1e-9) && off(*turned.last().unwrap(), 0.0, 1.0) < 1e-6, "{turned:?}");
+        assert!(turned.windows(2).all(|w| (w[1] - w[0]).abs() <= TURNS / 60.0 + 1e-9) && off(*turned.last().unwrap(), 0.0, 1.0) < 1e-3, "{turned:?}");
         // (back the way it came: the same sides; then it stands)
-        assert!(go(0.0, -1.5, 30).iter().chain(&go(0.0, 0.0, 30)).all(|w| off(*w, 0.0, 1.0) < 1e-6));
+        assert!(go(0.0, -1.5, 30).iter().chain(&go(0.0, 0.0, 30)).all(|w| off(*w, 0.0, 1.0) < 1e-3));
+    }
+
+    /// Feet that go a millimetre to one side, then to the other, are on one way: the leaves far ahead do not go from side to side with them.
+    #[test]
+    fn a_way_does_not_tremble_with_the_feet() {
+        let source = FsAssetSource::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
+        let mut world = VoxelWorld::from_loaded_scene(&load_scene("test-shore", &source).unwrap());
+        let mut partings = Partings::default();
+        let x = world.model_actors.list[0].p[0];
+        let ways: Vec<f64> = (0..180)
+            .map(|k| {
+                let p = &mut world.model_actors.list[0].p;
+                (p[0], p[2]) = (x + 0.0005 * f64::from(k % 2 * 2 - 1), p[2] + 1.5 / 60.0);
+                partings.of(&world, 1.0 / 60.0)[0].way.expect("its way").to_degrees()
+            })
+            .collect();
+        let (lo, hi) = ways[120..].iter().fold((f64::MAX, f64::MIN), |(lo, hi), w| (lo.min(*w), hi.max(*w)));
+        println!("the way turns by {:.2} degrees from an image to the next", hi - lo);
+        assert!(hi - lo < 0.5, "{lo} to {hi}");
     }
 }
 

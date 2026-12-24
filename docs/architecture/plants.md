@@ -131,9 +131,11 @@ then through fewer and fewer of their cells up to another. The fronds of a gener
 ## Plants pushed aside by who walks through them: `HostSettings::part_plants` (`tp_render::partings`, `tp_game::partings`)
 
 The leaves and the twigs about a character lean aside, over 75 cm, and come back behind it: to the left or to the right of its way, the side they are on, 6 cm at most and 10
-with what still comes back; none forward nor back, so no ring of leaves stands about it, and a few may touch it. What it pushed follows it on a spring (1.3 swings a second), goes past it
-when it stops, and rests. Its way is the one it walks, turned 3 radians a second at most, the last one while it stands. Every character on its feet, the player's or not; the eight nearest bodies within 30 m of the eye are counted, what follows one counted as a body. A game of its own
-tells the renderer its bodies: `VoxelRenderer::set_partings`, with `RenderOptions::part_plants`.
+with what still comes back; none forward nor back, so no ring of leaves stands about it, and a few may touch it. The gap between the two sides is no straight one: it wanders by a few cm, by waves
+that stand still in the world, so a leaf keeps its side as one goes by. What it pushed follows it on a spring (1.3 swings a second), goes past it
+when it stops, and rests. Its way is the one it walked over the last 25 cm or so, turned 3 radians a second at most, the last one while it stands or goes back. Every character on its feet, the player's or not; the eight nearest bodies within 30 m of the eye are counted, what follows one counted as a body. A game of its own
+tells the renderer its bodies: `VoxelRenderer::set_partings`, with `RenderOptions::part_plants`. The way it gives them (`Parting::way`) must turn a little at a time, and stay through a step back:
+one that trembles by a degree or jumps by a half turn takes the leaves from one side to the other.
 
 - **Seen alone.** No voxel moves: the view reads each leaf where it stood before it was pushed (`viewParted`). Physics, queries, the network and saves have nothing of it, and its
   shade stays where it was.

@@ -2329,7 +2329,7 @@ impl VoxelRenderer {
         }
         // (the lighting's word of it)
         self.params.wind[3] = self.params.lean.lean[3];
-        if !self.parted.is_empty() || self.params.partings[0][0] > 0.0 {
+        if !self.parted.is_empty() || self.params.partings[1][3] > 0.0 {
             self.parted_tiles = crate::partings::tiles(&self.parted, camera.eye, [fwd, right, up], fov as f64, [tw, th]);
             self.params.partings = crate::partings::rows(&self.parted, camera.eye, self.parted_tiles[0]);
             queue.write_buffer(&self.param_buf, std::mem::offset_of!(GpuParams, partings) as u64, bytemuck::cast_slice(&self.params.partings));
@@ -3998,7 +3998,7 @@ mod tests {
         assert!(same < 0.02 && leaves < both && both > 0.3);
     }
 
-    /// A body in a mastic bush: its leaves pushed aside show what is behind it, those farther stay, and all is as before once it is gone.
+    /// A body in a mastic bush: its leaves pushed aside show what is behind it, those farther stay, each on its side as the body goes on or turns, and all is as before once it is gone.
     #[test]
     fn a_body_pushes_the_leaves_aside() {
         let Some(ctx) = GpuContext::for_tests() else { return };
@@ -4018,8 +4018,8 @@ mod tests {
         let ground = rt.surface_at(at[0], at[1]).unwrap();
         (cam.eye, cam.yaw, cam.pitch) = ([at[0], ground + 1.7, at[1] + 2.6], 0.0, -0.35);
         renderer.warm_up(&ctx, &cam, target.width, target.height, 16).expect("warm_up");
-        let mut draw = |push: f64, x: f64, name: &str| {
-            let body = crate::partings::Parting { feet: [at[0] + x, ground, at[1]], height: 1.75, aside: 0.08, reach: 0.75, push, way: Some(0.0) };
+        let mut draw = |push: f64, [x, z]: [f64; 2], way: f64, name: &str| {
+            let body = crate::partings::Parting { feet: [at[0] + x, ground, at[1] + z], height: 1.75, aside: 0.08, reach: 0.75, push, way: Some(way) };
             renderer.set_partings(vec![body]);
             // (until the land is whole: what changes is the bush's)
             for f in 0..if name == "still.png" { 240 } else { 12 } {
@@ -4031,10 +4031,16 @@ mod tests {
             }
             target.read_rgba8(&ctx).expect("the image")
         };
-        let [still, parted, aside, after] = [(0.0, 0.0, "still.png"), (1.0, 0.0, "parted.png"), (1.0, 0.5, "aside.png"), (0.0, 0.0, "after.png")].map(|(p, x, n)| draw(p, x, n));
+        let [still, parted, aside] = [(0.0, 0.0, "still.png"), (1.0, 0.0, "parted.png"), (1.0, 0.5, "aside.png")].map(|(p, x, n)| draw(p, [x, 0.0], 0.0, n));
+        // (three images of a walk along its way, 7.5 cm apart, then a turn of a degree at three places)
+        let walk = [0.0, 0.075, 0.15].map(|z| draw(1.0, [0.0, z], 0.0, &format!("walk-{:03}.png", (z * 1000.0) as i32)));
+        let turned = [0.0, 0.5, 1.0].map(|turns| turns * std::f64::consts::PI).map(|w| [-0.5f64, 0.5].map(|d| draw(1.0, [0.0; 2], w + d.to_radians(), &format!("turn-{w:.1}{d:+}.png"))));
+        let after = draw(0.0, [0.0; 2], 0.0, "after.png");
         let differ = |a: &[u8], b: &[u8]| a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > 24)).count() as f64 / (960.0 * 540.0);
         println!("share of the image changed: {:.3} in its middle, {:.3} beside it, {:.4} once gone", differ(&still, &parted), differ(&still, &aside), differ(&still, &after));
         assert!(differ(&still, &parted) > 0.02 && differ(&still, &aside) > 0.02 && differ(&still, &after) < 0.001);
+        let (walked, turned) = ([differ(&walk[0], &walk[1]), differ(&walk[1], &walk[2])], turned.map(|[a, b]| differ(&a, &b)));
+        println!("share of the image changed: {walked:.3?} by 7.5 cm walked, {turned:.3?} by a degree turned");
     }
 
     /// The lighting of the matters seen close is there at the end of the load (made at the first image, it held the game for two seconds), and not made

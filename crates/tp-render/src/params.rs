@@ -142,7 +142,7 @@ pub struct GpuParams {
     /// For coarse terrain and stamped foliage only. The low byte holds traversal flags,
     /// the next byte is the source material, bit 16 marks a shaded frond source.
     pub crown_rows: [u32; PALETTE_ENTRIES],
-    /// The bodies that push the plants aside (`partings.rs`): how many, then two rows each; the view's shaders alone have it.
+    /// The bodies that push the plants aside (`partings.rs`): the first tile they reach and the phases of the gap's waves, then two rows each; the view's shaders alone have it.
     pub partings: [[f32; 4]; 1 + 2 * crate::partings::PARTINGS_MOST],
     /// The plants that lean in the wind (`leaning.rs`): the view's shaders and the TAA's have it.
     pub lean: crate::leaning::LeanRows,
