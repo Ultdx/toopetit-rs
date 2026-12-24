@@ -119,6 +119,8 @@ impl Default for StaticTerrainView {
 pub struct StaticMatter {
     /// What stops what meets it: an object's cells, or the part of them, or the shape, that stands for it there.
     pub objects: Vec<StaticObjectEntry>,
+    /// How many times all of them were read ([`Self::set_objects_and_whole`]).
+    pub reads: u64,
     /// The objects one goes through, in part or whole, with all their cells ([`Self::set_objects_and_whole`]).
     whole: Vec<StaticObjectEntry>,
     /// Their ids, and where they are, worked out by the first query that asks for all matter.
@@ -193,6 +195,7 @@ impl StaticMatter {
     pub fn new(palette: &Palette) -> Self {
         let mut s = Self {
             objects: Vec::new(),
+            reads: 0,
             whole: Vec::new(),
             whole_ids: FxHashSet::default(),
             whole_index: OnceLock::new(),
@@ -224,6 +227,7 @@ impl StaticMatter {
     /// [`Self::set_objects`], and `whole`: those of them that let some matter through, and the objects that let all of it through (in
     /// `objects` no more), each with all its cells.
     pub fn set_objects_and_whole(&mut self, objects: Vec<StaticObjectEntry>, whole: Vec<StaticObjectEntry>) {
+        self.reads += 1;
         self.objects = objects;
         self.index = GridIndex::of(&self.objects);
         self.whole_ids = whole.iter().map(|o| o.id).collect();

@@ -506,10 +506,14 @@ impl VoxelWorld {
             _ => return,
         };
         if self.objects.values().any(|o| o.regional.is_some()) {
+            let was = std::mem::replace(&mut self.static_objects_dirty, false);
             self.regional_ensure_box(lo, hi, i64::MAX);
-            // (the static matter read again now: the command, and a pick before the next step, read it)
+            // (its bricks made here, the static matter was let go: read again now, the command and a pick before the next step read it. What a command before this one changed waits
+            // for the step, as in a world without such objects: read again at each, a cut of twenty commands read every object twenty times)
             if self.static_objects_dirty {
                 self.refresh_statics();
+            } else {
+                self.static_objects_dirty = was;
             }
         }
     }

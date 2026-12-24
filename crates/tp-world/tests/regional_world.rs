@@ -213,3 +213,36 @@ fn a_grain_lands_on_a_regional_keep() {
     }
     assert_eq!(heap, 20, "its 20 cells on the wall's top");
 }
+
+/// Each command read every static object again as soon as one before it, in the same step, had changed one, in a world with a regional object anywhere: 10 ms each, in a large world.
+#[test]
+fn a_cut_away_from_a_keep_does_not_read_every_object_at_each_command() {
+    let Some(mut w) = castle() else { return };
+    let keep = w.objects.iter().find(|(_, o)| o.name == "keep-stones").map(|(id, _)| id).unwrap();
+    let (lo, hi) = w.objects[keep].world_aabb();
+    let (x, z) = (lo.x - 60.0, lo.z);
+    let y = w.terrain.ground_height_m(x, z);
+    w.focus = DVec3::new(x, y + 1.7, z);
+    let stone = w.palette.material_index("stone").unwrap_or(1);
+    let mut wall = SparseVolume::new(IVec3::new(300, 60, 30));
+    (0..300).for_each(|x| (0..60).for_each(|y| (0..30).for_each(|z| wall.set(x, y, z, stone))));
+    let wall = w.add_object("wall", Mode::Static, wall, DVec3::new(x, y, z), DQuat::IDENTITY);
+    for _ in 0..3 {
+        w.step(FIXED_DT);
+    }
+    let (cells, before) = (w.objects[wall].volume.solid_count, w.static_matter.reads);
+    for k in 0..10 {
+        w.apply_command(Command::Dig { center: DVec3::new(x + 0.3 + 0.25 * f64::from(k), y + 0.6, z + 0.15), radius_m: 0.08, energy_j: 5000.0, impulse: DVec3::ZERO });
+    }
+    let (dug, reads) = (cells - w.objects[wall].volume.solid_count, w.static_matter.reads - before);
+    eprintln!("{dug} cells dug by ten commands, every static object read {reads} times");
+    assert!(dug > 1000 && reads == 0, "{dug} cells dug, {reads} reads");
+    w.step(FIXED_DT);
+    assert!(w.static_matter.reads > before && w.static_matter.objects.iter().any(|o| o.id == wall), "read again at the step");
+    // (on the keep itself its bricks are made first: the command finds them)
+    let at = DVec3::new(0.5 * (lo.x + hi.x), lo.y + 0.5, 0.5 * (lo.z + hi.z));
+    let known = |w: &VoxelWorld| w.objects[keep].regional.as_ref().unwrap().regional.known.len();
+    let few = known(&w);
+    w.apply_command(Command::Dig { center: at, radius_m: 1.0, energy_j: 5000.0, impulse: DVec3::ZERO });
+    assert!(known(&w) >= few && !w.static_matter.objects.is_empty(), "the static matter is there after it");
+}
