@@ -7724,3 +7724,13 @@ A world saved with cut trees lying about opened with sixteen steps of 76 to 190 
 columns under them are made as the world is loaded, side by side, those of the bodies awake first, 48 at most (`load_ground_under_bodies`); they are kept five seconds, for the bodies to lie down.
 The load takes that time instead: 15 columns of displaced rock with plants in 1.7 s, on a machine at work. Bodies thrown over ground that is not loaded read its relief as before.
 The load of a saved world does not call it for now: what it saves the first steps is not measured in a game yet, and it makes each load longer.
+
+## A pile saved asleep sleeps on in the world loaded
+
+The pieces of a world saved asleep were awake at its first steps, wherever they lay: over ground not loaded yet, each of their contacts reads the relief it would be made from.
+
+- **The cause**: at a world's first step Rapier finds which bodies touch, and wakes both, asleep or not. Their weight moved them in that step, nothing under them yet (the contacts with the static
+  matter are those of the bodies awake before it). They were awake from then on, until their rest was told again. Putting them back where they were does not do: a pose set is a change of the user's,
+  and Rapier wakes them for it at the next step.
+- **Now** those loaded asleep are held where they are for that one step, and sleep on after it (`lay_asleep`), but for what touches a body that moves.
+- Tests: `a_pile_saved_asleep_sleeps_on`, `what_touches_one_that_moves_wakes_with_it` (`tests/saved_asleep.rs`).

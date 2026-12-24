@@ -396,8 +396,8 @@ impl VoxelWorld {
             }
         }
         if s.asleep {
-            if let Some(rb) = self.objects[oid].body.and_then(|h| self.physics.bodies.get_mut(h)) {
-                rb.sleep();
+            if let Some(h) = self.objects[oid].body {
+                self.physics.lay_asleep(h);
             }
         }
         if s.structure && self.objects[oid].mode == Mode::Static {

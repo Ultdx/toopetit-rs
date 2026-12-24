@@ -4,7 +4,7 @@
 use glam::{DQuat, DVec3, Vec3};
 use rapier3d::prelude::{
     ActiveHooks, CCDSolver, ColliderBuilder, ColliderHandle, ColliderSet, DefaultBroadPhase,
-    ImpulseJointHandle, ImpulseJointSet, IntegrationParameters, IslandManager, JointAxis,
+    ImpulseJointHandle, ImpulseJointSet, IntegrationParameters, IslandManager, JointAxis, LockedAxes,
     MassProperties, MultibodyJointSet, NarrowPhase, PairFilterContext, PhysicsHooks,
     PhysicsPipeline, Pose, QueryFilter, RigidBodyBuilder, RigidBodyHandle, RigidBodySet,
     Rotation, SoftBodySet, SolverFlags, Vector,
@@ -277,6 +277,8 @@ pub struct PhysicsEngine {
     calm_anchors: FxHashMap<RigidBodyHandle, CalmAnchor>,
     /// The bodies the rest watchdog put to sleep that Rapier may still move: where they were, the steps it took so far ([`Self::hold_dozing`]).
     dozing: FxHashMap<RigidBodyHandle, (DVec3, Rotation, u8)>,
+    /// The bodies put back asleep where they were saved, held for the next step ([`Self::lay_asleep`]), each with the axes it is locked along.
+    laid: FxHashMap<RigidBodyHandle, LockedAxes>,
     /// Spherical joint half-turn guard records.
     pub half_turn_joints: Vec<HalfTurnJoint>,
     /// The groups of bodies whose velocities `velocity/v1` set with `contacts`, held off the static matter at this step (`holds`):
@@ -330,6 +332,7 @@ impl PhysicsEngine {
             grabs: FxHashMap::default(),
             calm_anchors: FxHashMap::default(),
             dozing: FxHashMap::default(),
+            laid: FxHashMap::default(),
             half_turn_joints: Vec::new(),
             holds: Vec::new(),
             jolt_history: FxHashMap::default(),
@@ -530,6 +533,7 @@ impl PhysicsEngine {
         }
         self.calm_anchors.remove(&handle);
         self.dozing.remove(&handle);
+        self.laid.remove(&handle);
         self.jolt_history.remove(&handle);
         self.walker_bodies.remove(handle);
         self.bodies.remove(
@@ -559,6 +563,50 @@ impl PhysicsEngine {
             DVec3::new(av.x as f64, av.y as f64, av.z as f64),
             rb.is_sleeping(),
         ))
+    }
+
+    /// A body put back asleep where it was saved. At the next step Rapier finds what it touches, wakes both and moves them by their weight, nothing under them
+    /// yet: only the bodies awake before a step have their contacts with the static matter. It is held where it is for that step, then sleeps on
+    /// ([`Self::rest_laid`]); put back where it was after it instead, it would be woken again by that at each step.
+    pub fn lay_asleep(&mut self, h: RigidBodyHandle) {
+        let Some(rb) = self.bodies.get_mut(h) else { return };
+        rb.sleep();
+        self.laid.entry(h).or_insert(rb.locked_axes());
+        rb.set_locked_axes(LockedAxes::all(), false);
+    }
+
+    /// The bodies laid asleep that something has set moving since, free before the step.
+    fn free_moved(&mut self) {
+        let bodies = &mut self.bodies;
+        self.laid.retain(|h, axes| {
+            let Some(rb) = bodies.get_mut(*h) else { return false };
+            if !rb.is_sleeping() {
+                rb.set_locked_axes(*axes, false);
+            }
+            rb.is_sleeping()
+        });
+    }
+
+    /// After the step: the bodies laid asleep free again, and asleep but for those that touch, by others or not, one that moves.
+    fn rest_laid(&mut self) {
+        if self.laid.is_empty() {
+            return;
+        }
+        let laid = std::mem::take(&mut self.laid);
+        let mut restless: FxHashSet<u32> = FxHashSet::default();
+        for h in self.islands.active_bodies().filter(|h| !laid.contains_key(h)) {
+            if self.bodies.get(h).is_some_and(|rb| rb.is_dynamic() && rb.is_enabled() && !rb.is_sleeping()) {
+                restless.extend(self.islands.persistent_island_of(&self.bodies, h));
+            }
+        }
+        for (h, axes) in laid {
+            let stirred = self.islands.persistent_island_of(&self.bodies, h).is_some_and(|id| restless.contains(&id));
+            let Some(rb) = self.bodies.get_mut(h) else { continue };
+            rb.set_locked_axes(axes, false);
+            if !stirred {
+                rb.sleep();
+            }
+        }
     }
 
     /// A body's angular damping (1/s), its velocity untouched (`setAngularDamping`).
@@ -1012,6 +1060,7 @@ impl PhysicsEngine {
         // (woken since: they move with their contacts)
         let bodies = &self.bodies;
         self.dozing.retain(|h, _| bodies.get(*h).is_some_and(|rb| rb.is_sleeping()));
+        self.free_moved();
 
         // 4. In-process Rapier step (`simd8` + `parallel` on native).
         self.walker_bodies.before_solve(&self.bodies);
@@ -1090,6 +1139,7 @@ impl PhysicsEngine {
         }
 
         // 6. Rest watchdog (`CALM_DRIFT`, `CALM_TURN`, `CALM_TIME`).
+        self.rest_laid();
         self.hold_dozing();
         self.run_rest_watchdog(dt);
 
