@@ -15,6 +15,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::granular::{Grain, Granular, MAX_CLUMP, MAX_DROP, POUR_DROP, RELAX_CHECKS, REPOSE_BASE};
 use crate::granular_throw::piece_side;
+use crate::hollows::{Hollows, Walk};
 use crate::static_matter::ObjectId;
 
 /// Cells of a layer crumbling together at most (`CRUMBLE_REGION`).
@@ -22,6 +23,10 @@ pub const CRUMBLE_REGION: usize = 256;
 /// Columns of a roof come down as one block at most, and the cells above each (`COLLAPSE_REGION`, `COLLAPSE_DEPTH`).
 pub const COLLAPSE_REGION: usize = 4096;
 pub const COLLAPSE_DEPTH: i32 = 256;
+/// A walk to a cell's supports goes cell by cell this far; further, past those known to have nothing under them.
+const NEAR: i32 = 8;
+/// In a game's budget, the cells a check may write for one more of its count: a roof come down is a pass's work.
+const WRITTEN_A_CHECK: usize = 32;
 /// Fewer cells than this: no block, crumbled as usual (`RUBBLE_LIMIT`).
 pub const RUBBLE_LIMIT: usize = 512;
 /// Reach of the relaxation around an edit from outside (`ZONE_MARGIN`, cells).
@@ -194,6 +199,8 @@ pub struct RelaxStats {
     pub collapsed: u64,
     /// Clumps and grains moved straight down as cells instead of flying ([`Relaxation::cells_fall`]).
     pub fell_as_cells: u64,
+    /// Cells looked at to find what holds a roof (`held`): what it costs.
+    pub looked: u64,
 }
 
 /// The relaxation's state: the cells to check, where they may move, the edits not collected yet.
@@ -208,6 +215,10 @@ pub struct Relaxation {
     marks: Vec<Marks>,
     marked: FxHashMap<IVec3, usize>,
     last: Option<(IVec3, usize)>,
+    /// The cells of a roof this pass has seen stand over nothing.
+    hollows: Hollows,
+    /// Cells written since the start, for what a check costs.
+    written: usize,
     pub calms: Vec<Calm>,
     /// The steps since the start: a pass every other one, the first direction a grain looks in turned by it.
     pub pass: u64,
@@ -320,6 +331,8 @@ impl Granular {
         let done = w.set(s, x, y, z, m);
         if done {
             self.relaxation.edit(s, IVec3::new(x, y, z));
+            self.relaxation.hollows.wrote(s, x, y, z);
+            self.relaxation.written += 1;
         }
         done
     }
@@ -358,7 +371,9 @@ impl Granular {
 
     /// The pass itself (`relax`), then the zones closed when nothing is left to settle.
     pub fn settle<W: GrainWorld + ?Sized>(&mut self, w: &mut W, tick: u64) {
+        self.relaxation.hollows.begin();
         self.relax(w, tick);
+        self.relaxation.hollows.end();
         let r = &mut self.relaxation;
         // (a game's budget leaves edits to collect at the next pass: the zones kept for them; the oracle's clears them, its own writes
         // of the pass then read outside any zone)
@@ -493,11 +508,13 @@ impl Granular {
                     let m = w.get(s, c.x, c.y, c.z);
                     let cohesive = !me.table.is_granular(m) && me.table.overhang[m as usize] > 0;
                     me.relaxation.stats.checks += 1;
+                    let before = me.relaxation.written;
                     let moved = me.check(w, s, c.x, c.y, c.z, tick);
+                    let written = me.relaxation.written - before;
                     if moved {
                         me.relaxation.stats.moved += 1;
                     }
-                    let cost = if cohesive { if moved { 20 } else { 4 } } else { 1 };
+                    let cost = if cohesive { if moved { 20 + written / WRITTEN_A_CHECK } else { 4 } } else { 1 };
                     share = share.saturating_sub(cost);
                 }
                 if me.relaxation.queues[q][0].1.at.is_empty() {
@@ -939,42 +956,51 @@ impl Granular {
         const NONE: i32 = i32::MAX;
         let over = i32::from(self.table.overhang[m as usize]);
         let span = i32::from(self.table.span[m as usize]);
+        let most = over.max(span);
         let mut dist = [WALKING; 4];
-        for k in (1..).take_while(|&k| far(k) <= over.max(span)) {
+        // Which cell each looks at next. They are taken the nearest first, the ways in their order at the same one: as the oracle's, which looks at one cell more each way in turn,
+        // but for those known to have nothing under them, which change nothing.
+        let mut next = [1; 4];
+        while let Some(d) = (0..4).filter(|&d| dist[d] == WALKING).min_by_key(|&d| next[d]) {
+            let (k, o) = (next[d], dist[d ^ 1]);
             let away = far(k);
-            let mut walking = false;
-            for d in 0..4 {
-                if dist[d] != WALKING {
+            if away > most {
+                break;
+            }
+            // (too far to hold alone, and the opposite side cannot make up the span with it: dropped)
+            if away > over && (o == NONE || if o >= 0 { far(o) + away > span } else { 2 * away > span }) {
+                dist[d] = NONE;
+                continue;
+            }
+            self.relaxation.stats.looked += 1;
+            let (px, pz) = (x + ways[d].0 * k, z + ways[d].1 * k);
+            let c = w.get(s, px, y, pz);
+            if c == 0 {
+                dist[d] = NONE;
+                continue;
+            }
+            if c != 255 {
+                let (needs, under) = (away.min(over), w.solid_run(s, px, y, pz, away.min(over)));
+                if under < needs {
+                    next[d] = k + 1;
+                    if k >= NEAR {
+                        let walk = Walk::new(s, [x, y, z], ways[d]);
+                        if under == 0 {
+                            self.relaxation.hollows.note(&walk, k);
+                        }
+                        next[d] = self.relaxation.hollows.next(&walk, k + 1, most);
+                    }
                     continue;
-                }
-                let o = dist[d ^ 1];
-                // (too far to hold alone, and the opposite side cannot make up the span with it: dropped)
-                if away > over && (o == NONE || if o >= 0 { far(o) + away > span } else { 2 * away > span }) {
-                    dist[d] = NONE;
-                    continue;
-                }
-                let (px, pz) = (x + ways[d].0 * k, z + ways[d].1 * k);
-                let c = w.get(s, px, y, pz);
-                if c == 0 {
-                    dist[d] = NONE;
-                    continue;
-                }
-                if c != 255 && w.solid_run(s, px, y, pz, away.min(over)) < away.min(over) {
-                    walking = true;
-                    continue;
-                }
-                dist[d] = k;
-                if away <= over {
-                    self.holding(w, s, x, y, z, m, ways[d], k, 0);
-                    return true;
-                }
-                if o >= 0 && o != NONE && far(o) + away <= span {
-                    self.holding(w, s, x, y, z, m, ways[d], k, o);
-                    return true;
                 }
             }
-            if !walking {
-                break;
+            dist[d] = k;
+            if away <= over {
+                self.holding(w, s, x, y, z, m, ways[d], k, 0);
+                return true;
+            }
+            if o >= 0 && o != NONE && far(o) + away <= span {
+                self.holding(w, s, x, y, z, m, ways[d], k, o);
+                return true;
             }
         }
         false
@@ -993,12 +1019,15 @@ impl Granular {
                 continue;
             }
             let (px, pz) = (x + way.0 * j, z + way.1 * j);
-            if w.get(s, px, y, pz) != m {
+            let k = key(px, y, pz);
+            // (few of them wait, once the first held ones have taken out the others: asked before the matter is)
+            let waits = [URGENT, ACTIVE].map(|q| at[q].filter(|&i| self.relaxation.queues[q][i].1.at.contains_key(&k)));
+            if waits == [None, None] || w.get(s, px, y, pz) != m {
                 continue;
             }
             for q in [URGENT, ACTIVE] {
-                if let Some(i) = at[q] {
-                    self.relaxation.queues[q][i].1.remove(key(px, y, pz));
+                if let Some(i) = waits[q] {
+                    self.relaxation.queues[q][i].1.remove(k);
                 }
             }
         }
