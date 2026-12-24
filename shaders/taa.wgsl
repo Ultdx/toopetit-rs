@@ -336,7 +336,8 @@ fn revealed(q: vec2i, c: vec4f) -> vec4f {
   if (!seen) {
     // At a silhouette let the original subpixel weights reconstruct
     // partial coverage. Sky has no lighting rays to average.
-    if (far >= 60000.0 || far - near > 0.04 * near + 0.03) { return spatial; }
+    // (but where what moves was before the ground: beside its outline too, or a body that turns left the raw grain round it)
+    if (far >= 60000.0 || (moving || !stirred) && far - near > 0.04 * near + 0.03) { return spatial; }
     return revealed(cq, c);
   }
   let hrgb = select(h.rgb, sharpHistory(huv), P.image.x > 0.0);
