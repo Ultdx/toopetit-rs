@@ -1031,9 +1031,20 @@ struct SurfaceJobs { count: vec4i, rows: array<vec4i, 128> };
       let n = decodeNormal(en);
       let bq = vec3i(blk & 7, (blk >> 3) & 7, blk >> 6) * 2;
       var sum = vec3f(0.0); var count = 0.0; var two = false;
+      // (one step along the axis nearest the normal)
+      let an = abs(n); let along = select(select(vec3i(0, 0, 1), vec3i(0, 1, 0), an.y >= an.z), vec3i(1, 0, 0), an.x >= max(an.y, an.z)) * vec3i(sign(n));
       for (var ci = 0; ci < 8; ci++) {
         let c = bq + vec3i(ci & 1, (ci >> 1) & 1, ci >> 2);
         if (cellIn(info, c) == 0) { continue; }
+        // (matter one cell thick that goes on in front: a stem out of a wider piece. The plane is the piece's end and would cut the stem there, with nothing
+        // behind it: a hole seen from the side)
+        let ahead = c + along;
+        if (any(ahead < vec3i(0)) || any(ahead >= vec3i(16)) || cellIn(info, ahead) != 0) {
+          for (var a = 0; a < 3; a++) {
+            let e = vec3i(vec3i(a) == vec3i(0, 1, 2)); let lo = c - e; let hi = c + e;
+            if (along[a] == 0 && all(lo >= vec3i(0)) && all(hi < vec3i(16)) && cellIn(info, lo) == 0 && cellIn(info, hi) == 0) { two = true; }
+          }
+        }
         for (var f = 0; f < 6; f++) {
           let a = f >> 1; let sg = 1 - 2 * (f & 1);
           let d = vec3i(select(0, sg, a == 0), select(0, sg, a == 1), select(0, sg, a == 2));
