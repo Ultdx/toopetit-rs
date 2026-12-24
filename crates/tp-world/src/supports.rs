@@ -40,6 +40,9 @@ pub struct Footing {
     pub touched: bool,
 }
 
+/// How far from an object taken away a body asleep is woken (m).
+const BESIDE: f64 = 0.05;
+
 /// Columns of a footprint past which it takes one column in `S` a side (`FOOT_CELLS`).
 const FOOT_CELLS: usize = 4096;
 
@@ -282,9 +285,27 @@ impl VoxelWorld {
         count > 0
     }
 
+    /// The bodies asleep on those of `regions`' objects that are no more woken: only awake are their contacts looked at, and they stayed up there.
+    fn wake_on_the_gone(&mut self, regions: &[SupportRegion]) {
+        let gone = regions.iter().filter(|r| matches!(r.support, RestsOn::Object(id) if !self.objects.contains_key(id)));
+        let gone: Vec<(DVec3, DVec3)> = gone.map(|r| (r.lo - BESIDE, r.hi + BESIDE)).collect();
+        if gone.is_empty() {
+            return;
+        }
+        let moving = self.objects.values().filter(|o| matches!(o.mode, Mode::Rigid | Mode::Soft));
+        let on = moving.filter_map(|o| {
+            let (h, (lo, hi)) = (o.body?, o.world_aabb());
+            gone.iter().any(|g| lo.cmple(g.1).all() && hi.cmpge(g.0).all()).then_some(h)
+        });
+        for h in on.collect::<Vec<_>>() {
+            self.physics.wake_jointed(h);
+        }
+    }
+
     /// The resting objects on the supports of `regions` (matter taken from them, world boxes) that no longer stand fall
     /// (`checkSupports`): each a rigid body, and what rests on it checked in turn (a stack falls together).
     pub fn check_supports(&mut self, mut regions: Vec<SupportRegion>) {
+        self.wake_on_the_gone(&regions);
         let mut released = true;
         while released {
             released = false;
@@ -343,5 +364,30 @@ impl VoxelWorld {
             }
         }
         let _ = oid.data();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nothing is looked at for a tool in hand put away, nor by a mirror, which never looks.
+    #[test]
+    fn what_bears_nothing_leaves_nothing_to_look_at() {
+        let mut w = VoxelWorld::new_empty(tp_voxel::Palette::new());
+        let mut v = SparseVolume::new(IVec3::splat(16));
+        v.set_uniform(BrickKey::new(0, 0, 0), 1);
+        let made = |w: &mut VoxelWorld| w.add_object("block", Mode::Static, v.clone(), DVec3::ZERO, DQuat::IDENTITY);
+        let block = made(&mut w);
+        w.remove_object(block);
+        assert_eq!(w.support_regions.len(), 1);
+        w.support_regions.clear();
+        let tool = made(&mut w);
+        w.visual_objects.insert(tool);
+        w.remove_object(tool);
+        let theirs = made(&mut w);
+        w.make_mirror();
+        w.remove_object(theirs);
+        assert!(w.support_regions.is_empty());
     }
 }

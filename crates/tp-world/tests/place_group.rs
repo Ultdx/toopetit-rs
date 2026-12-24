@@ -5,7 +5,9 @@ use std::path::Path;
 use glam::{DQuat, DVec3, IVec3};
 use serde_json::json;
 use tp_scene::{FsAssetSource, PartsPrefab, load_scene};
+use tp_physics::ObjectId;
 use tp_voxel::SparseVolume;
+use tp_world::supports::RestsOn;
 use tp_world::{Command, CommandOutcome, FIXED_DT, Mode, PlaceRequest, UndoMode, VoxelWorld, WorldHitTarget};
 
 fn world() -> VoxelWorld {
@@ -105,4 +107,68 @@ fn a_ray_tells_a_bodys_matter_and_passes_what_it_is_told_to() {
         assert_eq!(h.material, matter, "at {x}");
         assert!(matches!(cast(&w, x, &["piece"]).target, WorldHitTarget::Terrain { .. }));
     }
+}
+
+/// A block of `size` cells of `material`, its lowest corner `at` from the ground's clear place, standing on `on` (none: a body).
+fn block(w: &mut VoxelWorld, name: &str, size: [i32; 3], material: &str, at: DVec3, on: Option<RestsOn>) -> ObjectId {
+    let m = w.palette.material_index(material).unwrap();
+    let mut v = SparseVolume::new(IVec3::from_array(size));
+    for k in 0..size.iter().product::<i32>() {
+        v.set(k % size[0], k / size[0] % size[1], k / (size[0] * size[1]), m);
+    }
+    let corner = ground(w) + at;
+    let id = w.add_object(name, if on.is_some() { Mode::Static } else { Mode::Rigid }, v, corner, DQuat::IDENTITY);
+    w.objects[id].rests_on = on;
+    id
+}
+
+/// A table, a crate on it and another on that one, a pot asleep beside them.
+fn laid_table(w: &mut VoxelWorld) -> (ObjectId, [ObjectId; 3]) {
+    let table = block(w, "table", [120, 60, 80], "wood", DVec3::new(-0.6, 0.0, -0.4), Some(RestsOn::Terrain));
+    let low = block(w, "low", [40, 20, 40], "brick", DVec3::new(-0.5, 0.6, -0.2), Some(RestsOn::Object(table)));
+    let high = block(w, "high", [30, 20, 30], "brick", DVec3::new(-0.45, 0.8, -0.15), Some(RestsOn::Object(low)));
+    let pot = block(w, "pot", [20, 20, 20], "stone", DVec3::new(0.2, 0.61, -0.1), None);
+    steps(w, 300);
+    assert!(w.objects[pot].body.and_then(|h| w.physics.body_pose(h)).is_some_and(|b| b.4), "the pot sleeps");
+    assert!(heights(w, [low, high, pot]).iter().all(|&y| y > 0.55), "{:?}", heights(w, [low, high, pot]));
+    (table, [low, high, pot])
+}
+
+fn steps(w: &mut VoxelWorld, n: usize) {
+    for _ in 0..n {
+        w.step(FIXED_DT);
+    }
+}
+
+/// How high the lowest of each is over the ground's clear place (m).
+fn heights(w: &VoxelWorld, ids: [ObjectId; 3]) -> [f64; 3] {
+    ids.map(|id| w.objects[id].world_aabb().0.y - ground(w).y)
+}
+
+#[test]
+fn what_an_object_bore_comes_down_once_it_is_taken_out() {
+    let mut w = world();
+    let (table, on_it) = laid_table(&mut w);
+    assert!(matches!(w.apply_command(Command::RemoveObject { object: table, undo: UndoMode::None }), CommandOutcome::Ok));
+    steps(&mut w, 300);
+    let [low, high, pot] = heights(&w, on_it);
+    assert!(low < 0.1 && high < 0.3 && pot < 0.1, "the crates {low:.2} and {high:.2} m over the ground, the pot {pot:.2}");
+}
+
+/// Taken out and put back before the world moved, an object bears what it bore; undone again, what it bore comes down.
+#[test]
+fn what_an_object_bore_stays_when_it_is_put_back_at_once() {
+    let mut w = world();
+    let (table, on_it) = laid_table(&mut w);
+    let before = heights(&w, on_it);
+    w.apply_command(Command::RemoveObject { object: table, undo: UndoMode::Live });
+    assert!(matches!(w.apply_command(Command::Undo { mode: UndoMode::Live }), CommandOutcome::Undone(_)));
+    steps(&mut w, 120);
+    let after = heights(&w, on_it);
+    assert!((0..3).all(|k| (before[k] - after[k]).abs() < 0.01), "{before:.3?} before, {after:.3?} after");
+    assert!(matches!(w.apply_command(Command::Redo), CommandOutcome::Redone(_)));
+    assert!(!w.objects.values().any(|o| o.name == "table"));
+    steps(&mut w, 300);
+    let [low, high, pot] = heights(&w, on_it);
+    assert!(low < 0.1 && high < 0.3 && pot < 0.1, "the crates {low:.2} and {high:.2} m over the ground, the pot {pot:.2}");
 }

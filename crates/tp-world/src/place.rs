@@ -134,7 +134,8 @@ impl VoxelWorld {
                 self.remove_object(id);
             }
         }
-        let there = edit
+        let mut back = Vec::new();
+        let there: Vec<tp_physics::ObjectId> = edit
             .gone
             .into_iter()
             .map(|o| {
@@ -145,9 +146,18 @@ impl VoxelWorld {
                     // (a scattered one is an object of its own from now on, no more its column's)
                     n.scatter = o.scatter.map(|m| crate::object::ScatterMark { born: u64::MAX, ..m });
                 }
+                back.push((o.id, id));
                 id
             })
             .collect();
+        // (what stands on one of them still, or came back with it, stands on it under its new id: under the old one it held nothing)
+        for o in self.objects.values_mut() {
+            if let Some(RestsOn::Object(on)) = &mut o.rests_on {
+                if let Some(b) = back.iter().find(|b| b.0 == *on) {
+                    *on = b.1;
+                }
+            }
+        }
         ObjectsEdit { there, gone }
     }
 

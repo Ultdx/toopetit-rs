@@ -7734,3 +7734,12 @@ The pieces of a world saved asleep were awake at its first steps, wherever they 
   and Rapier wakes them for it at the next step.
 - **Now** those loaded asleep are held where they are for that one step, and sleep on after it (`lay_asleep`), but for what touches a body that moves.
 - Tests: `a_pile_saved_asleep_sleeps_on`, `what_touches_one_that_moves_wakes_with_it` (`tests/saved_asleep.rs`).
+
+## What an object bore comes down when it is taken out
+
+An object taken out of the world told nobody: what stood on it stayed in the air, and so did a body asleep on it, whose contacts are looked at awake alone.
+
+- **`remove_object` tells it**, whoever calls it (a command, an undo, an object broken whole, a torch cleared): what stood on it is looked at in the next step, the bodies asleep within 5 cm of it are
+  woken. Not for what is only shown (a tool in hand), nor on a mirror: what falls there falls at its server's.
+- **An object put back by an undo** has another id: what stood on it, or came back with it, stands on it under the new one.
+- Tests: `what_an_object_bore_comes_down_once_it_is_taken_out`, `what_an_object_bore_stays_when_it_is_put_back_at_once` (`tests/place_group.rs`), `what_bears_nothing_leaves_nothing_to_look_at`.

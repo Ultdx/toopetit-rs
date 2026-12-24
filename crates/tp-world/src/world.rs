@@ -1258,9 +1258,9 @@ impl VoxelWorld {
         self.frame_poses.contains(&oid) || self.mirror.as_ref().is_some_and(|m| m.at_frame.contains(&oid))
     }
 
-    /// Remove an object and its physics/static registrations cleanly.
+    /// Remove an object and its physics/static registrations cleanly. What stood or lay on it falls at the next step (`check_supports`).
     pub fn remove_object(&mut self, oid: ObjectId) {
-        self.visual_objects.remove(&oid);
+        let shown = self.visual_objects.remove(&oid);
         self.frame_poses.remove(&oid);
         if let Some(m) = self.mirror.as_mut() {
             m.at_frame.remove(&oid);
@@ -1272,6 +1272,11 @@ impl VoxelWorld {
             self.physics.filter_meta.remove(&oid);
             if obj.mode == Mode::Static {
                 self.static_objects_dirty = true;
+                // (one only shown, a tool in hand, bears nothing; what a mirror's bore falls at its server's)
+                if !shown && self.mirror.is_none() {
+                    let (lo, hi) = obj.world_aabb();
+                    self.support_regions.push(SupportRegion { support: RestsOn::Object(oid), lo, hi });
+                }
             }
             // (a scattered one: never made again when its column comes back; one drawn with the terrain still: out of its tree)
             if let Some(mark) = obj.scatter.filter(|_| self.mirror.is_none()) {
