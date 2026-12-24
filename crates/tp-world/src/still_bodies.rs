@@ -1,6 +1,7 @@
 //! A body marked `WalkerResponse::Block` that hardly moves, for one on foot: its cells are in the way, not the boxes of its body, and one goes over what is lower than a step, as of
 //! an object that stands. Those boxes fill the room between its boughs, and a walker's capsule bears on them: under a felled tree that took ten seconds to come to rest there was no
-//! way out, and the capsule held it up. As soon as it moves again, its boxes stop and strike a walker as before.
+//! way out, and the capsule held it up. As soon as it moves again, its boxes stop and strike a walker as before; but where one still stands in them, it goes on by its cells
+//! until it is past: its boxes back, the capsule stopped it again, and it leaned there for good over one who did not move.
 
 use glam::{DQuat, DVec3};
 use tp_physics::{ObjectId, StaticMatter};
@@ -30,7 +31,7 @@ impl VoxelWorld {
             // (its fastest part, no farther from its middle than the corners of its box)
             let fastest = v.length() + w.length() * 0.005 * o.volume.dims.as_dvec3().length();
             let was = self.still_bodies.told.iter().any(|s| s.0 == id);
-            let on = asleep || fastest < if was { MOVES } else { STILL };
+            let on = asleep || fastest < if was { MOVES } else { STILL } || (was && self.physics.over_walker(h));
             self.physics.set_walker_by_cells(h, on);
             if on {
                 still.push((id, o.revision, p, q));

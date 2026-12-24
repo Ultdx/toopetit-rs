@@ -169,3 +169,38 @@ fn a_body_is_met_by_its_boxes_while_it_moves() {
     }
     assert_eq!(way(&w), 2.0, "by its cells once down");
 }
+
+/// A board that lies on one's head falls past them once it hardly moves, and lies on the ground: its box, back as it fell, was stopped by them again and again.
+#[test]
+fn a_board_over_a_walker_falls_past_them() {
+    let source = FsAssetSource::new(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes")));
+    let mut scene = load_scene("test-shore", &source).unwrap();
+    let d = &mut scene.description;
+    (d.actors, d.water, d.terrain) = (None, None, None);
+    d.objects.truncate(1);
+    d.objects[0].dims = Some([600, 16, 600]);
+    d.objects[0].position = [-3.0, -0.16, -3.0];
+    let mut w = VoxelWorld::from_loaded_scene(&scene);
+    w.focus = DVec3::ZERO;
+    w.refresh_statics();
+    spawn_character(&mut w, "hero", "human", Some("idle"), DVec3::ZERO, 0.0).unwrap();
+    let mut ctrl = CharacterController::new("hero");
+    let mut stand = |w: &mut VoxelWorld, frames: usize| {
+        for _ in 0..frames {
+            ctrl.before_step(w, &Controls::default()).unwrap();
+            w.step(FIXED_DT);
+            ctrl.after_step(w);
+        }
+    };
+    stand(&mut w, 30);
+    let wood = w.palette.material_index("wood").unwrap();
+    let mut board = SparseVolume::new(IVec3::new(160, 12, 160));
+    (0..160 * 160 * 12).for_each(|i| board.set(i % 160, i / 25_600, i / 160 % 160, wood));
+    let id = w.add_object("board", Mode::Rigid, board, DVec3::new(-0.8, 1.9, -0.8), DQuat::IDENTITY);
+    assert!(w.physics.set_walker_response(w.objects[id].body.unwrap(), WalkerResponse::Block));
+    stand(&mut w, 300);
+    let o = &w.objects[id];
+    let feet = character_state(&w, "hero").unwrap().feet;
+    println!("the board lies {:.2} to {:.2} m up, one stands {:.2} m up", o.world_aabb().0.y, o.world_aabb().1.y, feet.y);
+    assert!(o.world_aabb().1.y < 0.2 && feet.y < 0.2, "past them: {:?}, {feet}", o.world_aabb());
+}

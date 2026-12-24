@@ -126,6 +126,19 @@ impl PhysicsEngine {
         self.let_walkers(body, before);
     }
 
+    /// Whether a shape of `body` is where a walker is.
+    pub fn over_walker(&self, body: RigidBodyHandle) -> bool {
+        let Some(rb) = self.bodies.get(body) else { return false };
+        let walker = |_, c: &Collider| c.collision_groups().memberships == WALKER;
+        let query = self.broad_phase.as_query_pipeline(
+            self.narrow_phase.query_dispatcher(),
+            &self.bodies,
+            &self.colliders,
+            QueryFilter::default().exclude_sensors().predicate(&walker),
+        );
+        rb.colliders().iter().any(|&h| self.colliders.get(h).is_some_and(|c| query.intersect_shape(*c.position(), c.shape()).next().is_some()))
+    }
+
     /// Limit a horizontal step along X or Z against the bodies marked for blocking. Used by the world's walker queries.
     pub fn walker_displacement(&self, walker: &WalkerState, axis: usize, d: f64) -> f64 {
         if self.walker_bodies.blocking.is_empty() || d == 0.0 || !matches!(axis, 0 | 2) {
