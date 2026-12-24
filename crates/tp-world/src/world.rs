@@ -530,6 +530,7 @@ impl VoxelWorld {
         // (and its falls moved as cells, not flown, a pass every step: what compares with the oracle's goldens sets them off)
         world.granular.relaxation.cells_fall = true;
         world.granular.relaxation.across = true;
+        world.granular.relaxation.hangs = true;
         world.granular.relaxation.every_step = true;
         world
     }

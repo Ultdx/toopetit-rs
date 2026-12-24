@@ -234,6 +234,9 @@ pub struct Relaxation {
     /// A game's: a roof is held across x and z too, by supports as near (off: the oracle's, along x and z alone. Over the crossing of two galleries both follow a gallery and find
     /// none: the roof came down, its four corners 1.4 m away).
     pub across: bool,
+    /// A game's: matter lower than the ceiling beside it hangs from the layer that goes on over both, by a ledge's depth at most (off: the oracle's, which asks of a cell's own
+    /// layer alone. Where two vaults cross, or a low room meets a higher one, the lower ceiling finds the other's air at its side, and comes down).
+    pub hangs: bool,
     /// A game's: a pass every step instead of every other one, its budget a step's (the work of a pass spread over both: what a step
     /// takes at most halved; the oracle's goldens, a pass every other step).
     pub every_step: bool,
@@ -934,12 +937,31 @@ impl Granular {
     /// Whether a cohesive cell is held through its own layer (`held`): along one direction to a cell standing on matter at least as deep
     /// as it is far, within its ledge; or along two opposite ones within its roof's span together. Unknown cells hold.
     ///
-    /// Along x and z, as the oracle; a game's across too ([`Relaxation::across`]), where neither holds it.
+    /// Along x and z, as the oracle; a game's across too ([`Relaxation::across`]), where neither holds it, then in the layers over it ([`Relaxation::hangs`]).
     fn held<W: GrainWorld + ?Sized>(&mut self, w: &mut W, s: Space, x: i32, y: i32, z: i32, m: u8) -> bool {
-        self.held_along(w, s, x, y, z, m, &DIRS, |k| k) || self.relaxation.across && self.held_along(w, s, x, y, z, m, &ACROSS, across)
+        let top = y + i32::from(self.table.overhang[m as usize]);
+        let (mut y, mut m) = (y, m);
+        loop {
+            let mut open = None;
+            if self.held_along(w, s, x, y, z, m, &DIRS, |k| k, &mut open) || self.relaxation.across && self.held_along(w, s, x, y, z, m, &ACROSS, across, &mut open) {
+                return true;
+            }
+            // (its layer ends at a hollow: the one that goes on over it, if this column reaches it)
+            let Some((ox, oz)) = open.filter(|_| self.relaxation.hangs) else { return false };
+            loop {
+                y += 1;
+                m = w.get(s, x, y, z);
+                if y > top || !self.crumbles(m) {
+                    return m == 255 && y <= top;
+                }
+                if w.get(s, ox, y, oz) != 0 {
+                    break;
+                }
+            }
+        }
     }
 
-    /// The same along `ways` alone, two opposite ones after the other: `far` is how far the `k`-th cell of one is.
+    /// The same along `ways` alone, two opposite ones after the other: `far` is how far the `k`-th cell of one is. `open`: where the first hollow met in this layer is.
     #[allow(clippy::too_many_arguments)]
     fn held_along<W: GrainWorld + ?Sized>(
         &mut self,
@@ -951,6 +973,7 @@ impl Granular {
         m: u8,
         ways: &[(i32, i32); 4],
         far: impl Fn(i32) -> i32,
+        open: &mut Option<(i32, i32)>,
     ) -> bool {
         const WALKING: i32 = -1;
         const NONE: i32 = i32::MAX;
@@ -977,6 +1000,7 @@ impl Granular {
             let c = w.get(s, px, y, pz);
             if c == 0 {
                 dist[d] = NONE;
+                open.get_or_insert((px, pz));
                 continue;
             }
             if c != 255 {
