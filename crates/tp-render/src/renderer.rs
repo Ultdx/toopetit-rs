@@ -2168,7 +2168,10 @@ impl VoxelRenderer {
             1.5 + 40_000.0,
         ];
 
-        let rays_apart = self.options.light_grid && (self.options.view_mode < 3 || self.options.view_mode == 7) && (p.light_count > 0 || p.mover_info[0] > 0.0);
+        // (whether the light grids are there: they hold the terrain's light alone, under a sky. In a scene of objects, taken for there, every pixel traced its sky and its
+        // lamps at each image: the pixels' own memory serves it)
+        let grids = self.options.light_grid && self.tree_lod.terrain.is_some() && !self.env.indoor;
+        let rays_apart = grids && (self.options.view_mode < 3 || self.options.view_mode == 7) && (p.light_count > 0 || p.mover_info[0] > 0.0);
         // Previous frame camera for lightCache reprojection.
         let pc = &self.post.prev_cam;
         p.prev_eye = [
@@ -2178,7 +2181,7 @@ impl VoxelRenderer {
             // (1: the light grids hold the rest, the lamps' and the bodies' rays traced by their own pass, `shadow_rays.rs`)
             if rays_apart {
                 1.0
-            } else if pc.valid && !self.options.light_grid {
+            } else if pc.valid && !grids {
                 2.0
             } else {
                 0.0

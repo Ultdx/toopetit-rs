@@ -396,3 +396,51 @@ fn still_shade_and_subpixel_edges_share_temporal_coverage() {
         }
     }
 }
+
+/// A wall and a post under a sky, in a haze; no terrain.
+fn objects_alone(ctx: &GpuContext, target: &OffscreenTarget, haze: f64) -> VoxelRenderer {
+    let mut src = MemoryAssetSource::new();
+    let scene = serde_json::json!({
+        "format": "voxel-scene/1", "seed": 42, "environment": { "viewDistance": 180, "haze": haze },
+        "objects": [
+            { "id": "wall", "mode": "STATIC", "material": "stone", "generator": { "type": "solid", "params": { "material": "stone" } }, "dims": [400, 200, 10], "position": [-2.0, -1.0, -0.1] },
+            { "id": "post", "mode": "STATIC", "material": "wood", "generator": { "type": "solid", "params": { "material": "wood" } }, "dims": [10, 100, 10], "position": [0.2, -1.0, 0.5] }
+        ]
+    });
+    src.insert_text("alone.json", scene.to_string());
+    let mut renderer = VoxelRenderer::new(ctx, ShaderLibrary::default_dir(), target.format).unwrap();
+    renderer.load_scene(ctx, &tp_scene::load_scene("alone", &src).unwrap()).unwrap();
+    renderer.options.budget.enabled = false;
+    renderer.options.sync_timings = true;
+    renderer.options.post.auto_exposure = false;
+    renderer
+}
+
+/// The light grids are the terrain's: without one, each pixel's own memory holds its light from one image to the next, and the picture is the one traced whole.
+#[test]
+fn a_scene_of_objects_alone_keeps_its_light_from_one_image_to_the_next() {
+    let Some(ctx) = GpuContext::for_tests() else { return };
+    let target = OffscreenTarget::new(&ctx.device, 320, 180);
+    let camera = Camera::look_at([0.3, 0.2, 2.6], [0.0; 3], 53.130104);
+    let [kept, whole] = [true, false].map(|kept| {
+        let mut renderer = objects_alone(&ctx, &target, 0.0);
+        // (the mean of the last images: traced whole, none keeps anything of the one before, and each is noisy)
+        let (mut lit, mut mean) = (Vec::new(), vec![0.0f64; 4 * 320 * 180]);
+        for frame in 0..48 {
+            if !kept {
+                renderer.post.prev_cam.valid = false;
+            }
+            let stats = renderer.render_frame(&ctx, &camera, &target.view, 320, 180, frame as f32 / 60.0).unwrap();
+            assert!(frame == 0 || (renderer.params.prev_eye[3] > 1.5) == kept, "image {frame}: {}", renderer.params.prev_eye[3]);
+            lit.extend(stats.timings.passes.iter().filter(|t| frame > 20 && t.name == "rays").map(|t| t.last_ms));
+            if frame >= 24 {
+                mean.iter_mut().zip(target.read_rgba8(&ctx).unwrap()).for_each(|(m, v)| *m += f64::from(v) / 24.0);
+            }
+        }
+        lit.sort_by(f64::total_cmp);
+        (mean, lit.get(lit.len() / 2).copied())
+    });
+    let off = whole.0.iter().zip(&kept.0).map(|(a, b)| (a - b).abs()).sum::<f64>() / whole.0.len() as f64;
+    println!("its light traced whole {:?} ms, kept {:?} ms; {off:.2} of 255 apart", whole.1, kept.1);
+    assert!(off < 2.0, "{off} apart from the one traced whole");
+}
