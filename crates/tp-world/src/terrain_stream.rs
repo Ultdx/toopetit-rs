@@ -31,6 +31,8 @@ pub const COL_SIZE_M: f64 = (COL_SIDE as f64) * VOXEL_SIZE_M; // 0.64 m
 /// A column grows by blocks of 64 voxels (`terrain.ts:fit`), at most this tall (its bricks' keys hold 1,024 layers).
 pub const COL_BLOCK: i32 = 64;
 pub const MAX_COLUMN: i32 = 16384 - COL_BLOCK;
+/// The cells of a cut over several columns from which it is shared between threads: about a millisecond's work.
+const SHARED_CELLS: f64 = 200_000.0;
 
 /// Distance (m) beyond which a column wanted only by vehicles/walkers (`rides`) is generated shallow (without cave depth).
 pub const SHALLOW_FAR: f64 = 32.0;
@@ -2081,10 +2083,10 @@ impl TerrainStream {
         }
     }
 
-    /// `f` over the loaded columns `keys`, on several threads when there are several; what it answers in the order of `keys`.
-    pub(crate) fn each_column<R: Send>(&mut self, keys: &[(i32, i32)], f: impl Fn(&mut TerrainColumn) -> R + Sync) -> Vec<R> {
-        // (a small cut's one after the other: every loaded column is not gone through to find them)
-        if keys.len() <= 3 {
+    /// `f` over the loaded columns `keys`, on several threads when there are several and `cells`, what it reads in all, are many; what it answers in the order of `keys`.
+    pub(crate) fn each_column<R: Send>(&mut self, keys: &[(i32, i32)], cells: f64, f: impl Fn(&mut TerrainColumn) -> R + Sync) -> Vec<R> {
+        // (a small cut's one after the other: every loaded column is not gone through to find them, nor the threads waited for, which cost it many times its own work where others use them)
+        if keys.len() <= 3 || cells < SHARED_CELLS {
             return keys.iter().map(|k| f(self.columns.get_mut(k).expect("every column asked for is loaded"))).collect();
         }
         let rank: FxHashMap<(i32, i32), usize> = keys.iter().enumerate().map(|(i, &k)| (k, i)).collect();

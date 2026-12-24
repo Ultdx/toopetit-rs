@@ -2424,8 +2424,9 @@ impl VoxelWorld {
         // 2. Edit overlapping terrain columns (never with `targets`), grown first where the command reaches under their base or over
         // their top.
         if targets.is_none() {
-            // (`terrain.ts:fit`: a block of matter under its deepest cell, of air over an addition).
-            let up = matches!(op, ModifyOp::Add | ModifyOp::Replace);
+            // (`terrain.ts:fit`: a block of matter under its deepest cell, of air over an addition; over a replacement, which lays nothing in the air, none: a column made taller for it had its
+            // relief worked out again, in the step)
+            let up = op == ModifyOp::Add;
             let fit = match shape {
                 ModifyShape::Sphere { center, radius_m } => {
                     crate::terrain_stream::FitShape::Sphere { centre: DVec3::from_array(center), radius: radius_m }
@@ -2478,7 +2479,13 @@ impl VoxelWorld {
                 );
                 (n, deltas, taken, col.y_min_cm)
             };
-            for (&key, (n, parts, taken, base)) in keys.iter().zip(self.terrain.each_column(&keys, cut)) {
+            // (the cells of the shape, for what sharing the columns between threads is worth)
+            let cells = match shape {
+                ModifyShape::Sphere { radius_m, .. } => 4.2 * radius_m.abs().powi(3),
+                ModifyShape::Blade { half_width_m, half_thickness_m, .. } => 6.3 * half_width_m * half_width_m * half_thickness_m.abs(),
+                ModifyShape::Box { .. } => (whi - wlo).element_product(),
+            } * 1e6;
+            for (&key, (n, parts, taken, base)) in keys.iter().zip(self.terrain.each_column(&keys, cells, cut)) {
                 deltas.extend(parts.into_iter().map(|d| crate::transactions::BrickDelta { base, ..d }));
                 self.terrain_taken.append(taken, IVec3::new(key.0 * side, base, key.1 * side));
                 if n > 0 {
@@ -3827,6 +3834,51 @@ mod tests {
             CommandOutcome::Redone(_)
         ));
         assert_eq!(world.objects[oid].volume.solid_count, initial_solids - carved);
+    }
+
+    /// Matter hardened at the top of a column does not make it taller: only what is added in the air does.
+    #[test]
+    fn matter_replaced_grows_no_column_upwards() {
+        let mut w = VoxelWorld::new_empty(Palette::new());
+        w.terrain.active_radius_cols = 2;
+        w.terrain.preload_around(DVec3::ZERO, 0, 400);
+        let y = w.terrain.ground_height_m(0.3, 0.3);
+        let tall = |w: &VoxelWorld| w.terrain.columns[&w.terrain.col_coords(0.3, 0.3)].volume.dims.y;
+        let was = tall(&w);
+        let top = w.terrain.columns[&w.terrain.col_coords(0.3, 0.3)].world_origin().y + f64::from(was) * VOXEL_SIZE_M;
+        let stone = w.palette.material_index("stone").unwrap();
+        let mut write = |op| match w.apply_command(Command::ModifyVolume {
+            shape: ModifyShape::Box { min: [0.2, y - 0.1, 0.2], max: [0.4, top + 0.5, 0.4] },
+            op,
+            material: stone,
+            only_materials: None,
+            undo: UndoMode::None,
+            targets: None,
+        }) {
+            CommandOutcome::Modify(r) => (r.cells_changed, tall(&w)),
+            other => panic!("{other:?}"),
+        };
+        let (replaced, then) = write(ModifyOp::Replace);
+        assert!(replaced > 1000 && then == was, "{replaced} cells replaced, the column {was} cells tall, then {then}");
+        let (added, then) = write(ModifyOp::Add);
+        assert!(added > 1000 && then > was, "{added} cells added, the column {was} cells tall, then {then}");
+    }
+
+    /// A small cut across a corner of four columns or more is made on the thread that asks for it, a large one on several.
+    #[test]
+    fn a_small_cut_over_many_columns_is_not_shared() {
+        let mut w = VoxelWorld::new_empty(Palette::new());
+        w.terrain.active_radius_cols = 4;
+        w.terrain.preload_around(DVec3::ZERO, 0, 400);
+        let keys: Vec<(i32, i32)> = (-2..2).flat_map(|x| (-2..2).map(move |z| (x, z))).collect();
+        w.terrain.ensure_columns(&keys, 0);
+        let mut on = |cells: f64| -> (Vec<(i32, i32)>, usize) {
+            let made = w.terrain.each_column(&keys, cells, |c| ((c.cx, c.cz), std::thread::current().id()));
+            (made.iter().map(|m| m.0).collect(), made.iter().filter(|m| m.1 != std::thread::current().id()).count())
+        };
+        assert_eq!(on(47_000.0), (keys.clone(), 0));
+        // (called from out of rayon's own threads, all of it is theirs)
+        assert_eq!(on(5e6), (keys.clone(), if cfg!(target_arch = "wasm32") { 0 } else { keys.len() }));
     }
 
     #[test]
