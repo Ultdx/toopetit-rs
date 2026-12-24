@@ -3842,14 +3842,15 @@ mod tests {
     /// Matter hardened at the top of a column does not make it taller: only what is added in the air does.
     #[test]
     fn matter_replaced_grows_no_column_upwards() {
-        let mut w = VoxelWorld::new_empty(Palette::new());
-        w.terrain.active_radius_cols = 2;
+        // (a scene's ground: the columns of a world without one have one height for good)
+        let scenes = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
+        let mut w = VoxelWorld::from_loaded_scene(&tp_scene::load_scene("test-materials", &tp_scene::FsAssetSource::new(scenes)).unwrap());
         w.terrain.preload_around(DVec3::ZERO, 0, 400);
         let y = w.terrain.ground_height_m(0.3, 0.3);
         let tall = |w: &VoxelWorld| w.terrain.columns[&w.terrain.col_coords(0.3, 0.3)].volume.dims.y;
         let was = tall(&w);
         let top = w.terrain.columns[&w.terrain.col_coords(0.3, 0.3)].world_origin().y + f64::from(was) * VOXEL_SIZE_M;
-        let stone = w.palette.material_index("stone").unwrap();
+        let stone = w.palette.material_index("limestone").unwrap();
         let mut write = |op| match w.apply_command(Command::ModifyVolume {
             shape: ModifyShape::Box { min: [0.2, y - 0.1, 0.2], max: [0.4, top + 0.5, 0.4] },
             op,

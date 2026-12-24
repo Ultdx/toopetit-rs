@@ -113,9 +113,12 @@ fn a_dressed_character_is_drawn_by_its_skin() {
     let again = p.images(2, true);
     assert!(differ(&whole, &again) < 60, "{} pixels", differ(&whole, &again));
 
-    // A forearm cut off: a surface of its own, still drawn.
+    // A forearm cut off: a surface of its own, still drawn. Each image meanwhile: no part of it drawn out to the eye, whose object is gone and whose surface is not made again yet.
     p.act(json!({ "id": "crouched", "sever": "foreArmL" }));
-    p.images(12, false);
+    for image in 0..12 {
+        let now = p.images(1, false);
+        assert!(differ(&again, &now) < (W * H / 12) as usize, "{} pixels {image} images after the cut", differ(&again, &now));
+    }
     let a = p.world.model_actors.list.iter().find(|a| a.id == "crouched").unwrap();
     assert!(a.cut.iter().any(|&c| c), "cut off");
     assert!(p.renderer.skins.drawn("crouched"));
@@ -188,9 +191,12 @@ fn a_skin_keeps_its_parts_as_an_object_goes() {
         moved += usize::from(last.starts_with("crouched/"));
         let gone = std::sync::Arc::new(tp_voxel::SparseVolume::new(glam::IVec3::splat(20)));
         p.renderer.sync_object_volume(&format!("stone-{k}"), &gone, [f64::from(k), 0.0, 30.0], [0.0, 0.0, 0.0, 1.0]);
-        let now = p.images(1, true);
+        // (it leaves the list a few images after, once the pieces it could have left would be drawn: each of them looked at)
+        for image in 0..5 {
+            let now = p.images(1, true);
+            assert!(differ(&whole, &now) < 60, "{} pixels {image} images after stone {k} went, {last} in its place", differ(&whole, &now));
+        }
         assert!(p.renderer.objects.entries.iter().all(|e| e.id != format!("stone-{k}")), "stone {k} is gone");
-        assert!(differ(&whole, &now) < 60, "{} pixels as stone {k} goes, {last} in its place", differ(&whole, &now));
     }
     assert!(moved > 6, "{moved} parts of it moved in the list");
 }

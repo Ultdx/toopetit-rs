@@ -2,8 +2,21 @@
 //! its four corners; over a room too wide there is none near enough, and its middle comes down. A ceiling lower than the one beside it hangs from the rock over both.
 
 use glam::DVec3;
-use tp_voxel::Palette;
+use tp_scene::{FsAssetSource, load_scene};
 use tp_world::{Command, FIXED_DT, ModifyOp, ModifyShape, UndoMode, VoxelWorld};
+
+/// A flat ground of stone whose columns grow as matter is added (those of a world without a scene do not), nothing on it.
+fn flat() -> VoxelWorld {
+    let scenes = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
+    let mut w = VoxelWorld::from_loaded_scene(&load_scene("test-materials", &FsAssetSource::new(scenes)).unwrap());
+    let all: Vec<_> = w.objects.keys().collect();
+    all.into_iter().for_each(|id| w.remove_object(id));
+    w.terrain.active_radius_cols = 14;
+    w.focus = DVec3::ZERO;
+    w.terrain.preload_around(DVec3::ZERO, 0, 1000);
+    w.granular_flow = true;
+    w
+}
 
 const HIGH: f64 = 1.2;
 const ROOF: f64 = 0.6;
@@ -15,12 +28,16 @@ fn settled(across: bool, side: f64, rooms: &[[f64; 4]], asked: &[[f64; 2]]) -> (
     dug([across, false], side, HIGH + ROOF, &rooms, asked)
 }
 
+/// Whether there is matter at (`x`, `x`), `high` m over the ground.
+fn solid(w: &VoxelWorld, ground: f64, x: f64, high: f64) -> bool {
+    let (o, y) = (w.terrain.origin, ground + high);
+    let cell = |v: f64, o: f64| ((v - o) * 100.0).floor() as i32;
+    w.terrain.terrain_cell(cell(x, o.x), cell(y, o.y), cell(x, o.z)).is_some_and(|m| m != 0)
+}
+
 /// The same, each room with its height, in a block `high` m high; `[across, hangs]`: the two rules that are the game's. What is missing is counted over the first room's ceiling.
 fn dug([across, hangs]: [bool; 2], side: f64, block: f64, rooms: &[([f64; 4], f64)], asked: &[[f64; 2]]) -> (u64, Vec<usize>, [u64; 2]) {
-    let mut w = VoxelWorld::new_empty(Palette::new());
-    w.terrain.active_radius_cols = 14;
-    w.terrain.preload_around(DVec3::ZERO, 0, 1000);
-    w.granular_flow = true;
+    let mut w = flat();
     w.granular.relaxation.across = across;
     w.granular.relaxation.hangs = hangs;
     let rock = w.palette.material_index("limestone").unwrap();
@@ -34,6 +51,7 @@ fn dug([across, hangs]: [bool; 2], side: f64, block: f64, rooms: &[([f64; 4], f6
     for (r, high) in rooms {
         modify(&mut w, *r, *high, ModifyOp::Remove, 0);
     }
+    assert!(solid(&w, g, half - 0.05, block - 0.05), "the block stands as high as asked");
     let (mut whole, mut longest) = (0.0, 0.0f64);
     let (mut most, mut before) = ([0; 2], [0; 2]);
     for _ in 0..600 {
@@ -107,10 +125,7 @@ fn vaulted_galleries_cross_whichever_way_they_go() {
     const VAULT: [(f64, f64, f64); 6] = [(0.0, 1.9, 1.0), (1.9, 2.1, 0.94), (2.1, 2.25, 0.83), (2.25, 2.37, 0.69), (2.37, 2.45, 0.5), (2.45, 2.5, 0.3)];
     for degrees in [0.0f64, 10.0, 25.0, 45.0] {
         for hangs in [false, true] {
-            let mut w = VoxelWorld::new_empty(Palette::new());
-            w.terrain.active_radius_cols = 14;
-            w.terrain.preload_around(DVec3::ZERO, 0, 1000);
-            w.granular_flow = true;
+            let mut w = flat();
             (w.granular.relaxation.across, w.granular.relaxation.hangs) = (true, hangs);
             let rock = w.palette.material_index("limestone").unwrap();
             let g = w.terrain.ground_height_m(0.0, 0.0);
@@ -138,6 +153,7 @@ fn vaulted_galleries_cross_whichever_way_they_go() {
                     }
                 }
             }
+            assert!(solid(&w, g, 6.4, 4.4) && !solid(&w, g, 0.0, 2.4) && solid(&w, g, 0.0, 2.6), "the block stands, the vaults are cut out of it");
             let (mut whole, mut longest) = (0.0, 0.0f64);
             for _ in 0..900 {
                 w.step(FIXED_DT);
