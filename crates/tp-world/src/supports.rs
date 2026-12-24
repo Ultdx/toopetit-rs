@@ -212,11 +212,9 @@ impl VoxelWorld {
     pub fn support_under(&self, rests: RestsOn, p: DVec3) -> bool {
         match rests {
             RestsOn::Terrain => {
-                let (cx, cz) = self.terrain.col_coords(p.x, p.z);
-                let Some(col) = self.terrain.columns.get(&(cx, cz)) else { return true };
-                let o = col.world_origin();
-                let c = ((p - o) * 100.0).floor();
-                col.volume.get(c.x as i32, c.y as i32, c.z as i32) > 0
+                // (under the bottom a column is loaded to, the ground goes on: read in its volume alone, it was air)
+                let c = ((p - self.terrain.origin) * 100.0).floor().as_ivec3();
+                self.terrain.terrain_cell(c.x, c.y, c.z).is_none_or(|m| m > 0)
             }
             RestsOn::Object(id) => {
                 let Some(s) = self.objects.get(id) else { return false };

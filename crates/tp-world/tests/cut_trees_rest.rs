@@ -435,3 +435,23 @@ fn a_trunk_lying_on_its_leaves_stays_when_its_end_is_sawn_off() {
         assert!(o.mode == Mode::Static && o.position == at, "cut {n}: it fell by {} m", at.y - o.position.y);
     }
 }
+
+/// A column made deeper under something, left, then loaded again without that layer: what lies there is under its bottom, where the ground goes on, and is held.
+#[test]
+fn what_lies_under_the_bottom_of_a_column_loaded_again_is_held() {
+    let mut w = VoxelWorld::new_empty(Palette::new());
+    w.terrain.active_radius_cols = 2;
+    w.terrain.preload_around(DVec3::ZERO, 0, 400);
+    let (bottom, ground) = (w.terrain.columns[&(0, 0)].world_origin().y, w.terrain.ground_height_m(0.2, 0.2));
+    let stone = w.palette.material_index("stone").unwrap();
+    let mut laid = |low: f64| {
+        let origin = DVec3::new(0.1, low, 0.1);
+        let block = Command::AddBlock { name: "laid".into(), origin, rotation: DQuat::IDENTITY, dims_cm: [20, 20, 20], material: stone, mode: Mode::Static, undo: UndoMode::None };
+        let CommandOutcome::Spawned(id) = w.apply_command(block) else { panic!("a block at {low}") };
+        w.objects[id].rests_on = Some(RestsOn::Terrain);
+        w.supported(id, None)
+    };
+    assert!(laid(bottom - 0.5), "under the bottom, {bottom} m");
+    assert!(laid(ground), "on the ground");
+    assert!(!laid(ground + 0.5), "in the air");
+}

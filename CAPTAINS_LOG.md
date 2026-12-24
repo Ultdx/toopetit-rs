@@ -7448,3 +7448,6 @@ support was looked for along the contact's normal, the body's cell too, each up 
 - **Told finer, it falls.** A piece with none is told by its matter's own points and woken. Its rest was still counted from before: after one step, not yet moving, the engine put it to sleep
   again, for good. Its rest is counted from then.
 - Sixteen hoops laid over posts, straight and flaring: held by what is under a leaf (`a_piece_never_lies_on_the_air_in_its_boxes`).
+- **Under a column's bottom the ground goes on.** A piece at the foot of a trench lies on a layer its column was given for it. The column left and loaded again has it no more, and the piece's
+  support, read in the column's volume alone, was air: ten pieces of thirty-eight were let go once loaded, by 3 to 90 cm. It is read as the rest of the world reads the ground
+  (`TerrainStream::terrain_cell`): none of twenty-five (`what_lies_under_the_bottom_of_a_column_loaded_again_is_held`).
