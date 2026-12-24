@@ -17,7 +17,7 @@ use tp_scene::{CarveResult, CarveTask, Crater, DeeperColumn, ReliefParts, Scatte
 use tp_voxel::{BRICK_CELLS, BrickKey, Palette};
 
 use crate::column_copy::ColumnCopy;
-use crate::terrain_stream::{CraterRecord, TerrainColumn, TerrainGenConfig, TerrainStream};
+use crate::terrain_stream::{CraterRecord, MadeWith, StoredColumn, TerrainColumn, TerrainGenConfig, TerrainStream};
 
 /// Columns waiting per thread (`ChunkPool`: 4 per worker for the simulation): asked a few at a time, the nearest stay first
 /// when the focus moves.
@@ -36,6 +36,10 @@ enum Ask {
         snow_depth: f64,
         snow_floor: f64,
         snow_was: f64,
+        /// What it left with, put in it with the palette of now (its matters' densities).
+        edits: Option<(Arc<StoredColumn>, Arc<Palette>)>,
+        /// Whether its craters' bricks are to be drawn again (`TerrainStream::mirror_draws_craters`).
+        draws_craters: bool,
     },
     Deepen {
         cx: i32,
@@ -72,8 +76,7 @@ pub(crate) struct Made {
     pub column: Option<TerrainColumn>,
     /// What is scattered on it, placed by the same thread (`None`: nothing is, or its placing panicked: the world places it).
     pub scattered: Option<Vec<ScatterInstance>>,
-    pub craters: usize,
-    pub oracle_craters: usize,
+    pub with: MadeWith,
 }
 
 /// A `deepen` reply from the pool (`ChunkPool.deepen`, session 47).
@@ -122,8 +125,10 @@ pub struct ColumnPool {
     carved: Receiver<Carved>,
     snow_made: Receiver<SnowMade>,
     threads: Vec<JoinHandle<()>>,
-    /// The columns asked and not taken yet.
+    /// The columns asked and not taken yet, those in hand too.
     pub(crate) waiting: FxHashSet<(i32, i32)>,
+    /// The columns made, here, and not taken yet: the world has them no more than those being made.
+    pub(crate) in_hand: Vec<Made>,
     /// The shallow columns currently being deepened by workers.
     pub(crate) deepening: FxHashSet<(i32, i32)>,
     /// The legacy craters as last sent, kept while the list does not change.
@@ -204,6 +209,8 @@ impl ColumnPool {
                                     snow_depth,
                                     snow_floor,
                                     snow_was,
+                                    edits,
+                                    draws_craters,
                                 } => {
                                     job.snow_was = job.snow_was.max(snow_was);
                                     job.set_snow(snow_depth, snow_floor);
@@ -211,28 +218,38 @@ impl ColumnPool {
                                     let t = std::time::Instant::now();
                                     // (a panic in the generator: the column comes back empty-handed and is asked again later, its
                                     // job made anew; never a column waited for forever)
-                                    let column = catch_unwind(AssertUnwindSafe(|| match &copy {
-                                        Some(c) => TerrainStream::column_from_copy(
-                                            c,
-                                            origin,
-                                            &palette,
-                                            cx,
-                                            cz,
-                                            &craters,
-                                            &job.craters,
-                                            copy_back,
-                                            0,
-                                        ),
-                                        None => TerrainStream::build_column_with_job(
-                                            Some(&mut job),
-                                            origin,
-                                            &palette,
-                                            cx,
-                                            cz,
-                                            shallow,
-                                            &craters,
-                                            0,
-                                        ),
+                                    let column = catch_unwind(AssertUnwindSafe(|| {
+                                        let mut col = match &copy {
+                                            Some(c) => TerrainStream::column_from_copy(
+                                                c,
+                                                origin,
+                                                &palette,
+                                                cx,
+                                                cz,
+                                                &craters,
+                                                &job.craters,
+                                                copy_back,
+                                                0,
+                                            ),
+                                            None => TerrainStream::build_column_with_job(
+                                                Some(&mut job),
+                                                origin,
+                                                &palette,
+                                                cx,
+                                                cz,
+                                                shallow,
+                                                &craters,
+                                                0,
+                                            ),
+                                        };
+                                        // (as deep as it was dug, and its edits: in the step, 24 columns of a gallery took 140 ms of it)
+                                        if let Some((e, now)) = &edits {
+                                            col.put_edits(e, Some(&mut job), &craters, now);
+                                        }
+                                        if draws_craters {
+                                            col.draw_craters(&job.craters, 0);
+                                        }
+                                        col
                                     }))
                                     .ok();
                                     // (its plants with it: placed in the world's step, those of a thicket took 10 to 60 ms of it)
@@ -252,8 +269,12 @@ impl ColumnPool {
                                         cz,
                                         column,
                                         scattered,
-                                        craters: craters.len(),
-                                        oracle_craters: oracle_craters.len(),
+                                        with: MadeWith {
+                                            craters: craters.len(),
+                                            oracle_craters: oracle_craters.len(),
+                                            edits: edits.as_ref().map(|e| e.0.revision),
+                                            craters_drawn: draws_craters,
+                                        },
                                     };
                                     if made.send(m).is_err() {
                                         return;
@@ -337,6 +358,7 @@ impl ColumnPool {
             snow_made: snow_rx,
             threads,
             waiting: FxHashSet::default(),
+            in_hand: Vec::new(),
             deepening: FxHashSet::default(),
             craters: Arc::from([]),
             oracle_craters: Arc::from([]),
@@ -375,7 +397,7 @@ impl ColumnPool {
         }
     }
 
-    /// Ask for a column, with the craters made so far (and its copy, if it left) and current snow state.
+    /// Ask for a column, with the craters made so far (its copy and its edits, if it left with some) and current snow state.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn ask(
         &mut self,
@@ -389,6 +411,8 @@ impl ColumnPool {
         snow_depth: f64,
         snow_floor: f64,
         snow_was: f64,
+        edits: Option<(Arc<StoredColumn>, Arc<Palette>)>,
+        draws_craters: bool,
     ) {
         if !self.waiting.insert((cx, cz)) {
             return;
@@ -406,6 +430,8 @@ impl ColumnPool {
                 snow_depth,
                 snow_floor,
                 snow_was,
+                edits,
+                draws_craters,
             });
         }
     }
@@ -528,24 +554,35 @@ impl ColumnPool {
         self.snow_made.try_recv().ok()
     }
 
-    /// A column made, if one is there.
-    pub(crate) fn take(&mut self) -> Option<Made> {
-        match self.made.try_recv() {
-            Ok(m) => {
-                self.waiting.remove(&(m.cx, m.cz));
-                Some(m)
-            }
-            Err(TryRecvError::Empty) => None,
-            // (its threads gone: nothing it was asked will come, the stream asks again)
-            Err(TryRecvError::Disconnected) => {
-                self.waiting.clear();
-                None
+    /// The columns made since the last call, in hand with the others.
+    pub(crate) fn gather(&mut self) -> &mut Vec<Made> {
+        loop {
+            match self.made.try_recv() {
+                Ok(m) => self.in_hand.push(m),
+                Err(TryRecvError::Empty) => break,
+                // (its threads gone: nothing it was asked will come, the stream asks again)
+                Err(TryRecvError::Disconnected) => {
+                    self.waiting = self.in_hand.iter().map(|m| (m.cx, m.cz)).collect();
+                    break;
+                }
             }
         }
+        &mut self.in_hand
+    }
+
+    /// Column `key` taken, if it is made, and whole when `whole`.
+    pub(crate) fn take(&mut self, key: (i32, i32), whole: bool) -> Option<Made> {
+        let i = self.gather().iter().position(|m| (m.cx, m.cz) == key && m.column.as_ref().is_some_and(|c| !(whole && c.shallow)))?;
+        self.waiting.remove(&key);
+        Some(self.in_hand.swap_remove(i))
     }
 
     /// The next column made, waiting for it (`None` when nothing is waiting).
     pub(crate) fn wait(&mut self) -> Option<Made> {
+        if let Some(m) = self.in_hand.pop() {
+            self.waiting.remove(&(m.cx, m.cz));
+            return Some(m);
+        }
         if self.waiting.is_empty() {
             return None;
         }

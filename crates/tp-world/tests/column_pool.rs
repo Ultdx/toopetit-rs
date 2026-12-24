@@ -7,6 +7,8 @@ use glam::{DQuat, DVec3};
 use tp_scene::{FsAssetSource, load_scene};
 use tp_math::IVec3;
 use tp_voxel::{BrickKey, SparseVolume};
+use rustc_hash::FxHashSet;
+use tp_world::terrain_stream::{EDITED_A_STEP, StoredBrick};
 use tp_world::{Command, CraterRecord, FIXED_DT, Mode, ModifyOp, ModifyShape, TerrainColumn, TerrainStream, UndoMode, VoxelWorld};
 
 fn world(id: &str) -> Option<VoxelWorld> {
@@ -208,8 +210,9 @@ fn columns_wanted_ahead_come_from_the_threads() {
     let dug = ModifyShape::Box { min: (at - 0.1).to_array(), max: (at + 0.1).to_array() };
     w.apply_command(Command::ModifyVolume { shape: dug, op: ModifyOp::Remove, material: 0, only_materials: None, undo: UndoMode::None, targets: None });
     let cells = |w: &VoxelWorld| w.terrain.columns[&keys[0]].volume.solid_count;
+    // (made by the command, or taken from its thread, which had just made it)
     let (left, made) = (cells(&w), w.terrain.made_at_once);
-    assert!(made > 0 && w.terrain.ground_height_m(at.x, at.z) < ground - 0.05, "{made} made, dug from {ground} to {}", w.terrain.ground_height_m(at.x, at.z));
+    assert!(w.terrain.ground_height_m(at.x, at.z) < ground - 0.05, "{made} made, dug from {ground} to {}", w.terrain.ground_height_m(at.x, at.z));
     let mut steps = 1;
     while ready(&w) < keys.len() && steps < 110 {
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -222,4 +225,209 @@ fn columns_wanted_ahead_come_from_the_threads() {
         w.step(FIXED_DT);
     }
     assert_eq!(there(&w), 0, "no longer wanted");
+}
+
+/// A world whose ground goes 40 m deep, a gallery dug in it along twenty columns, `depth` m under the ground, its columns gone: those columns, the
+/// point over its middle, what each held as it left.
+fn mined(threads: usize, depth: f64) -> Option<(VoxelWorld, Vec<(i32, i32)>, DVec3, Vec<TerrainColumn>)> {
+    let scenes_dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
+    if !scenes_dir.is_dir() {
+        eprintln!("scenes not found: skipped");
+        return None;
+    }
+    let mut loaded = load_scene("test-river", &FsAssetSource::new(scenes_dir)).unwrap();
+    loaded.description.terrain.as_mut()?.blocks.as_mut()?.below = Some(4000);
+    let mut w = VoxelWorld::from_loaded_scene(&loaded);
+    if threads > 0 {
+        w.terrain.start_pool(threads);
+    }
+    let key = w.terrain.col_coords(0.0, 0.0);
+    let keys: Vec<(i32, i32)> = (0..20).map(|i| (key.0 + i - 10, key.1)).collect();
+    let middle = |k: &(i32, i32)| w.terrain.origin + DVec3::new(f64::from(k.0) + 0.5, 0.0, f64::from(k.1) + 0.5) * 0.64;
+    let places: Vec<DVec3> = keys.iter().map(middle).collect();
+    let top = places.iter().map(|p| w.terrain.ground_height_m(p.x, p.z)).fold(f64::INFINITY, f64::min);
+    w.focus = places[10].with_y(top);
+    w.terrain.preload_around(w.focus, 0, 4096);
+    for p in &places {
+        let (lo, hi) = (DVec3::new(p.x - 0.32, top - depth - 1.8, p.z - 0.25), DVec3::new(p.x + 0.32, top - depth, p.z + 0.25));
+        let shape = ModifyShape::Box { min: lo.to_array(), max: hi.to_array() };
+        w.apply_command(Command::ModifyVolume { shape, op: ModifyOp::Remove, material: 0, only_materials: None, undo: UndoMode::None, targets: None });
+    }
+    let _ = w.take_terrain_edits();
+    let held: Vec<TerrainColumn> = keys.iter().map(|k| w.terrain.columns[k].clone()).collect();
+    let t = std::time::Instant::now();
+    for k in &keys {
+        assert!(w.terrain.unload_column(*k));
+    }
+    println!("{depth} m deep: {} bricks edited, {} high, left in {:.2} ms", held.iter().map(|c| c.edited_bricks.len()).sum::<usize>(), held[0].volume.dims.y, ms(t));
+    let _ = w.take_terrain_edits();
+    w.terrain.put_in_step = 0;
+    let at = w.focus;
+    Some((w, keys, at, held))
+}
+
+fn ms(t: std::time::Instant) -> f64 {
+    t.elapsed().as_secs_f64() * 1000.0
+}
+
+/// Wait for the threads to have made what they are asked, none of it taken yet (`before`: what they had made before it was asked).
+fn all_made(w: &VoxelWorld, before: u64) {
+    let t = std::time::Instant::now();
+    while w.terrain.pool_made().0 < before + w.terrain.columns_waiting() as u64 {
+        assert!(t.elapsed().as_secs() < 60, "the threads made {} of {}", w.terrain.pool_made().0 - before, w.terrain.columns_waiting());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(60));
+}
+
+/// A column that came back holds what it held as it left: its cells, its edits, its mass; its revision, one it never had.
+fn as_it_left(k: (i32, i32), was: &TerrainColumn, now: &TerrainColumn) {
+    let by0 = |c: &TerrainColumn| c.y_min_cm.div_euclid(16);
+    let edits = |c: &TerrainColumn| {
+        let mut l: Vec<[i32; 3]> = c.edited_bricks.iter().map(|b| b.coords()).map(|[x, y, z]| [x as i32, by0(c) + y as i32, z as i32]).collect();
+        l.sort_unstable();
+        l
+    };
+    assert_eq!(edits(was), edits(now), "{k:?}: its edits");
+    let lo = was.y_min_cm.max(now.y_min_cm);
+    let hi = (was.y_min_cm + was.volume.dims.y).min(now.y_min_cm + now.volume.dims.y);
+    assert!(edits(was).iter().all(|e| e[1] * 16 >= lo && e[1] * 16 < hi), "{k:?}: as deep as its edits");
+    for y in lo..hi {
+        for z in 0..64 {
+            for x in 0..64 {
+                assert_eq!(was.volume.get(x, y - was.y_min_cm, z), now.volume.get(x, y - now.y_min_cm, z), "{k:?}: cell {x} {y} {z}");
+            }
+        }
+    }
+    assert!(now.revision > was.revision, "{k:?}: never a revision it had");
+}
+
+/// The columns of a gallery come back a few a step, the nearest first, as they left, whatever its depth: the threads put its edits in them, no
+/// step does. Those not taken yet are not here for who asks.
+#[test]
+fn dug_columns_come_back_a_few_a_step_as_they_left() {
+    for depth in [2.0, 30.0] {
+        let Some((mut w, keys, at, held)) = mined(6, depth) else { return };
+        let before = w.terrain.pool_made().0;
+        assert_eq!(w.terrain.stream_around(at, 1, 8), 0);
+        assert_eq!(w.terrain.columns_waiting(), keys.len(), "all asked for at once");
+        all_made(&w, before);
+        let (mut there, mut steps, mut most): (Vec<(i32, i32)>, u64, f64) = (Vec::new(), 1, 0.0);
+        while there.len() < keys.len() {
+            steps += 1;
+            let t = std::time::Instant::now();
+            w.terrain.stream_around(at, steps, 8);
+            most = most.max(ms(t));
+            let came: Vec<(i32, i32)> = keys.iter().filter(|k| !there.contains(k) && w.terrain.columns.contains_key(k)).copied().collect();
+            assert!(!came.is_empty() && came.len() <= EDITED_A_STEP, "{} columns in one step, {most:.2} ms", came.len());
+            there.extend(came);
+            let far = |k: &(i32, i32)| w.terrain.distance_to_col(k.0, k.1, at);
+            for k in keys.iter().filter(|k| !there.contains(k)) {
+                assert!(there.iter().all(|t| far(t) <= far(k)), "{k:?} waits behind a farther one");
+                assert!(w.terrain.is_pending(k.0, k.1) && w.terrain.terrain_cell(k.0 * 64, 0, k.1 * 64).is_none(), "{k:?} is not here yet");
+                assert!(w.terrain.stored.contains_key(k), "{k:?}: its edits kept until it is");
+            }
+        }
+        println!("{depth} m deep: back in {} steps, {most:.2} ms the longest, {} bricks put back by the steps", steps - 1, w.terrain.put_in_step);
+        assert_eq!(w.terrain.put_in_step, 0, "{depth} m deep: bricks put back by the steps");
+        assert!(w.terrain.stored.is_empty() && w.take_terrain_edits().is_empty(), "nothing kept aside, nothing to draw again");
+        for (k, was) in keys.iter().zip(&held) {
+            let now = &w.terrain.columns[k];
+            as_it_left(*k, was, now);
+            let mass = tp_world::crater_carve::column_mass(&now.volume, &w.palette);
+            assert!((now.mass - mass).abs() < 1e-6 * mass, "{k:?}: {} kg, its cells {mass}", now.mass);
+        }
+        w.refresh_statics();
+        assert_eq!(w.static_view_problem(), None);
+    }
+}
+
+/// What the physics waits for passes first, beside the count: ten pinned columns of a gallery, its farthest, come at one step with the eight nearest
+/// of the others.
+#[test]
+fn the_pinned_columns_come_first_beside_the_count() {
+    let Some((mut w, keys, at, _)) = mined(6, 4.0) else { return };
+    let far = |w: &VoxelWorld, k: &(i32, i32)| w.terrain.distance_to_col(k.0, k.1, at);
+    let mut by_distance = keys.clone();
+    by_distance.sort_by(|a, b| far(&w, a).total_cmp(&far(&w, b)));
+    let pins: FxHashSet<(i32, i32)> = by_distance[10..].iter().copied().collect();
+    let before = w.terrain.pool_made().0;
+    w.terrain.update_stream(&[at], &pins, None, None, 1, 8);
+    all_made(&w, before);
+    w.terrain.update_stream(&[at], &pins, None, None, 2, 8);
+    let (here, not): (Vec<_>, Vec<_>) = by_distance.iter().copied().partition(|k| w.terrain.columns.contains_key(k));
+    assert!(pins.iter().all(|k| here.contains(k)), "the pinned ones");
+    assert_eq!((here.len(), not.len()), (pins.len() + EDITED_A_STEP, 10 - EDITED_A_STEP));
+    assert!(not.iter().all(|n| here.iter().filter(|h| !pins.contains(*h)).all(|h| far(&w, h) <= far(&w, n))), "the nearest of the others");
+}
+
+/// A gallery's column asked for, then written before it is taken: by a command, by a mirror's server, by a crater that reaches it. It holds
+/// what it held and what was written, once.
+#[test]
+fn a_column_written_since_it_was_asked_for_holds_what_was_written() {
+    let hole = |w: &mut VoxelWorld, at: DVec3| {
+        let shape = ModifyShape::Box { min: (at - 0.12).to_array(), max: (at + 0.12).to_array() };
+        w.apply_command(Command::ModifyVolume { shape, op: ModifyOp::Remove, material: 0, only_materials: None, undo: UndoMode::None, targets: None });
+    };
+    let cell = |w: &VoxelWorld, p: DVec3| {
+        let q = ((p - w.terrain.origin) * 100.0).floor().as_ivec3();
+        w.terrain.terrain_cell(q.x, q.y, q.z)
+    };
+    // (dug by a command while its thread makes it, gone again before what the thread made is taken)
+    let Some((mut w, keys, at, _)) = mined(6, 4.0) else { return };
+    let k = keys[10];
+    let under = at - DVec3::Y * 2.0;
+    let before = w.terrain.pool_made().0;
+    w.terrain.stream_around(at, 1, 8);
+    hole(&mut w, under);
+    assert_eq!(cell(&w, under), Some(0), "dug");
+    let held = w.terrain.columns[&k].clone();
+    w.terrain.unload_column(k);
+    all_made(&w, before);
+    for tick in 2..8 {
+        w.terrain.stream_around(at, tick, 8);
+        all_made(&w, 0);
+    }
+    assert_eq!(cell(&w, under), Some(0), "still dug");
+    as_it_left(k, &held, &w.terrain.columns[&k]);
+
+    // (a server's bricks for a mirror's column on its way)
+    let Some((mut w, keys, at, held)) = mined(6, 4.0) else { return };
+    let (k, was) = (keys[10], &held[10]);
+    let before = w.terrain.pool_made().0;
+    w.terrain.stream_around(at, 1, 8);
+    all_made(&w, before);
+    let brick = |y: i32, m: u8| StoredBrick { at: [1, y, 2], runs: tp_voxel::encode_brick_vec(&[m; 4096]) };
+    let new = was.y_min_cm.div_euclid(16) + 3;
+    let old = was.edited_bricks.iter().map(|b| b.coords()).find(|c| c[0] == 1 && c[2] == 2).map(|c| was.y_min_cm.div_euclid(16) + c[1] as i32).unwrap();
+    let stone = w.palette.material_index("stone").unwrap();
+    w.apply_remote_bricks(k, vec![brick(new, 0), brick(old, stone)]);
+    for tick in 2..5 {
+        w.terrain.stream_around(at, tick, 8);
+    }
+    let now = &w.terrain.columns[&k];
+    let read = |y: i32| now.volume.brick_data(BrickKey::new(1, (y - now.y_min_cm.div_euclid(16)) as u32, 2))[7];
+    assert_eq!((read(new), read(old)), (0, stone), "the server's word");
+    assert_eq!(now.edited_bricks.len(), was.edited_bricks.len() + 1);
+    assert_eq!(w.terrain.put_in_step, was.edited_bricks.len() as u64 + 1, "that column's alone, once");
+    let mass = tp_world::crater_carve::column_mass(&now.volume, &w.palette);
+    assert!((now.mass - mass).abs() < 1e-6 * mass, "{} kg, its cells {mass}", now.mass);
+
+    // (a crater on the gallery's columns while they are on their way: what is not edited is carved, as in a world whose steps make them)
+    let (Some((mut w, keys, at, _)), Some((mut other, ..))) = (mined(6, 4.0), mined(0, 4.0)) else { return };
+    let before = w.terrain.pool_made().0;
+    w.terrain.stream_around(at, 1, 8);
+    all_made(&w, before);
+    let c = (at - DVec3::Y * 3.0 - w.terrain.origin) * 100.0;
+    for w in [&mut w, &mut other] {
+        w.terrain.add_made_crater(tp_scene::Crater::Sphere([c.x, c.y, c.z, 150.0, 5.0]));
+    }
+    for tick in 2..5 {
+        w.terrain.stream_around(at, tick, 8);
+        other.terrain.stream_around(at, tick, 4096);
+    }
+    assert_eq!(w.terrain.put_in_step, 0);
+    for k in keys {
+        same_column("after a crater", k, &w.terrain.columns[&k], &other.terrain.columns[&k]);
+    }
 }

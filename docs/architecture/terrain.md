@@ -296,6 +296,18 @@ Of 300 runs over a game's sea cliffs, each let go after 3 s: 27 ended over nothi
 A character without `maxSlope` walks as the oracle's. One let go in the air comes down, its feet told all the way (`ModelActor::falling`); the
 SDK's controller gives a character its body at once, so that one put in the air falls too.
 
+## Columns that leave and come back (`TerrainStream`, `column_pool.rs`)
+
+A column that leaves keeps its edited bricks aside (`stored`) and itself as generated (`copies`). When it is wanted again:
+
+- **A column thread makes it whole:** from its copy or its relief, as deep as it was dug (`gained_layers`, by the thread's own job), its edits in it
+  (`TerrainColumn::put_edits`). What it is given is its own or never changes (`Arc<StoredColumn>`).
+- **The step puts it in the world** (`integrate`) and adds what came since it was asked for: the craters made meanwhile, and its edits when those kept
+  are no longer the ones it was made with (`StoredColumn::revision`, one more at each write). `put_in_step` counts the bricks the steps put back themselves.
+- **Of the edited ones, a step takes `EDITED_A_STEP` (8), the nearest first.** Those pinned (under a body, a character, a vehicle, or asked for by
+  `want_columns`) pass before and are not counted. One made and not taken yet is not here for anybody (`is_pending`, `terrain_cell` tells `None`); its edits are
+  still in `stored`, where a save reads them. A command that needs it takes it at once.
+
 ## Fresh water a game gives (`LoadedScene::give_fresh_water`)
 
 Beside a relief given by tiles, its rivers and its lakes, whole, in `Game::scene_loaded`: the same on every machine. They stand where they are told (`tp_world::StandingRivers`), never stepped, as a scene's rivers without water of their own do.

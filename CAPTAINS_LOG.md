@@ -7937,3 +7937,11 @@ field less, is written again by the next save, once (`a_record_of_an_older_versi
 at rest counts as written while its cells are the same and none of them is 0.1 mm away from where it was written (the physics keeps a place in single precision, about an origin that moves);
 one awake is always written. Measured on a loaded machine, two runs, 47 columns and 49 objects: 55 records and 15.3 and 16.3 ms before, 8 and 9 records and 0.49 and 0.59 ms now. A body saved
 asleep may still shift by some tenths of a millimetre as it is read back, in a heap by more (8 mm for one, 3 cm at most over 24 crates): not looked into here, and written, as it moved.
+
+## A dug column comes back from its thread as deep as it was
+
+The columns of a gallery that came back together were grown to its depth and given their edits by the step that took them, all those ready at once: 24 of them, 140 ms. The thread that makes
+a column does it now (`terrain.md`, *Columns that leave and come back*); the step puts back itself what was written since it was asked for, told by the revision its edits are kept with. Of
+the edited ones a step takes 8, the nearest first, beside the pinned ones. Measured on a loaded machine, two runs: 20 columns in one step, 26.9 and 28.0 ms, before; now 8 at most, the
+longest step 0.21 and 0.25 ms for a gallery 2 m deep. For one 30 m deep it was 6.7 and 1.2 ms (0.16 to 3.8 ms in three earlier runs of the same code), with the same count of columns and
+bricks taken in and none put back by the step: not explained. A column that leaves still has its edits coded by the step (4 to 16 ms for 20 of them).

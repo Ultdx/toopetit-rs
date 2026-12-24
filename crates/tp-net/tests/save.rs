@@ -449,3 +449,35 @@ fn a_record_of_an_older_version_is_written_again_once() {
         g.step(1);
     }
 }
+
+/// A save written while dug columns are on their way back holds their edits all the same.
+#[test]
+fn a_save_holds_the_columns_on_their_way() {
+    let id = "test-river";
+    let Some(loaded) = scene(id) else { return };
+    let store = MemoryStore::default();
+    let (mut g, mut saver, _) = Game::open(&loaded, id, &store);
+    let at = dug_and_dropped(&mut g);
+    g.save(&mut saver);
+    let before = records(&store);
+    let w = &mut g.server_world;
+    let middle = at + DVec3::X * 4.5;
+    let near = |k: &(i32, i32)| w.terrain.distance_to_col(k.0, k.1, middle) < 5.0;
+    let dug: Vec<(i32, i32)> = w.terrain.columns.iter().filter(|c| !c.1.edited_bricks.is_empty() && near(c.0)).map(|c| *c.0).collect();
+    for k in &dug {
+        w.terrain.unload_column(*k);
+    }
+    let (mut waited, mut n) = (0, 0);
+    while dug.iter().any(|k| !g.server_world.terrain.columns.contains_key(k)) {
+        assert!(n < 2000, "{} never came back", dug.len());
+        n += 1;
+        let tick = g.server_world.tick + n;
+        g.server_world.terrain.stream_around(middle, tick, 8);
+        waited += usize::from(g.server_world.terrain.columns_waiting() > 0);
+        g.save(&mut saver);
+        assert_eq!(changed(&store, &before, &["col/"]), Vec::<String>::new(), "after {n} steps");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    println!("{} columns dug back after {n} steps, {waited} saves with some on their way", dug.len());
+    assert!(waited > 0);
+}
