@@ -7759,8 +7759,6 @@ White dots lay on the sea, metres away from a half-sheltered shore. As soon as a
 once. The threshold now starts over those peaks and comes down with the amount (`sea.wgsl`, `waterShade`). Two views from above, 36 images each, once before and once after: in a sheltered
 cove 1,575 white pixels an image in the water away from the shore, then 13; on an open coast 4,040, then 2,379, its rollers still there. A line of a shader: its cost was not measured.
 
-
-
 ## One skeleton for the models made from one another
 
 A model's clips were copied with every model made from it, and decoded again for every actor: a character of 85 clips is 5.9 MB of text and 4.4 MB of numbers, each time. `ModelData::skeleton` is a
@@ -7774,6 +7772,7 @@ brick beside at the same level; one that is not here (nothing in it to be split,
 looked as if it went on up, and was lit from the side. The normals are kept: one that came later did not mend them.
 The generator is asked for those cells now, as it is for the brick's own (`brick_normals_of`); it tells most of these neighbours whole, empty or full, in one question. The result no more depends on
 which was sampled first. Test: `a_regional_brick_is_lit_alike_beside_one_not_here`, each brick of a slope against one with all its neighbours.
+That test then found another: past the object's own end its light is told as if it went on, but at the coarse levels, where the empty nodes over the end are here, it was told as open. By its size now.
 
 ## Displaced rock lit as its cells face
 
@@ -7858,8 +7857,6 @@ A client that is not let in reads why from the close itself where its transport 
 
 An object taken out is kept whole for its undo, and the log told 128 bytes of each: its bound of 64 MB let 64 objects through whatever their size. What they hold is counted now, and the oldest edits
 go past the bound. The last edit is kept whatever it holds, as in the oracle: alone over the bound, it could not be undone (`the_log_holds_as_many_objects_taken_out_as_it_says`: of 40 objects of 4 MB, 16 are kept, 62 MB, where all 40 were, 156 MB).
-
-
 
 ## A body asleep comes down when what is under it is taken
 
