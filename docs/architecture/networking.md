@@ -182,6 +182,8 @@ the file holds the world of one moment. The last save, as a game closes, is trie
 | Objects made or changed, fragments, placed, constructions | `objects`, `regional` | whole | `obj/…` (cells, pose, motion, sleep, supports, lights) |
 | The models' own palettes (`palette.md`), the paint of their pieces | `palette`, `paint` | both | `palette` when one was added, `paint` in `obj/…` and `part/…` |
 | Large objects cut, their pieces worked out beside the steps (`cuts_beside`, a few steps) | their pieces, as they are made | the same | made first (`finish_cuts`, before `WorldSaver::save`) |
+| Pieces of the ground cut free, looked for beside the steps (`cuts_beside`, `islands_beside.rs`, a few steps) | as they fall: the cells taken, their bodies and grains | the same | looked for first (`finish_cuts`) |
+| Cuts worked out before their blow lands (`prepare_cuts`, `cuts_ahead.rs`) | none: a mirror cuts nothing itself; the blow, prepared or not, is sent as it is made | none | none: it is asked for again, or worked out at the blow |
 | Columns a game wants loaded ahead (`want_columns`, seconds) | nothing: a mirror's own columns are about its player | the same | nothing |
 | Objects and actors gone | `end`, `gone` | `gone` | `gone`, `actors-gone` |
 | Vehicles (made, wheels, riders) | `vehicle`, `vehicles` | both | `vehicles` (riders with their players) |

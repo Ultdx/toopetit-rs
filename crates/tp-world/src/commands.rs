@@ -8,7 +8,7 @@ use crate::object::Mode;
 use crate::weather::WeatherCommand;
 
 /// Geometric region for `modify-volume/v1`.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum ModifyShape {
     Sphere {
         center: [f64; 3],

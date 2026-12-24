@@ -176,6 +176,10 @@ pub struct WorldStats {
     pub islands: u64,
     /// The last sharing out of the objects cut (`split_cut_objects`, ms): what falls of each, and its bodies.
     pub cuts_ms: f64,
+    /// Its parts (ms): the cuts read in the step, the pieces put in the world, the objects let go, the small pieces, the bodies made, what rested there.
+    pub cuts_parts: [f64; 6],
+    /// The commands answered by what was prepared for them ([`VoxelWorld::prepare_cuts`]), and those asked of an object it was prepared for in vain, since the world began.
+    pub cuts_ahead: [u64; 2],
     pub total_blasts: u64,
     /// Bodies that fell under the world's floor (`kill_y`) and were removed or stopped.
     pub fallen: u64,
@@ -246,7 +250,8 @@ pub struct VoxelWorld {
     /// hundreds: a pine's tufts are a dozen bodies of under 500 cells.
     pub least_piece: usize,
     /// A large resting object cut (a tree) is shared out beside the steps, on threads of their own, and what falls of it falls once that is done, a few steps after the blow: the
-    /// step that would have done it all took three frames' time. `false`: in the step after the cut, as the oracle.
+    /// step that would have done it all took three frames' time. The pieces of ground a dig cuts off are looked for so too (`islands_beside.rs`). `false`: in the step after the
+    /// cut, as the oracle.
     pub cuts_beside: bool,
     /// The voxels an island search explores at most in a regional object of a scene (`world.regionalIslands`, `regional.rs`).
     pub regional_islands: usize,
@@ -365,6 +370,10 @@ pub struct VoxelWorld {
     pub(crate) bodies_to_make: Option<Vec<crate::cut_resting::BodyToMake>>,
     /// The cuts worked out beside the steps (`cuts_beside`).
     pub(crate) cuts_shared: Vec<crate::cut_resting::Sharing>,
+    /// The cuts worked out before their blow lands ([`Self::prepare_cuts`]).
+    pub(crate) cuts_ahead: Vec<crate::cuts_ahead::Ahead>,
+    /// The terrain's islands looked for beside the steps (`cuts_beside`).
+    pub(crate) islands_beside: crate::islands_beside::IslandsBeside,
     next_vehicle_id: u32,
     /// The objects `place/v1` made (`placed-N`).
     pub(crate) placed_seq: u64,
@@ -509,6 +518,8 @@ impl VoxelWorld {
             columns_wanted: FxHashMap::default(),
             bodies_to_make: None,
             cuts_shared: Vec::new(),
+            cuts_ahead: Vec::new(),
+            islands_beside: Default::default(),
             next_vehicle_id: 1,
             placed_seq: 0,
             default_humanoid,
@@ -2340,8 +2351,15 @@ impl VoxelWorld {
             {
                 continue;
             }
+            // (prepared before the blow: `cuts_ahead.rs`)
+            let ahead = op == ModifyOp::Remove && !record_deltas && hit_kind.is_none() && targets.is_some_and(|t| t.len() == 1);
+            let ready = if ahead { self.cut_ahead(oid, &shape, only_materials) } else { None };
             // (nothing of it there: left as it is)
-            if !crate::transactions::shape_changes_volume(&self.objects[oid].volume, origin, rot, &shape, op, material, only_materials) {
+            let none = match &ready {
+                Some(r) => r.cells == 0,
+                None => !crate::transactions::shape_changes_volume(&self.objects[oid].volume, origin, rot, &shape, op, material, only_materials),
+            };
+            if none {
                 continue;
             }
             let body = self.cut_body(oid, &self.objects[oid]);
@@ -2351,19 +2369,25 @@ impl VoxelWorld {
             let mut taken = Taken::default();
             // (and a regional object's: its bounded search's, `regional.rs`; a moving body's, `cut_body.rs`)
             let resting = body || Self::cut_resting(obj) || obj.regional.is_some() || self.model_actors.part_of.contains_key(&oid);
-            let n = apply_shape_to_volume(
-                TargetVolume::Object(oid),
-                obj.volume_mut(),
-                origin,
-                rot,
-                &shape,
-                op,
-                material,
-                only_materials,
-                record_deltas.then_some(&mut deltas),
-                rev_after,
-                resting.then_some(&mut taken),
-            );
+            let n = if let Some(r) = ready {
+                (obj.volume, obj.revision) = (r.volume, rev_after);
+                obj.removed.extend(r.removed);
+                r.cells
+            } else {
+                apply_shape_to_volume(
+                    TargetVolume::Object(oid),
+                    obj.volume_mut(),
+                    origin,
+                    rot,
+                    &shape,
+                    op,
+                    material,
+                    only_materials,
+                    record_deltas.then_some(&mut deltas),
+                    rev_after,
+                    resting.then_some(&mut taken),
+                )
+            };
             obj.removed.extend(taken.into_cells());
             if let Some(kind) = hit_kind.filter(|_| op == ModifyOp::Remove && self.model_actors.part_of.contains_key(&oid)) {
                 let pt = match shape {
@@ -3617,6 +3641,8 @@ impl VoxelWorld {
             islands_ms: self.stats.islands_ms,
             islands: self.stats.islands,
             cuts_ms: self.stats.cuts_ms,
+            cuts_parts: self.stats.cuts_parts,
+            cuts_ahead: self.stats.cuts_ahead,
             total_blasts: self.stats.total_blasts,
             fallen: self.stats.fallen,
         };

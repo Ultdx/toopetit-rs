@@ -177,3 +177,65 @@ fn a_block_of_soil_cut_free_falls_as_clods_laid_in_its_cut() {
     assert!(w.granular.grains.len() <= grains + thrown / 10, "the clods are laid: {} still flying", w.granular.grains.len() - grains);
     assert!(after + body >= before * 97 / 100, "laid where they fell: {before} cells around the cut, {after} after and {body} in a body");
 }
+
+/// Looked for beside the steps (`cuts_beside`), what is cut free falls as it would have at once; dug through meanwhile, both its halves do; joined to the ground again
+/// meanwhile, it stays; and a world about to be saved waits for none of it.
+#[test]
+fn ground_cut_free_is_found_beside_the_steps() {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Then {
+        Nothing,
+        Dug,
+        Joined,
+        Saved,
+    }
+    let left = |beside: bool, then: Then| -> Option<(u64, usize, u64)> {
+        let mut w = world("test-river")?;
+        (w.granular_flow, w.cuts_beside) = (false, beside);
+        let grains = w.granular.grains.len();
+        let (lo, hi) = cut_block(&mut w, -0.87, 0.55, 4);
+        let o = w.terrain.origin;
+        let (a, b) = (((lo - o) * 100.0).round().as_ivec3(), ((hi - o) * 100.0).round().as_ivec3());
+        let cells = |w: &VoxelWorld| {
+            let all = (a.x..b.x).flat_map(|x| (a.y..b.y).flat_map(move |y| (a.z..b.z).map(move |z| (x, y, z))));
+            all.filter(|&(x, y, z)| w.terrain.terrain_cell(x, y, z).is_some_and(|m| m != 0)).count() as u64
+        };
+        let whole = cells(&w);
+        assert!(whole > 2_000, "a block to fall: {whole} cells");
+        w.step(FIXED_DT);
+        match then {
+            Then::Nothing => {}
+            // (across its middle, from under it to over it)
+            Then::Dug => cut(&mut w, DVec3::new(lo.x + 0.14, lo.y - 0.05, lo.z - 0.05), DVec3::new(lo.x + 0.16, hi.y, hi.z + 0.05)),
+            Then::Joined => {
+                let m = w.palette.material_index("stone").expect("stone");
+                // (across the cut by its first corner, whose ground is the block's highest)
+                let min = DVec3::new(lo.x - 0.1, lo.y, lo.z).to_array();
+                let shape = ModifyShape::Box { min, max: DVec3::new(lo.x + 0.04, lo.y + 0.1, lo.z + 0.1).to_array() };
+                w.apply_command(Command::ModifyVolume { shape, op: ModifyOp::Add, material: m, only_materials: None, undo: UndoMode::None, targets: None });
+            }
+            Then::Saved => w.finish_cuts(),
+        }
+        let mut most = w.granular.grains.len();
+        for _ in 0..if then == Then::Saved { 0 } else { 60 } {
+            if beside {
+                std::thread::sleep(std::time::Duration::from_millis(4));
+            }
+            // (counted while they fly: laid in the cut, they are its cells again)
+            if w.stats.islands > 0 && then == Then::Nothing {
+                break;
+            }
+            w.step(FIXED_DT);
+            most = most.max(w.granular.grains.len());
+        }
+        println!("beside {beside}, then {then:?}: {} islands, {} clods, {} cells of the block's {whole}", w.stats.islands, most - grains, cells(&w));
+        Some((w.stats.islands, most - grains, cells(&w)))
+    };
+    let Some(at_once) = left(false, Then::Nothing) else { return };
+    assert!(at_once.0 >= 1 && at_once.1 > 50);
+    assert_eq!(left(true, Then::Nothing), Some(at_once));
+    assert_eq!(left(true, Then::Saved), Some(at_once));
+    assert!(left(true, Then::Dug).unwrap().0 > at_once.0, "both halves fell");
+    let joined = left(true, Then::Joined).unwrap();
+    assert!(joined.1 < 20 && joined.2 > at_once.2 + 1_500, "it is joined to the ground again: {joined:?}");
+}

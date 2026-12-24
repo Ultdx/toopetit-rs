@@ -8,6 +8,7 @@
 //! 262 144 of them, a large slab cut off all around stayed in the air.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use glam::IVec3;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -32,7 +33,7 @@ pub enum Cells<'a> {
 
 impl Cells<'_> {
     #[inline]
-    fn at(&self, i: usize) -> u8 {
+    pub(crate) fn at(&self, i: usize) -> u8 {
         match self {
             Self::All(m) => *m,
             Self::Each(c) => c[i],
@@ -541,44 +542,108 @@ pub fn terrain_islands<'a, V: IslandView<'a>>(view: &mut V, removed: &Taken) -> 
     islands
 }
 
+/// A column as a search reads it: its matter, its base (voxels over the terrain's origin), its bricks edited since they were generated.
+#[derive(Clone, Copy)]
+pub struct ColumnRead<'a> {
+    volume: &'a SparseVolume,
+    base: i32,
+    edited: &'a FxHashSet<BrickKey>,
+}
+
+/// Where a search reads the columns: the world's own, or those kept for one beside the steps.
+pub trait Columns {
+    fn column(&self, key: (i32, i32)) -> Option<ColumnRead<'_>>;
+    fn craters(&self) -> &tp_scene::Craters;
+}
+
+impl Columns for TerrainStream {
+    fn column(&self, key: (i32, i32)) -> Option<ColumnRead<'_>> {
+        self.columns.get(&key).map(|c| ColumnRead { volume: &c.volume, base: c.y_min_cm, edited: &c.edited_bricks })
+    }
+
+    fn craters(&self) -> &tp_scene::Craters {
+        &self.crater_field
+    }
+}
+
+/// The column in the middle of what was taken, and how many around it a search may cross.
+pub(crate) fn around(taken: &Taken) -> ((i32, i32), i32) {
+    let side = crate::terrain_stream::COL_SIDE;
+    let (mut lo, mut hi) = (IVec3::MAX, IVec3::MIN);
+    for &c in &taken.cells {
+        lo = lo.min(c);
+        hi = hi.max(c);
+    }
+    for &(_, o) in &taken.whole {
+        lo = lo.min(o);
+        hi = hi.max(o + 15);
+    }
+    let mid = (lo + hi) / 2;
+    ((mid.x.div_euclid(side), mid.z.div_euclid(side)), ISLAND_REACH + ((hi.x - lo.x).max(hi.z - lo.z) / 2 + side - 1) / side)
+}
+
+/// The columns a search may cross, as they are now: their bricks are shared, copied only where the world writes them meanwhile.
+pub(crate) struct ColumnsKept {
+    columns: FxHashMap<(i32, i32), (Arc<SparseVolume>, i32, FxHashSet<BrickKey>)>,
+    craters: tp_scene::Craters,
+}
+
+impl ColumnsKept {
+    pub(crate) fn of(terrain: &TerrainStream, centre: (i32, i32), reach: i32) -> Self {
+        let around = (-reach..=reach).flat_map(|z| (-reach..=reach).map(move |x| (centre.0 + x, centre.1 + z)));
+        let columns = around.filter_map(|k| terrain.columns.get(&k).map(|c| (k, (Arc::clone(&c.volume), c.y_min_cm, c.edited_bricks.clone())))).collect();
+        Self { columns, craters: terrain.crater_field.clone() }
+    }
+}
+
+impl Columns for ColumnsKept {
+    fn column(&self, key: (i32, i32)) -> Option<ColumnRead<'_>> {
+        self.columns.get(&key).map(|(volume, base, edited)| ColumnRead { volume, base: *base, edited })
+    }
+
+    fn craters(&self) -> &tp_scene::Craters {
+        &self.craters
+    }
+}
+
 /// The loaded columns as a search's view, around column `centre` (`reach` columns).
-pub struct ColumnsView<'a> {
-    terrain: &'a TerrainStream,
+pub struct ColumnsView<'a, C = TerrainStream> {
+    terrain: &'a C,
     centre: (i32, i32),
     reach: i32,
     /// Each voxel column's solid run from the bottom (voxels over the column's base), by brick column: their heights and the highest.
     runs: FxHashMap<(i32, i32), (Box<[i32; 256]>, i32)>,
 }
 
-impl<'a> ColumnsView<'a> {
-    pub fn new(terrain: &'a TerrainStream, centre: (i32, i32), reach: i32) -> Self {
+impl<'a, C: Columns> ColumnsView<'a, C> {
+    pub fn new(terrain: &'a C, centre: (i32, i32), reach: i32) -> Self {
         Self { terrain, centre, reach, runs: FxHashMap::default() }
     }
 
     /// The loaded column of brick column `(bx, bz)` within the reach.
-    fn column(&self, bx: i32, bz: i32) -> Option<&'a crate::terrain_stream::TerrainColumn> {
+    fn column(&self, bx: i32, bz: i32) -> Option<ColumnRead<'a>> {
         let (cx, cz) = (bx >> 2, bz >> 2);
         if (cx - self.centre.0).abs() > self.reach || (cz - self.centre.1).abs() > self.reach {
             return None;
         }
-        self.terrain.columns.get(&(cx, cz))
+        self.terrain.column((cx, cz))
     }
 
     fn runs(&mut self, bx: i32, bz: i32) -> Option<(&(Box<[i32; 256]>, i32), i32)> {
         let col = self.column(bx, bz)?;
         let runs = self.runs.entry((bx, bz)).or_insert_with(|| {
-            let runs = solid_runs(&col.volume, (bx & 3) as u32, (bz & 3) as u32);
+            let runs = solid_runs(col.volume, (bx & 3) as u32, (bz & 3) as u32);
             let most = runs.iter().copied().max().unwrap_or(0);
             (runs, most)
         });
-        Some((runs, col.y_min_cm))
+        Some((runs, col.base))
     }
 }
 
-impl<'a> IslandView<'a> for ColumnsView<'a> {
+impl<'a, C: Columns> IslandView<'a> for ColumnsView<'a, C> {
     fn cells(&mut self, b: IVec3) -> Cells<'a> {
         let Some(col) = self.column(b.x, b.z) else { return Cells::All(HELD) };
-        let y = b.y - col.y_min_cm.div_euclid(16);
+        let y = b.y - col.base.div_euclid(16);
         if y < 0 {
             return Cells::All(HELD);
         }
@@ -594,14 +659,14 @@ impl<'a> IslandView<'a> for ColumnsView<'a> {
 
     fn edited(&mut self, b: IVec3) -> bool {
         let Some(col) = self.column(b.x, b.z) else { return false };
-        let y = b.y - col.y_min_cm.div_euclid(16);
+        let y = b.y - col.base.div_euclid(16);
         if y < 0 {
             return false;
         }
-        if col.edited_bricks.contains(&BrickKey::new((b.x & 3) as u32, y as u32, (b.z & 3) as u32)) {
+        if col.edited.contains(&BrickKey::new((b.x & 3) as u32, y as u32, (b.z & 3) as u32)) {
             return true;
         }
-        let craters = &self.terrain.crater_field;
+        let craters = self.terrain.craters();
         let lo = (b * 16).as_dvec3().to_array();
         !craters.is_empty() && craters.touch(lo, lo.map(|v| v + 16.0), None, 0) == tp_scene::ACROSS
     }
@@ -867,35 +932,32 @@ impl crate::world::VoxelWorld {
     /// The terrain cut off by the edits since the last step, detached (`splitDisconnected` on the terrain's columns, then
     /// `detachClosed`): searched around the cells they took (`terrain_taken`), within `ISLAND_REACH` columns of their box.
     pub(crate) fn terrain_islands(&mut self) {
-        if self.terrain_taken.is_empty() {
+        self.stats.islands_ms = 0.0;
+        let taken = std::mem::take(&mut self.terrain_taken);
+        let beside = self.cuts_beside && !cfg!(target_arch = "wasm32");
+        if taken.is_empty() && self.islands_beside.is_quiet() {
             return;
         }
-        let taken = std::mem::take(&mut self.terrain_taken);
-        let bounds_at = web_time::Instant::now();
-        let side = crate::terrain_stream::COL_SIDE;
-        let (mut lo, mut hi) = (IVec3::MAX, IVec3::MIN);
-        for &c in &taken.cells {
-            lo = lo.min(c);
-            hi = hi.max(c);
-        }
-        for &(_, o) in &taken.whole {
-            lo = lo.min(o);
-            hi = hi.max(o + 15);
-        }
-        let bounds_time = bounds_at.elapsed();
         if self.granular_flow {
             wake_surface(&taken, |c| self.granular.relaxation.edit(None, c));
         }
         let t0 = web_time::Instant::now();
-        let mid = (lo + hi) / 2;
-        let centre = (mid.x.div_euclid(side), mid.z.div_euclid(side));
-        let reach = ISLAND_REACH + ((hi.x - lo.x).max(hi.z - lo.z) / 2 + side - 1) / side;
-        let islands = terrain_islands(&mut ColumnsView::new(&self.terrain, centre, reach), &taken);
+        if beside || !self.islands_beside.is_quiet() {
+            self.seek_islands_beside(taken, !beside);
+        } else {
+            self.seek_islands(&taken);
+        }
+        self.stats.islands_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    }
+
+    /// The islands around what was taken, looked for and detached in this step.
+    pub(crate) fn seek_islands(&mut self, taken: &Taken) {
+        let (centre, reach) = around(taken);
+        let islands = terrain_islands(&mut ColumnsView::new(&self.terrain, centre, reach), taken);
         self.stats.islands += islands.len() as u64;
         for (i, island) in islands.into_iter().enumerate() {
             self.detach_terrain(i, island);
         }
-        self.stats.islands_ms = (bounds_time + t0.elapsed()).as_secs_f64() * 1000.0;
     }
 
     /// An island of the terrain taken out of its columns and dropped (`detachClosed`, `flushFragments`): its sand as grains
@@ -903,7 +965,7 @@ impl crate::world::VoxelWorld {
     /// the rest a body; the sand, soil and grass the grains have no room for one chunk, laid in the terrain where it comes to rest (the
     /// port's: a body of ground lay on the ground for good). Written and moved brick by brick. Not ported: decor's particles, the
     /// fragment budget.
-    fn detach_terrain(&mut self, index: usize, island: Island) {
+    pub(crate) fn detach_terrain(&mut self, index: usize, island: Island) {
         use glam::DVec3;
         let origin = self.terrain.origin;
         let world_of = |p: IVec3| origin + p.as_dvec3() * tp_voxel::VOXEL;

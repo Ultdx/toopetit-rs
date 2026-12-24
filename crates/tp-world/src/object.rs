@@ -239,9 +239,14 @@ impl VoxelObject {
 
     /// Approximate total mass (kg) from solid voxel count and average material density.
     pub fn estimate_mass(&self, palette: &Palette) -> f64 {
+        Self::mass_of(&self.volume, palette)
+    }
+
+    /// The mass (kg) of matter `v`.
+    pub(crate) fn mass_of(v: &SparseVolume, palette: &Palette) -> f64 {
         let mut mass = 0.0f64;
         let cell_vol = VOXEL_SIZE_M * VOXEL_SIZE_M * VOXEL_SIZE_M;
-        for (&key, &mat) in &self.volume.uniform {
+        for (&key, &mat) in &v.uniform {
             let _ = key;
             let dens = palette
                 .material(palette.matter_of(mat))
@@ -259,7 +264,7 @@ impl VoxelObject {
             }
             counts
         };
-        let bricks: Vec<_> = self.volume.bricks.values().collect();
+        let bricks: Vec<_> = v.bricks.values().collect();
         #[cfg(not(target_arch = "wasm32"))]
         let counted: Vec<[u32; 256]> = {
             use rayon::prelude::*;

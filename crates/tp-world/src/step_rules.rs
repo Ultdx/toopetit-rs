@@ -150,6 +150,11 @@ impl StepContext<'_> {
         self.world.want_columns(lo, hi, seconds);
     }
 
+    /// [`VoxelWorld::prepare_cuts`]: what a blow will ask for within `seconds`, worked out beside the steps meanwhile.
+    pub fn prepare_cuts(&mut self, commands: &[Command], seconds: f64) {
+        self.world.prepare_cuts(commands, seconds);
+    }
+
     /// A command of the engine applied now, as a page's: its answer now.
     pub fn command(&mut self, c: Command) -> CommandOutcome {
         self.world.apply_command(c)

@@ -53,6 +53,8 @@ mod springs;
 pub mod standing_rivers;
 pub mod step_rules;
 pub mod world_queries;
+mod cuts_ahead;
+mod islands_beside;
 pub mod terrain_islands;
 pub mod terrain_stream;
 pub mod transactions;
