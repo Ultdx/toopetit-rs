@@ -1020,6 +1020,11 @@ fn cachedLight(p: vec3f, n: vec3f) -> vec4f {
 }
 
 struct View { viewProjection: mat4x4f, now: vec4f };
+// The sun the ground sends back to a grain at p (`gridBounce`, as to a surface facing it), a share of the sun's light: its root, for a byte to tell the weak ones apart.
+fn sentBack(p: vec3f) -> f32 {
+  let b = gridBounce(p + vec3f(0.0, 0.12, 0.0), vec3f(0.0, -1.0, 0.0));
+  return sqrt(clamp(dot(b, vec3f(1.0)) / max(dot(P.sunColor.xyz, vec3f(1.0)), 1e-3), 0.0, 1.0));
+}
 @group(1) @binding(0) var<storage, read> grains: array<vec4f>;
 @group(1) @binding(1) var<uniform> V: View;
 
@@ -1046,7 +1051,7 @@ fn grainAt(a0: vec4f, a1: vec4f, now: f32) -> vec3f {
   // (the light grids and the sun's map where they are: the same light as the ground's, the torches' too, no ray)
   if (P.skyGridLo.w > 0.0) {
     let g = gridLight(p, vec3f(0.0, 1.0, 0.0)); let m = sunMapVis(p, vec3f(0.0, 1.0, 0.0), 0.5);
-    if (m >= 0.0 || P.sunDir.w <= 0.0) { return vec4f(select(1.0, m, m >= 0.0), g.x, min(1.0, g.y), 1.0); }
+    if (m >= 0.0 || P.sunDir.w <= 0.0) { return vec4f(select(1.0, m, m >= 0.0), g.x, min(1.0, g.y), sentBack(p)); }
     sky = g.x; stage = 3;
   }
   let turn = f32(i) * 2.39996;
@@ -1061,6 +1066,6 @@ fn grainAt(a0: vec4f, a1: vec4f, now: f32) -> vec3f {
     if (stage < 3) { sky += select(1.0, smoothstep(0.3 * maxT, maxT, h.t), h.id >= 0) / 3.0; stage++; continue; }
     sun = select(1.0, 0.0, h.id >= 0); break;
   }
-  if (P.skyGridLo.w > 0.0) { return vec4f(sun, sky, min(1.0, gridLight(p, vec3f(0.0, 1.0, 0.0)).y), 1.0); }
+  if (P.skyGridLo.w > 0.0) { return vec4f(sun, sky, min(1.0, gridLight(p, vec3f(0.0, 1.0, 0.0)).y), sentBack(p)); }
   return vec4f(sun, sky, 0.0, 1.0);
 }

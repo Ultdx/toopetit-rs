@@ -120,8 +120,9 @@ fn torchTint() -> vec3f {
   // on their side away from the sun, grains were black next to grey ground)
   let shade = textureLoad(shading, vec2i(i32(k % 256u), i32(k / 256u)), 0);
   var light = P.sunColor.xyz * (max(0.0, dot(normal, P.sunDir.xyz)) + 0.12) * seen.x + P.skyLight.xyz * (0.75 + 0.25 * normal.y) * (0.15 + 0.85 * seen.y) + vec3f(P.lighting.x);
-  // (the light grids, P.skyGridLo.w > 0: no floor nor least light, black where nothing reaches; the torches' light (z))
-  if (P.skyGridLo.w > 0.0) { light = P.sunColor.xyz * max(0.0, dot(normal, P.sunDir.xyz)) * seen.x + P.skyLight.xyz * (0.75 + 0.25 * normal.y) * seen.y + torchTint() * shade.z * shade.z; }
+  // (the light grids, P.skyGridLo.w > 0: no floor nor least light, black where nothing reaches; the torches' light (z); the sun the ground sends back (w), on what faces down and
+  // sideways, as a surface has it: a face turned from the sun was nearly black over ground in full sun)
+  if (P.skyGridLo.w > 0.0) { light = P.sunColor.xyz * max(0.0, dot(normal, P.sunDir.xyz)) * seen.x + P.skyLight.xyz * (0.75 + 0.25 * normal.y) * seen.y + torchTint() * shade.z * shade.z + P.sunColor.xyz * (shade.w * shade.w * clamp(0.5 - 0.5 * normal.y, 0.0, 1.0)); }
   for (var i = 0; i < 16; i++) {
     if (i >= P.lightCount) { break; }
     let L = P.lightPos[i].xyz - w; let d = length(L); let a = clamp(1.0 - d / P.lightPos[i].w, 0.0, 1.0);
