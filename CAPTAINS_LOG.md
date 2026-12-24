@@ -7655,3 +7655,5 @@ A volume read elsewhere (by the picture, by a search beside the steps, by a save
 - **Now** each brick's cells are shared by the copies of their volume, and copied by the one that writes there, that brick alone (`tp_voxel::Cells`).
 - **Measured** (`what_a_first_write_costs`, twice each, in turn), the first cell written in a volume read elsewhere: 0.010 ms, 0.37 ms and 4.5 ms for 64, 512 and 4,096 bricks before;
   0.001, 0.003 and 0.024 ms now. A cell written where nobody else reads: 17 to 27 ns before, 20 to 27 now.
+- **Which of a brick's 64 sub-blocks have matter** was asked four cells at a time, 1,000 ns a brick each time one arrives or is written. The four rows of the four layers a sub-block spans are gathered
+  first: 120 ns (`a_bricks_sub_blocks_are_those_its_cells_are_in`).

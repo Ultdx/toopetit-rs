@@ -213,13 +213,17 @@ impl Brick {
 /// Each bit `sx + 4 * sy + 16 * sz` is set iff the corresponding `4³` sub-block contains any non-zero cell.
 #[inline]
 pub fn subblock_mask_u64(cells: &[u8; BRICK_CELLS]) -> u64 {
+    // (the four rows of four layers that share their sub-blocks gathered first, then looked at once: cell by cell, a brick took as long to read as to send)
     let mut mask = 0u64;
-    for i in 0..1024usize {
-        let base = i * 4;
-        let w = u32::from_ne_bytes([cells[base], cells[base + 1], cells[base + 2], cells[base + 3]]);
-        if w != 0 {
-            let bit = (i & 3) | (((i >> 4) & 3) << 2) | ((i >> 8) << 4);
-            mask |= 1u64 << bit;
+    for (z, layers) in cells.as_chunks::<1024>().0.iter().enumerate() {
+        let mut any = [0u128; 4];
+        for (row, bytes) in layers.as_chunks::<16>().0.iter().enumerate() {
+            any[(row >> 2) & 3] |= u128::from_le_bytes(*bytes);
+        }
+        for (y, any) in any.into_iter().enumerate() {
+            for x in 0..4 {
+                mask |= u64::from((any >> (32 * x)) as u32 != 0) << (x + 4 * y + 16 * z);
+            }
         }
     }
     mask
