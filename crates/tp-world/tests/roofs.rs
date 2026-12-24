@@ -118,52 +118,95 @@ fn a_ceiling_lower_than_the_one_beside_it_hangs_from_the_rock_over_both() {
     assert!(missing[0] > 60, "too heavy to hang");
 }
 
-/// Two vaulted galleries 2 m wide and 2.5 m high cross in their middles, whichever way they go, each let in from a lower room.
+/// A vault 2 m wide and 2.5 m high: from which height to which, how wide each side of the middle.
+const VAULT: [(f64, f64, f64); 6] = [(0.0, 1.9, 1.0), (1.9, 2.1, 0.94), (2.1, 2.25, 0.83), (2.25, 2.37, 0.69), (2.37, 2.45, 0.5), (2.45, 2.5, 0.3)];
+
+fn boxed(w: &mut VoxelWorld, min: [f64; 3], max: [f64; 3], op: ModifyOp, material: u8) {
+    w.apply_command(Command::ModifyVolume { shape: ModifyShape::Box { min, max }, op, material, targets: None, only_materials: None, undo: UndoMode::None });
+}
+
+/// A vaulted gallery cut from `from` (x, z) over `long` m along (`ax`, `az`), its floor at `floor`: by rows of cells along z, those whose middles it holds.
+fn gallery(w: &mut VoxelWorld, from: [f64; 2], [ax, az]: [f64; 2], long: f64, floor: f64) {
+    // (what of a line `at` + `by` t lies between `lo` and `hi`)
+    let span = |at: f64, by: f64, lo: f64, hi: f64| {
+        if by.abs() < 1e-9 {
+            return if (lo..hi).contains(&at) { (f64::NEG_INFINITY, f64::INFINITY) } else { (1.0, -1.0) };
+        }
+        let (p, q) = ((lo - at) / by, (hi - at) / by);
+        (p.min(q), p.max(q))
+    };
+    let reach = long + 1.0;
+    for (low, high, half) in VAULT {
+        for row in ((from[0] - reach) * 100.0) as i32..((from[0] + reach) * 100.0) as i32 {
+            let x = (f64::from(row) + 0.5) * 0.01;
+            let dx = x - from[0];
+            let (a, b) = (span(dx * ax, az, 0.0, long), span(-dx * az, ax, -half, half));
+            let (lo, hi) = (((from[1] + a.0.max(b.0)) * 100.0).round() * 0.01, ((from[1] + a.1.min(b.1)) * 100.0).round() * 0.01);
+            if hi > lo + 0.005 {
+                boxed(w, [x - 0.005, floor + low, lo], [x + 0.005, floor + high, hi], ModifyOp::Remove, 0);
+            }
+        }
+    }
+}
+
+/// Galleries cut by `cut` in a block of limestone 13 m wide and `high` m high, left to settle: the cells that fell.
+fn cut_out(name: &str, hangs: bool, high: f64, cut: impl Fn(&mut VoxelWorld, f64)) -> u64 {
+    let mut w = flat();
+    (w.granular.relaxation.across, w.granular.relaxation.hangs) = (true, hangs);
+    let rock = w.palette.material_index("limestone").unwrap();
+    let g = w.terrain.ground_height_m(0.0, 0.0);
+    boxed(&mut w, [-6.5, g, -6.5], [6.5, g + high, 6.5], ModifyOp::Add, rock);
+    cut(&mut w, g);
+    assert!(solid(&w, g, 6.4, high - 0.1) && solid(&w, g, 0.0, high - 0.1), "the block stands");
+    let (mut whole, mut longest) = (0.0, 0.0f64);
+    for _ in 0..900 {
+        w.step(FIXED_DT);
+        let ms = w.stats.granular_parts.iter().sum::<f64>();
+        (whole, longest) = (whole + ms, longest.max(ms));
+    }
+    let s = &w.granular.relaxation.stats;
+    println!("{name}, hangs {hangs}: {} cells fell, {} of them at once; {} looked at, the flow's 900 steps {whole:.0} ms, the longest {longest:.1}", s.crumbled + s.collapsed, s.collapsed, s.looked);
+    s.crumbled + s.collapsed
+}
+
+/// Two vaulted galleries cross in their middles, whichever way they go, the first let in from a lower room square to the axes.
 #[test]
 fn vaulted_galleries_cross_whichever_way_they_go() {
-    // (the vault: from which height to which, how wide each side of the middle)
-    const VAULT: [(f64, f64, f64); 6] = [(0.0, 1.9, 1.0), (1.9, 2.1, 0.94), (2.1, 2.25, 0.83), (2.25, 2.37, 0.69), (2.37, 2.45, 0.5), (2.45, 2.5, 0.3)];
     for degrees in [0.0f64, 10.0, 25.0, 45.0] {
+        let (s, c) = degrees.to_radians().sin_cos();
         for hangs in [false, true] {
-            let mut w = flat();
-            (w.granular.relaxation.across, w.granular.relaxation.hangs) = (true, hangs);
-            let rock = w.palette.material_index("limestone").unwrap();
-            let g = w.terrain.ground_height_m(0.0, 0.0);
-            let modify = |w: &mut VoxelWorld, min: [f64; 3], max: [f64; 3], op, material| {
-                let shape = ModifyShape::Box { min: [min[0], g + min[1], min[2]], max: [max[0], g + max[1], max[2]] };
-                w.apply_command(Command::ModifyVolume { shape, op, material, targets: None, only_materials: None, undo: UndoMode::None });
-            };
-            modify(&mut w, [-6.5, 0.0, -6.5], [6.5, 4.5, 6.5], ModifyOp::Add, rock);
-            let (s, c) = degrees.to_radians().sin_cos();
-            // (a low room at the end of the first, square to the axes)
-            let end = [-4.6 * c, -4.6 * s];
-            modify(&mut w, [end[0] - 0.9, 0.0, end[1] - 0.9], [end[0] + 0.9, 2.2, end[1] + 0.9], ModifyOp::Remove, 0);
-            // (each gallery by rows of cells along z, those whose middles it holds)
-            for (ax, az) in [(c, s), (-s, c)] {
-                for (from, to, half) in VAULT {
-                    for row in -500..500 {
-                        let x = (f64::from(row) + 0.5) * 0.01;
-                        // |x ax + z az| < 4.6 along it, |-x az + z ax| < half across it
-                        let span = |at: f64, by: f64, half: f64| if by.abs() < 1e-9 { if at.abs() < half { (-9.0, 9.0) } else { (9.0, -9.0) } } else { let (p, q) = ((-half - at) / by, (half - at) / by); (p.min(q), p.max(q)) };
-                        let (a, b) = (span(x * ax, az, 4.6), span(-x * az, ax, half));
-                        let (lo, hi) = (((a.0.max(b.0)) * 100.0).round() * 0.01, ((a.1.min(b.1)) * 100.0).round() * 0.01);
-                        if hi > lo + 0.005 {
-                            modify(&mut w, [x - 0.005, from, lo], [x + 0.005, to, hi], ModifyOp::Remove, 0);
-                        }
-                    }
-                }
-            }
-            assert!(solid(&w, g, 6.4, 4.4) && !solid(&w, g, 0.0, 2.4) && solid(&w, g, 0.0, 2.6), "the block stands, the vaults are cut out of it");
-            let (mut whole, mut longest) = (0.0, 0.0f64);
-            for _ in 0..900 {
-                w.step(FIXED_DT);
-                let ms = w.stats.granular_parts.iter().sum::<f64>();
-                (whole, longest) = (whole + ms, longest.max(ms));
-            }
-            let s = &w.granular.relaxation.stats;
-            let fell = s.crumbled + s.collapsed;
-            println!("{degrees} degrees, hangs {hangs}: {fell} cells fell, {} of them at once; {} looked at, the flow's 900 steps {whole:.0} ms, the longest {longest:.1}", s.collapsed, s.looked);
+            let fell = cut_out(&format!("crossing at {degrees} degrees"), hangs, 4.5, |w, g| {
+                let end = [-4.6 * c, -4.6 * s];
+                boxed(w, [end[0] - 0.9, g, end[1] - 0.9], [end[0] + 0.9, g + 2.2, end[1] + 0.9], ModifyOp::Remove, 0);
+                gallery(w, end, [c, s], 9.2, g);
+                gallery(w, [4.6 * s, -4.6 * c], [-s, c], 9.2, g);
+            });
             assert!(!hangs || fell == 0, "{fell} cells of the vaults fell");
+        }
+    }
+}
+
+/// A stair of galleries, each half a metre under the last, every 1.87 m: the lower one's ceiling begins in the air of the upper one's.
+#[test]
+fn a_stair_of_galleries_keeps_its_ceilings() {
+    for hangs in [false, true] {
+        let fell = cut_out("stair", hangs, 6.0, |w, g| (0..5).for_each(|k| gallery(w, [-4.7 + 1.87 * f64::from(k), 0.0], [1.0, 0.0], 1.87, g + 2.0 - 0.5 * f64::from(k))));
+        assert!(!hangs || fell == 0, "{fell} cells of the stair's ceilings fell");
+    }
+}
+
+/// A gallery that turns by 22.5 degrees, its floor level: the roof over the bend has a wall on each side, as in the straight.
+#[test]
+fn a_bend_keeps_its_ceiling() {
+    for degrees in [0.0f64, 25.0] {
+        let turn = |d: f64| [d.to_radians().cos(), d.to_radians().sin()];
+        for hangs in [false, true] {
+            let fell = cut_out(&format!("bend from {degrees} degrees"), hangs, 4.5, |w, g| {
+                let [x, z] = turn(degrees);
+                gallery(w, [-4.5 * x, -4.5 * z], [x, z], 4.5, g);
+                gallery(w, [-0.1 * x, -0.1 * z], turn(degrees + 22.5), 4.5, g);
+            });
+            assert!(!hangs || fell == 0, "{fell} cells of the bend's ceiling fell");
         }
     }
 }

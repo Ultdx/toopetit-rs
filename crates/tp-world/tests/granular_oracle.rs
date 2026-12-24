@@ -67,6 +67,7 @@ fn terrain_relaxations_as_the_oracles() {
         w.granular.relaxation.budget = None;
         w.granular.relaxation.cells_fall = false;
         w.granular.relaxation.across = false;
+        w.granular.relaxation.hangs = false;
         w.granular.relaxation.every_step = false;
         // (the oracle's columns, made; as generated, the same bricks)
         let mut start: BTreeMap<(i32, i32), BTreeMap<u32, String>> = BTreeMap::new();
