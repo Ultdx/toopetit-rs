@@ -749,6 +749,9 @@ fn write_column<'a>(w: &mut Writer, key: (i32, i32), bricks: impl Iterator<Item 
 
 // ── A client's replica.
 
+/// The answers to a client's commands that wait for its next state, at most: past them it is told of no more.
+const REPLIES_MOST: usize = 1024;
+
 /// The version a client has of an object bound by its name, intact.
 const BOUND: u64 = 0;
 
@@ -857,6 +860,12 @@ impl Slot {
     fn enqueue(&mut self, piece: Vec<u8>) {
         self.queued += piece.len();
         self.queue.push_back(piece);
+    }
+    /// Its command `request` refused, and why: told with its next state.
+    fn refuse(&mut self, request: u64, why: impl Into<String>) {
+        if self.replies.len() < REPLIES_MOST {
+            self.replies.push((request, why.into()));
+        }
     }
 }
 
@@ -1218,7 +1227,11 @@ impl NetServer {
                     w.f64(tick);
                     w.f64(world.pace.time_scale);
                 });
-                self.slots[i].conn.send(pong);
+                // (once what it was sent before is on its way)
+                let s = &mut self.slots[i];
+                if s.conn.buffered() <= self.options.limits.buffered_most {
+                    s.conn.send(pong);
+                }
                 Ok(())
             }
             kind::CLIENT if self.slots[i].joined => {
@@ -1306,7 +1319,10 @@ impl NetServer {
                                 let h = sec.varint()? as u32;
                                 let s = &mut self.slots[i];
                                 s.known.remove(&h);
-                                s.need.insert(h);
+                                // (one gone meanwhile is told by its end)
+                                if self.journal.by_handle.contains_key(&h) {
+                                    s.need.insert(h);
+                                }
                             }
                         }
                         _ => {}
@@ -1404,7 +1420,7 @@ impl NetServer {
             let bytes = r.bytes()?.to_vec();
             let s = &mut self.slots[i];
             if s.commands < 1.0 {
-                s.replies.push((request, "too many commands".into()));
+                s.refuse(request, "too many commands");
                 self.stats.refused += 1;
                 continue;
             }
@@ -1450,13 +1466,13 @@ impl NetServer {
             }
             let cmd = match cmd {
                 Ok((Some(_), true)) => {
-                    s.replies.push((request, "a number out of its range".into()));
+                    s.refuse(request, "a number out of its range");
                     self.stats.refused += 1;
                     continue;
                 }
                 Ok((Some(c), false)) => c,
                 Ok((None, _)) => {
-                    s.replies.push((request, "an object the server does not know".into()));
+                    s.refuse(request, "an object the server does not know");
                     self.stats.refused += 1;
                     continue;
                 }
@@ -1467,18 +1483,18 @@ impl NetServer {
                 }
             };
             if matches!(cmd, Command::SetTimeScale { .. }) && !self.options.allow_time_scale {
-                s.replies.push((request, "the time scale is the server's".into()));
+                s.refuse(request, "the time scale is the server's");
                 self.stats.refused += 1;
                 continue;
             }
             // (refused too when it is no number)
             if let Some(m) = cmd.span_m().filter(|m| m.partial_cmp(&self.options.limits.edit_most_m).is_none_or(|o| o.is_gt())) {
-                s.replies.push((request, format!("too large ({m:.1} m, {} at most)", self.options.limits.edit_most_m)));
+                s.refuse(request, format!("too large ({m:.1} m, {} at most)", self.options.limits.edit_most_m));
                 self.stats.refused += 1;
                 continue;
             }
             if let Err(why) = may(&cmd, &suffix, &self.journal) {
-                s.replies.push((request, why));
+                s.refuse(request, why);
                 self.stats.refused += 1;
                 continue;
             }
@@ -1487,7 +1503,7 @@ impl NetServer {
             world.command_player.clear();
             self.stats.commands += 1;
             if let CommandOutcome::Refused(why) = out {
-                self.slots[i].replies.push((request, why));
+                self.slots[i].refuse(request, why);
                 self.stats.refused += 1;
             }
         }
@@ -1659,6 +1675,9 @@ impl NetServer {
 
         // (objects gone, then those the client lacks or whose bricks changed)
         let ended: Vec<u32> = j.ended.iter().copied().filter(|h| s.known.remove(h).is_some()).collect();
+        for h in &j.ended {
+            s.need.remove(h);
+        }
         for h in &ended {
             s.sent.remove(h);
             s.acc.remove(h);
@@ -2413,4 +2432,73 @@ fn object_whole(rec: &ObjRec, obj: &tp_world::VoxelObject, name: &str) -> Vec<u8
         });
     }
     w.take()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::MemoryHub;
+
+    /// What waits at a server for a client is counted, whatever that client sends and however little it reads.
+    #[test]
+    fn what_waits_for_a_client_is_bounded() {
+        let mut world = VoxelWorld::new_empty(tp_voxel::Palette::new());
+        let hub = MemoryHub::new();
+        let mut server = NetServer::new(ServerOptions { log: false, ..ServerOptions::new("a") });
+        server.listen(Box::new(hub.listener()));
+        server.start(&mut world);
+        let mut conn = hub.connect();
+        let hello = Hello { version: PROTOCOL_VERSION, nickname: "one".into(), scene: Some("a".into()), token: String::new() };
+        conn.send(single(kind::HELLO, 0, |w| hello.write(w)));
+        server.receive(&mut world);
+        assert!(server.slots[0].joined);
+        let there = world.add_object("a thing", Mode::Static, SparseVolume::from_entries(glam::IVec3::ONE, [(0, 0, 0, 1)]), DVec3::ZERO, DQuat::IDENTITY);
+        world.step(tp_world::FIXED_DT);
+        server.publish_now(&mut world);
+        let handle = server.journal.records[&there].handle;
+        // (objects asked for whole: the one there is, those there are not)
+        conn.send(single(kind::CLIENT, 0, |w| {
+            w.section(client_tag::NEED, |w| {
+                w.varint(200_001);
+                w.varint(u64::from(handle));
+                (0..200_000u64).for_each(|k| w.varint(1_000 + k));
+            });
+        }));
+        server.receive(&mut world);
+        let mut wrong: Vec<String> = Vec::new();
+        let s = &server.slots[0];
+        assert!(s.need.contains(&handle), "the one there is");
+        if s.need.len() > 1 {
+            wrong.push(format!("{} objects asked for", s.need.len()));
+        }
+        // (commands past its rate, each answered)
+        conn.send(single(kind::CLIENT, 0, |w| {
+            w.section(client_tag::COMMANDS, |w| {
+                w.varint(200_000);
+                for _ in 0..200_000 {
+                    w.varint(1);
+                    w.varint(0);
+                    w.bytes(&[9]);
+                }
+            });
+        }));
+        server.receive(&mut world);
+        let s = &server.slots[0];
+        assert!(!s.replies.is_empty() && s.closing.is_none());
+        if s.replies.len() > REPLIES_MOST {
+            wrong.push(format!("{} answers", s.replies.len()));
+        }
+        // (its pongs go once what was sent before is on its way)
+        for k in 0..40_000 {
+            conn.send(single(kind::PING, 0, |w| w.f64(f64::from(k))));
+        }
+        for _ in 0..1_000 {
+            server.receive(&mut world);
+        }
+        let held = server.slots[0].conn.buffered();
+        if held > server.options.limits.buffered_most + 1024 {
+            wrong.push(format!("{held} bytes of pongs"));
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
 }

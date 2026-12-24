@@ -19,6 +19,7 @@ use rustc_hash::FxHashMap;
 use steamworks::networking_types::{NetworkingIdentity, SendFlags};
 use steamworks::{AppId, Client, SteamId};
 
+use crate::protocol::{CLIENT_FRAME_MOST, CLIENT_WAITING_MOST, FRAME_WAITING};
 use crate::transport::{Connection, Listener};
 
 /// A message's room for a frame's bytes (a frame larger goes in pieces).
@@ -34,8 +35,42 @@ const CHANNEL: u32 = 0;
 struct Peer {
     inbox: VecDeque<Vec<u8>>,
     partial: Vec<u8>,
+    /// What waits in `inbox` (bytes, `FRAME_WAITING` a frame).
+    waiting: usize,
     closed: bool,
     announced: bool,
+}
+
+impl Peer {
+    /// A message of the peer's: a frame, a piece of one, its departure. `client`: a server's; one that sends more than is read of it, or
+    /// too large a frame, is closed (Steam holds nothing back at the sender's, as QUIC does).
+    fn take(&mut self, kind: u8, body: &[u8], client: bool) {
+        if self.closed {
+            return;
+        }
+        if client && matches!(kind, MORE | LAST) && self.partial.len() + body.len() > CLIENT_FRAME_MOST {
+            (self.closed, self.partial) = (true, Vec::new());
+            return;
+        }
+        let frame = match kind {
+            CLOSE => return self.closed = true,
+            WHOLE => body.to_vec(),
+            MORE => return self.partial.extend_from_slice(body),
+            LAST => {
+                self.partial.extend_from_slice(body);
+                std::mem::take(&mut self.partial)
+            }
+            _ => return,
+        };
+        self.waiting += frame.len() + FRAME_WAITING;
+        self.inbox.push_back(frame);
+        self.closed |= client && self.waiting > CLIENT_WAITING_MOST + CLIENT_FRAME_MOST;
+    }
+    fn next(&mut self) -> Option<Vec<u8>> {
+        let frame = self.inbox.pop_front()?;
+        self.waiting -= frame.len() + FRAME_WAITING;
+        Some(frame)
+    }
 }
 
 #[derive(Default)]
@@ -207,25 +242,7 @@ impl Hub {
                     st.peers.insert(raw, Peer::default());
                 }
                 let p = st.peers.get_mut(&raw).unwrap();
-                let frame = match kind {
-                    CLOSE => {
-                        p.closed = true;
-                        None
-                    }
-                    WHOLE => Some(body.to_vec()),
-                    MORE => {
-                        p.partial.extend_from_slice(body);
-                        None
-                    }
-                    LAST => {
-                        p.partial.extend_from_slice(body);
-                        Some(std::mem::take(&mut p.partial))
-                    }
-                    _ => None,
-                };
-                if let Some(f) = frame {
-                    p.inbox.push_back(f);
-                }
+                p.take(kind, body, listening);
                 if listening && !p.announced {
                     p.announced = true;
                     st.arrived.push_back(raw);
@@ -281,7 +298,7 @@ impl Connection for SteamConnection {
     }
     fn recv(&mut self) -> Option<Vec<u8>> {
         self.hub.poll();
-        self.hub.state.lock().unwrap().peers.get_mut(&self.peer)?.inbox.pop_front()
+        self.hub.state.lock().unwrap().peers.get_mut(&self.peer)?.next()
     }
     fn buffered(&self) -> usize {
         // (what Steam holds and has not put on the wire yet: the server's next state waits past `buffered_most`)
@@ -364,6 +381,25 @@ mod tests {
         assert_eq!(address_of("--steam-join=76561197960287930").as_deref(), Some("steam:76561197960287930"));
         assert_eq!(address_of("+x steam:42 y").as_deref(), Some("steam:42"));
         assert_eq!((address_of("--steam-join=me"), address_of("steam:0"), address_of("")), (None, None, None));
+    }
+
+    #[test]
+    fn a_peers_pieces_make_its_frames_within_their_bounds() {
+        let mut p = Peer::default();
+        p.take(MORE, &[1, 2], true);
+        p.take(LAST, &[3], true);
+        p.take(WHOLE, &[4], true);
+        assert_eq!((p.next(), p.next(), p.next(), p.waiting), (Some(vec![1, 2, 3]), Some(vec![4]), None, 0));
+        let piece = vec![0; PIECE];
+        (0..8).for_each(|_| p.take(MORE, &piece, true));
+        assert!(p.closed && p.partial.is_empty(), "a frame of 2 MB from a client");
+        let (mut p, mut server) = (Peer::default(), Peer::default());
+        for _ in 0..64 {
+            p.take(WHOLE, &piece, true);
+            server.take(WHOLE, &piece, false);
+        }
+        assert!(p.closed && p.waiting <= CLIENT_WAITING_MOST + CLIENT_FRAME_MOST + PIECE + FRAME_WAITING, "{} held", p.waiting);
+        assert!(!server.closed && server.inbox.len() == 64, "a server's own frames all wait");
     }
 
     /// Run by hand (`cargo test -p tp-net --features steam --lib steam -- --ignored --nocapture`, Steam running, `steam_api64.dll`

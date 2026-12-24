@@ -146,7 +146,9 @@ at every state. The terrain's changed bricks go every `bricks_every` states (4: 
   (`add_models`, `HostOptions::asset_dirs`) and is **sent those its computer lacks** (`models_ready`); the palette's fingerprint
   travels with the environment and a client whose palette differs all the same says so (`NetClient::problem`).
 - What a connection may cost: a frame of 1 MB at most (`CLIENT_FRAME_MOST`, nothing set aside for a longer one), its hello within 10 s
-  (`hello_s`), 480 commands a second (`commands_per_second`); a frame that cannot be read closes it. A command makes or changes matter over 8 m at the most
+  (`hello_s`), 480 commands a second (`commands_per_second`); a frame that cannot be read closes it. What a server holds of a client that it has not
+  read yet is 4 MB (`CLIENT_WAITING_MOST`): past it the client's frames wait at its own end, by QUIC's window (Steam holds nothing back: it closes). What
+  waits to be told is 1,024 answers and 64 MB of pieces (`queue_most`); a pong goes once what was sent before is on its way. A command makes or changes matter over 8 m at the most
   (`edit_most_m`, `Command::span_m`), a block 64 million cells anywhere; larger it is refused, the player told. What a server's own rules do has no such bound.
 - **A command's numbers** are looked at as it is read (`Reader::out_of_range`): each is one an `f32` holds, a place is within `PLACE_MOST_M` of the
   origin on each axis, a turn is brought to a length of 1, a vehicle's controls to their range. Another is refused, the player told. A new command

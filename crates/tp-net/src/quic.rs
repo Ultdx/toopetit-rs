@@ -12,6 +12,7 @@ use std::time::Duration;
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use tokio::sync::mpsc;
 
+use crate::protocol::{CLIENT_FRAME_MOST, CLIENT_WAITING_MOST, FRAME_WAITING};
 use crate::transport::{Connection, Listener};
 
 /// The largest frame either side reads (bytes): beyond, the connection is closed.
@@ -46,6 +47,9 @@ fn transport_config() -> Arc<quinn::TransportConfig> {
 
 struct Shared {
     inbox: Mutex<VecDeque<Vec<u8>>>,
+    /// What waits in `inbox` (bytes, `FRAME_WAITING` a frame), and the word that some of it was read.
+    waiting: AtomicUsize,
+    read: tokio::sync::Notify,
     buffered: AtomicUsize,
     closed: AtomicBool,
 }
@@ -59,9 +63,16 @@ pub struct QuicConnection {
 }
 
 impl QuicConnection {
-    /// `most`: the largest frame taken from the other side (nothing is held for a longer one).
-    fn start(conn: quinn::Connection, send: quinn::SendStream, mut recv: quinn::RecvStream, most: usize) -> Self {
-        let shared = Arc::new(Shared { inbox: Mutex::new(VecDeque::new()), buffered: AtomicUsize::new(0), closed: AtomicBool::new(false) });
+    /// `most`: the largest frame taken from the other side (nothing is held for a longer one). `waiting`: the frames held before they are
+    /// read, at most (bytes): past it the other side's wait where they are, its stream's window closed.
+    fn start(conn: quinn::Connection, send: quinn::SendStream, mut recv: quinn::RecvStream, most: usize, waiting: usize) -> Self {
+        let shared = Arc::new(Shared {
+            inbox: Mutex::new(VecDeque::new()),
+            waiting: AtomicUsize::new(0),
+            read: tokio::sync::Notify::new(),
+            buffered: AtomicUsize::new(0),
+            closed: AtomicBool::new(false),
+        });
         let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let rt = runtime();
         {
@@ -84,6 +95,12 @@ impl QuicConnection {
             let shared = Arc::clone(&shared);
             rt.spawn(async move {
                 loop {
+                    while shared.waiting.load(Ordering::Acquire) > waiting {
+                        if shared.closed.load(Ordering::Acquire) {
+                            return;
+                        }
+                        shared.read.notified().await;
+                    }
                     let mut len = [0u8; 4];
                     if recv.read_exact(&mut len).await.is_err() {
                         break;
@@ -96,6 +113,7 @@ impl QuicConnection {
                     if recv.read_exact(&mut frame).await.is_err() {
                         break;
                     }
+                    shared.waiting.fetch_add(n + FRAME_WAITING, Ordering::AcqRel);
                     shared.inbox.lock().unwrap().push_back(frame);
                 }
                 shared.closed.store(true, Ordering::Release);
@@ -116,7 +134,7 @@ impl QuicConnection {
             let connecting = endpoint.connect(addr, "toopetit").map_err(|e| format!("connect: {e}"))?;
             let conn = tokio::time::timeout(timeout, connecting).await.map_err(|_| format!("{address}: no answer"))?.map_err(|e| format!("{address}: {e}"))?;
             let (send, recv) = conn.open_bi().await.map_err(|e| format!("stream: {e}"))?;
-            Ok(Self::start(conn, send, recv, FRAME_MOST))
+            Ok(Self::start(conn, send, recv, FRAME_MOST, usize::MAX))
         })
     }
 }
@@ -130,7 +148,10 @@ impl Connection for QuicConnection {
         self.out.send(frame).is_ok()
     }
     fn recv(&mut self) -> Option<Vec<u8>> {
-        self.shared.inbox.lock().unwrap().pop_front()
+        let frame = self.shared.inbox.lock().unwrap().pop_front()?;
+        self.shared.waiting.fetch_sub(frame.len() + FRAME_WAITING, Ordering::AcqRel);
+        self.shared.read.notify_one();
+        Some(frame)
     }
     fn buffered(&self) -> usize {
         self.shared.buffered.load(Ordering::Acquire)
@@ -140,10 +161,19 @@ impl Connection for QuicConnection {
     }
     fn close(&mut self, reason: &str) {
         self.shared.closed.store(true, Ordering::Release);
+        self.shared.read.notify_one();
         self.conn.close(0u32.into(), reason.as_bytes());
     }
     fn remote(&self) -> String {
         self.remote.to_string()
+    }
+}
+
+impl Drop for QuicConnection {
+    fn drop(&mut self) {
+        // (its reader may wait for some of its frames to be read)
+        self.shared.closed.store(true, Ordering::Release);
+        self.shared.read.notify_one();
     }
 }
 
@@ -172,7 +202,7 @@ impl QuicListener {
                         let Ok(conn) = incoming.await else { return };
                         // (the client's stream: opened by its first frame, its hello)
                         let Ok(Ok((send, recv))) = tokio::time::timeout(Duration::from_secs(10), conn.accept_bi()).await else { return };
-                        arrived.lock().unwrap().push_back(QuicConnection::start(conn, send, recv, crate::protocol::CLIENT_FRAME_MOST));
+                        arrived.lock().unwrap().push_back(QuicConnection::start(conn, send, recv, CLIENT_FRAME_MOST, CLIENT_WAITING_MOST));
                     });
                 }
             });
@@ -319,7 +349,7 @@ mod tests {
     fn a_server_takes_no_frame_over_a_clients_most() {
         let mut server = QuicListener::bind("127.0.0.1:0").expect("bound");
         let mut client = QuicConnection::connect(&server.local_addr().to_string(), Duration::from_secs(5)).expect("connected");
-        client.send(vec![0; crate::protocol::CLIENT_FRAME_MOST + 1]);
+        client.send(vec![0; CLIENT_FRAME_MOST + 1]);
         let start = std::time::Instant::now();
         let mut conn = None;
         while start.elapsed().as_secs() < 5 && conn.as_ref().is_none_or(|c: &Box<dyn Connection>| c.is_open()) {
@@ -329,5 +359,54 @@ mod tests {
         let mut conn = conn.expect("a connection");
         assert!(!conn.is_open(), "closed");
         assert!(conn.recv().is_none(), "nothing of it kept");
+    }
+
+    /// Frames that nobody reads wait at the other side past a bound, and come in their order once they are read.
+    #[test]
+    fn frames_past_the_bound_wait_where_they_come_from() {
+        let server = QuicListener::bind("127.0.0.1:0").expect("bound");
+        let mut client = QuicConnection::connect(&server.local_addr().to_string(), Duration::from_secs(5)).expect("connected");
+        let n = 64u8;
+        for k in 0..n {
+            client.send(vec![k; 512 << 10]);
+        }
+        let start = std::time::Instant::now();
+        let mut conn = loop {
+            if let Some(c) = server.arrived.lock().unwrap().pop_front() {
+                break c;
+            }
+            assert!(start.elapsed().as_secs() < 5, "no connection");
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        std::thread::sleep(Duration::from_millis(1500));
+        let held: usize = conn.shared.inbox.lock().unwrap().iter().map(Vec::len).sum();
+        println!("{} KB held of {} KB sent", held >> 10, usize::from(n) * 512);
+        let mut next = 0;
+        while next < n {
+            match conn.recv() {
+                Some(f) => {
+                    assert!(f.len() == 512 << 10 && f[0] == next, "frame {next} in its turn");
+                    next += 1;
+                }
+                None => {
+                    assert!(start.elapsed().as_secs() < 30 && conn.is_open(), "{next} frames came");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
+        // (one let go while frames wait: nothing of it goes on)
+        for k in 0..n {
+            client.send(vec![k; 512 << 10]);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let shared = Arc::clone(&conn.shared);
+        conn.close("done");
+        drop(conn);
+        let t = std::time::Instant::now();
+        while Arc::strong_count(&shared) > 1 {
+            assert!(t.elapsed().as_secs() < 5, "{} still hold it", Arc::strong_count(&shared) - 1);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(held <= CLIENT_WAITING_MOST + CLIENT_FRAME_MOST, "{} KB held", held >> 10);
     }
 }

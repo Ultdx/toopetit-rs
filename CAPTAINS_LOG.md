@@ -7841,3 +7841,9 @@ A client's command is read with its numbers looked at (`Reader::out_of_range`, `
 on each axis, a turn is brought to a length of 1, a vehicle's controls to their range. One out of its range is answered so, and its player plays on
 (`the_numbers_of_a_command_are_checked`). In the physics, a speed an `f32` does not hold is none, and the contacts ahead of a body too fast are looked for over the speed it is brought
 back to, as the oracle's (`a_speed_that_cannot_be_counted_is_none`).
+
+## What waits for a client has its bounds
+
+What a server holds for each client is bounded wherever it waits: 4 MB of its frames before they are read, the others staying at its own end until some are (`CLIENT_WAITING_MOST`,
+`frames_past_the_bound_wait_where_they_come_from`: all are read, in their order), 1,024 answers, the objects it asked for whole among those there are
+(`what_waits_for_a_client_is_bounded`).

@@ -60,6 +60,10 @@ pub fn read_cross(r: &mut Reader, p: [f64; 3]) -> Read<Cross> {
 pub const HEADER_BYTES: usize = 8;
 /// The largest frame a server takes from a client (bytes).
 pub const CLIENT_FRAME_MOST: usize = 1 << 20;
+/// The frames of a client a server holds before it reads them, at most (bytes, one frame over it).
+pub const CLIENT_WAITING_MOST: usize = 4 << 20;
+/// What a frame that waits counts for besides its bytes.
+pub const FRAME_WAITING: usize = 64;
 
 /// Frame kinds (header byte 0).
 pub mod kind {
