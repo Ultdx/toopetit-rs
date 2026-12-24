@@ -45,8 +45,15 @@ const PIECE_BUDGET: usize = 24;
 
 /// The boxes of a resting object's body once cut free (`attach_dynamic_body`'s).
 const RELEASED_BUDGET: usize = 12;
-/// Beside the steps (`cuts_beside`), objects of more than this many cells: the others take less than starting a thread for them would save.
-const BESIDE_CELLS: u64 = 20_000;
+/// Beside the steps (`cuts_beside`), objects of more than this many cells: the others take less than waiting for theirs would save.
+const BESIDE_CELLS: u64 = 2_000;
+/// With `cuts_beside`, what a step makes of what was cut at most (the first one always), counted in cells of resting objects shared out: a blow through a dozen trunks
+/// already down cut them all in one step, 50 ms.
+const BESIDE_STEP: u64 = 60_000;
+/// A moving body's part of it: its search, its pieces' bodies and its own are the step's, whatever its size, and about three times a resting one's a cell.
+const fn body_cells(cells: u64) -> u64 {
+    12_000 + 3 * cells
+}
 /// How many times one is begun again whose object was cut meanwhile (a blade at work for several steps): then shared out in the step.
 const BESIDE_TRIES: u32 = 4;
 
@@ -220,12 +227,21 @@ impl VoxelWorld {
         // (a regional object's left for its own pass, bounded, at the next step: `regional.rs`, `split_regional`; searched here through
         // its generated bricks only, a cut would end where they end and the building be released)
         self.stats.cuts_ms = 0.0;
+        let spread = self.cuts_beside && !wait;
+        let mut read = 0u64;
         let mut due: Vec<(Sharing, Option<Option<CutPlan>>)> = Vec::new();
         for mut s in std::mem::take(&mut self.cuts_shared) {
+            if spread && read > 0 && read + s.volume.solid_count > BESIDE_STEP {
+                self.cuts_shared.push(s);
+                continue;
+            }
             use std::sync::mpsc::TryRecvError::Empty;
             let plan = s.plan.get_mut().unwrap_or_else(|e| e.into_inner());
             match if wait { plan.recv().map_err(|_| None) } else { plan.try_recv().map_err(|e| Some(e).filter(|e| *e == Empty)) } {
-                Ok(plan) => due.push((s, Some(plan))),
+                Ok(plan) => {
+                    read += s.volume.solid_count;
+                    due.push((s, Some(plan)));
+                }
                 Err(Some(_)) => self.cuts_shared.push(s),
                 Err(None) => due.push((s, None)),
             }
@@ -239,7 +255,9 @@ impl VoxelWorld {
         let begun = web_time::Instant::now();
         let mut regions: Vec<SupportRegion> = Vec::new();
         self.bodies_to_make = Some(Vec::new());
-        let mut read = 0u64;
+        if !spread {
+            read = 0;
+        }
         // (those worked out beside the steps: applied, unless their object changed meanwhile, which is then begun again)
         let mut again: Vec<(ObjectId, u32)> = Vec::new();
         for (s, plan) in due {
@@ -258,12 +276,14 @@ impl VoxelWorld {
         }
         for oid in again.iter().map(|a| a.0).chain(ids.into_iter().filter(|id| !again.iter().any(|a| a.0 == *id))) {
             let Some(cells) = self.objects.get(oid).map(|o| o.volume.solid_count) else { continue };
+            let body = self.objects.get(oid).is_some_and(|o| self.cut_body(oid, o));
+            let aside = self.cuts_beside && !cfg!(target_arch = "wasm32") && !body && cells > BESIDE_CELLS;
+            let cells = if spread && body { body_cells(cells) } else { cells };
             // (the others at the next steps, their cells already gone)
-            if read > 0 && read + cells > CUT_CELLS {
+            if !aside && read > 0 && read + cells > if spread { BESIDE_STEP } else { CUT_CELLS } {
                 continue;
             }
-            read += cells;
-            let body = self.objects.get(oid).is_some_and(|o| self.cut_body(oid, o));
+            read += if aside { 0 } else { cells };
             let Some(o) = self.objects.get_mut(oid) else { continue };
             let removed = std::mem::take(&mut o.removed);
             // (a moving one: `cut_body.rs`)
@@ -282,10 +302,8 @@ impl VoxelWorld {
             let bottom = self.anchors_of(oid);
             let palette = std::sync::Arc::clone(&self.palette);
             let cut = Cut { palette, least: self.least_piece, scale, felled, many_boxes };
-            let beside = self.cuts_beside && !cfg!(target_arch = "wasm32");
             let tries = again.iter().find(|a| a.0 == oid).map_or(0, |a| a.1);
-            if beside && tries < BESIDE_TRIES && volume.solid_count > BESIDE_CELLS {
-                read -= cells;
+            if aside && tries < BESIDE_TRIES {
                 let (removed, (told, plan)) = (std::sync::Arc::new(removed), std::sync::mpsc::channel());
                 let (v, r, b) = (std::sync::Arc::clone(&volume), std::sync::Arc::clone(&removed), bottom.clone());
                 begin_beside(move || drop(told.send(cut.plan(&v, &r, &b))));
@@ -530,11 +548,8 @@ impl VoxelWorld {
 
     /// The cuts still worked out beside the steps waited for and made, for a world about to be saved: its trees cut through stand no more.
     pub fn finish_cuts(&mut self) {
-        if self.cuts_shared.is_empty() {
-            return;
-        }
         let beside = std::mem::replace(&mut self.cuts_beside, false);
-        while !self.cuts_shared.is_empty() {
+        while !self.cuts_shared.is_empty() || beside && self.objects.values().any(|o| !o.removed.is_empty() && o.regional.is_none()) {
             self.share_cuts(true);
         }
         self.cuts_beside = beside;
