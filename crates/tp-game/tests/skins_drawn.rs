@@ -166,6 +166,35 @@ fn a_skin_s_shadow_stands_on_its_feet() {
     }
 }
 
+/// An object emptied leaves its place to the last one drawn: a part of a character, whose skin is bent over it all the same in that very image. (It was drawn at the eye, for one.)
+#[test]
+fn a_skin_keeps_its_parts_as_an_object_goes() {
+    let mut scene: serde_json::Value = serde_json::from_str(&scenes().read_text("test-cloth.json").unwrap()).unwrap();
+    scene["actors"].as_array_mut().unwrap().retain(|a| a["id"] == "crouched");
+    let ground = scene["objects"][0].clone();
+    for k in 0..12 {
+        let mut stone = ground.clone();
+        (stone["id"], stone["dims"], stone["position"]) = (json!(format!("stone-{k}")), json!([20, 20, 20]), json!([k, 0.0, 30.0]));
+        scene["objects"].as_array_mut().unwrap().push(stone);
+    }
+    let scene = load_scene("one-more", &OneMore(scene.to_string())).expect("load scene");
+    let Some(mut p) = Play::of(&scene, Some(Camera::look_at([0.6, 0.9, 2.6], [0.0, 0.6, 0.0], 45.0))) else { return };
+    p.images(40, false);
+    let whole = p.images(2, true);
+    assert!(p.renderer.skins.drawn("crouched"));
+    let mut moved = 0;
+    for k in 0..12 {
+        let last = p.renderer.objects.entries.last().unwrap().id.clone();
+        moved += usize::from(last.starts_with("crouched/"));
+        let gone = std::sync::Arc::new(tp_voxel::SparseVolume::new(glam::IVec3::splat(20)));
+        p.renderer.sync_object_volume(&format!("stone-{k}"), &gone, [f64::from(k), 0.0, 30.0], [0.0, 0.0, 0.0, 1.0]);
+        let now = p.images(1, true);
+        assert!(p.renderer.objects.entries.iter().all(|e| e.id != format!("stone-{k}")), "stone {k} is gone");
+        assert!(differ(&whole, &now) < 60, "{} pixels as stone {k} goes, {last} in its place", differ(&whole, &now));
+    }
+    assert!(moved > 6, "{moved} parts of it moved in the list");
+}
+
 #[test]
 fn a_scene_without_skins_has_nothing_of_them() {
     let Some(mut p) = Play::new("test-models", None) else { return };

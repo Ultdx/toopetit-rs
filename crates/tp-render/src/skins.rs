@@ -397,10 +397,7 @@ impl SkinsGpu {
             }
             let mut near = f64::INFINITY;
             for (name, at) in a.parts.iter().zip(&mut a.at) {
-                if entries.get(*at).is_none_or(|e| e.id != *name) {
-                    *at = entries.iter().position(|e| e.id == *name).unwrap_or(usize::MAX);
-                }
-                if let Some(e) = entries.get(*at) {
+                if let Some(e) = entries.get(place_of(entries, name, at)) {
                     near = near.min(DVec3::from_array(e.position).distance(DVec3::from_array(eye)));
                 }
             }
@@ -497,9 +494,10 @@ impl SkinsGpu {
             let mut slots: Vec<[i32; 4]> = Vec::with_capacity(a.parts.len());
             let mut places: Vec<(Option<(DVec3, DQuat)>, [i32; 3])> = Vec::with_capacity(a.parts.len());
             let mut ground = f64::INFINITY;
-            for (k, (name, &at)) in a.parts.iter().zip(&a.at).enumerate() {
+            for (k, (name, place)) in a.parts.iter().zip(&mut a.at).enumerate() {
                 let rest = a.data.parts[k].lo;
-                let Some(e) = entries.get(at).filter(|e| e.id == *name) else {
+                let at = place_of(entries, name, place);
+                let Some(e) = entries.get(at) else {
                     poses.push(PartPose { real: [0.0, 0.0, 0.0, 1.0], dual: [0.0; 4] });
                     slots.push([rest[0], rest[1], rest[2], 0]);
                     places.push((None, rest));
@@ -520,16 +518,23 @@ impl SkinsGpu {
                 let seen = !self.kept_out.contains(name);
                 slots.push([rest[0], rest[1], rest[2], if seen { at as i32 + 1 } else { 0 }]);
             }
+            // (a part whose object is gone, its surface not made again yet: it follows the nearest one that is there. Where it stood in the model, it was the eye's place)
+            for k in 0..places.len() {
+                let far = |j: &usize| (0..3).map(|x| (places[*j].1[x] - places[k].1[x]).pow(2)).sum::<i32>();
+                if places[k].0.is_none()
+                    && let Some(j) = (0..places.len()).filter(|&j| places[j].0.is_some()).min_by_key(far)
+                {
+                    poses[k] = poses[j];
+                }
+            }
             // (its cloth told at every image, seen or not: it hangs as it should when the eye turns to it)
             if a.clothed {
                 let at = 0.5 * (lo + hi) + eye;
                 let frame = ClothFrame { eye, time, parts: &places, group: &a.group, ground, wind: wind_at(params, at.x, at.z, time, indoor) };
                 for g in &mut a.garments {
                     let there = g.worn.tell(queue, &frame) && !self.kept_out.contains(&g.name);
-                    if entries.get(g.at).is_none_or(|e| e.id != g.name) {
-                        g.at = entries.iter().position(|e| e.id == g.name).unwrap_or(usize::MAX);
-                    }
-                    let slot = if there && g.at != usize::MAX { CLOTH_MARK + g.at as i32 + 1 } else { 0 };
+                    let at = place_of(entries, &g.name, &mut g.at);
+                    let slot = if there && at != usize::MAX { CLOTH_MARK + at as i32 + 1 } else { 0 };
                     // (its cells are told from its own box's corner already; a garment over another drawn before it)
                     let over = CLOTH_OVER * (1 + g.worn.model.rest.over.min(2) as i32);
                     queue.write_buffer(&g.slots, 0, bytemuck::cast_slice(&[over, 0, 0, slot, -CLOTH_OVER, 0, 0, slot]));
@@ -674,6 +679,14 @@ impl SkinsGpu {
             }
         }
     }
+}
+
+/// The place of object `name` among `entries`, looked for where it was (`at`, told again): one emptied gives its place to the last one, within a frame too.
+fn place_of(entries: &[ObjectTreeEntry], name: &str, at: &mut usize) -> usize {
+    if entries.get(*at).is_none_or(|e| e.id != name) {
+        *at = entries.iter().position(|e| e.id == name).unwrap_or(usize::MAX);
+    }
+    *at
 }
 
 impl Worn {
