@@ -7608,3 +7608,9 @@ Test: `every_shader_lights_with_the_lights_colour` (the text of each shader: tha
 `bare`, `clouds_5`, `ray_default`, `ray_lit_weather`, `ray_plain`, `select`, `sky_bake`, `sky_grid_objects`, `torch_cube` and `view_default` came with the first renderer and no program
 names them any more, neither as a string nor as an include: 9,700 lines, some of which a fix of the ones in use had to go through too. Only a check of the parameters' layout read seven of
 them. Taken out; what they were is in the history.
+
+## A piece is not frozen on ground that is not loaded
+
+A piece that sleeps without being laid, nothing being under its lowest cells, was looked at again once the ground about it had been let go. Ground that is not there is not known, and holds:
+all its cells were told held, and it was frozen in the air. The ground back, it was let go. It now goes on sleeping until that ground is there (`settle_piece`).
+Cut and left a hundred times, then loaded again: a piece moved in 1 of 99, in 5 of 60 before (`a_piece_is_not_frozen_on_ground_that_is_not_loaded`).

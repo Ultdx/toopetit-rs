@@ -676,6 +676,16 @@ impl VoxelWorld {
             }
             return self.settle_on_contacts(id);
         }
+        // (held by ground that is not loaded, so not known: it goes on sleeping, and is looked at again once that ground is there. Frozen then, by cells nothing was
+        // under, it was let go when one came back)
+        let known = |p: &DVec3| self.terrain.columns.contains_key(&self.terrain.col_coords(p.x, p.z));
+        let f = self.objects.get(id).and_then(|o| o.footprint.as_ref());
+        if rests == RestsOn::Terrain && !f.is_some_and(|f| f.cells.iter().zip(&f.held).any(|(p, held)| *held && known(p))) {
+            if let Some(o) = self.objects.get_mut(id) {
+                (o.rests_on, o.footprint) = (None, None);
+            }
+            return false;
+        }
         self.frozen_here(id)
     }
 
@@ -1049,5 +1059,33 @@ mod tests {
         c.prepare(from - DVec3::Y * 4.0, from, true, |_| false, false);
         let laid = c.ray(from, DVec3::NEG_Y, 4.0, false).expect("the ground, or what lies on it");
         assert!(3.0 - laid.t > 0.05, "{:.2} m of it lies there", 3.0 - laid.t);
+    }
+
+    /// A piece that sleeps where the ground was let go is not frozen there: whether it is held is not known. It is once the ground is back, by what is under it.
+    #[test]
+    fn a_piece_is_not_frozen_on_ground_that_is_not_loaded() {
+        let mut w = VoxelWorld::new_empty(tp_voxel::Palette::new());
+        w.terrain.active_radius_cols = 2;
+        w.terrain.preload_around(DVec3::ZERO, 0, 400);
+        let ground = w.terrain.ground_height_m(0.3, 0.3);
+        let wood = w.palette.material_index("wood").unwrap();
+        // (a table: a hundredth of its lowest cells have the ground under them)
+        let mut v = SparseVolume::new([40, 30, 40].into());
+        for i in 0..40 * 40 {
+            let (x, z) = (i % 40, i / 40);
+            let leg = (x < 4 || x >= 36) && (z < 4 || z >= 36);
+            (if leg { 0 } else { 24 }..30).for_each(|y| v.set(x, y, z, wood));
+        }
+        let id = w.add_object("table", Mode::Rigid, v, DVec3::new(0.1, ground, 0.1), DQuat::IDENTITY);
+        (0..30).for_each(|_| drop(w.step(1.0 / 60.0)));
+        let keys: Vec<(i32, i32)> = w.terrain.columns.keys().copied().collect();
+        keys.into_iter().for_each(|k| assert!(w.terrain.unload_column(k)));
+        w.refresh_statics();
+        assert!(!w.settle_piece(id) && w.objects[id].mode == Mode::Rigid && w.objects[id].rests_on.is_none(), "{:?} on {:?}", w.objects[id].mode, w.objects[id].rests_on);
+        w.terrain.preload_around(DVec3::ZERO, 0, 400);
+        (0..30).for_each(|_| drop(w.step(1.0 / 60.0)));
+        assert!(w.settle_piece(id) && w.objects[id].mode == Mode::Static);
+        let held = w.objects[id].footprint.as_ref().unwrap().held.iter().filter(|h| **h).count();
+        assert_eq!(held, 4 * 16, "by its four legs alone");
     }
 }
