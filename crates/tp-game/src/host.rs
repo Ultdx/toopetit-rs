@@ -411,6 +411,9 @@ struct Asks {
     sun_hour: Option<Option<f32>>,
     /// The plants shaken this frame (`shake_plants`).
     plant_shakes: Vec<(DVec3, f64, f64)>,
+    /// The lights and the shock waves set off this frame (`flash`, `shockwave`).
+    flashes: Vec<(DVec3, [f32; 3], f64, f64)>,
+    waves: Vec<(DVec3, f64, f64)>,
     public: Option<serde_json::Value>,
     hidden: Option<Vec<String>>,
     kept: Option<serde_json::Value>,
@@ -449,6 +452,16 @@ impl Asks {
         }
         *current = *next;
         true
+    }
+
+    /// The lights and the waves asked for given to the renderer, at the world's time `now` (s).
+    fn light_up(&mut self, renderer: &mut VoxelRenderer, now: f64) {
+        for (at, color, radius, seconds) in self.flashes.drain(..) {
+            renderer.flash(at.to_array(), color, radius as f32, seconds, now);
+        }
+        for (at, radius, strength) in self.waves.drain(..) {
+            renderer.shockwave(at.to_array(), radius, strength, now);
+        }
     }
 
     fn toast(&mut self, message: String, seconds: f64) {
@@ -561,6 +574,21 @@ impl GameContext<'_> {
     /// (a tree hit by an axe). The picture's alone, as the characters' partings: shown where `HostSettings::part_plants` is on.
     pub fn shake_plants(&mut self, at: DVec3, reach: f64, strength: f64) {
         self.asks.plant_shakes.push((at, reach, strength));
+    }
+    /// A light at `at` that goes out by itself within `seconds`, `color` its strength (over 1 for a bright one: an explosion's `[6.0, 3.6, 1.6]`),
+    /// lighting `radius_m` about it at first. Eight at once at most, the last ones. The light grids do not know it: nothing is made again
+    /// when it comes or goes, as for a lamp an object carries. This player's image alone has it.
+    pub fn flash(&mut self, at: DVec3, color: [f32; 3], radius_m: f64, seconds: f64) {
+        if at.is_finite() && color.iter().all(|c| c.is_finite()) && [radius_m, seconds].iter().all(|v| v.is_finite() && *v > 0.0) {
+            self.asks.flashes.push((at, color, radius_m, seconds));
+        }
+    }
+    /// A ring that bends the image as it grows from `at` to `radius_m` in 0.7 s, as hard as `strength` (a blast's: 0.045). Eight at once at
+    /// most, the last ones. This player's image alone has it: a [`GameEvent::Blast`] sets off one of its own.
+    pub fn shockwave(&mut self, at: DVec3, radius_m: f64, strength: f64) {
+        if at.is_finite() && [radius_m, strength].iter().all(|v| v.is_finite() && *v > 0.0) {
+            self.asks.waves.push((at, radius_m, strength));
+        }
     }
     /// Override time of day (`Some(0.0..=24.0)`) or restore scene default (`None`).
     pub fn set_sun_hour(&mut self, hour: Option<f32>) {
@@ -1153,6 +1181,7 @@ impl Running {
         for (at, reach, strength) in std::mem::take(&mut self.asks.plant_shakes) {
             self.partings.shake(at, reach, strength);
         }
+        self.asks.light_up(&mut self.renderer, self.world.time_s);
         if self.gpu.settings.part_plants {
             self.renderer.set_partings(self.partings.of(&self.world, dt));
         }
@@ -1834,5 +1863,72 @@ mod tests {
         let line = NetLine { hosting: true, players: &players, ping_ms: 0.0, bytes: 2048 };
         assert_eq!(line.to_string(), "hosting · 2 players: Ann, Bob · 2 KB sent");
         assert_eq!(Notice::ServerGone.to_string(), "The server closed the connection");
+    }
+
+    #[test]
+    fn a_game_sets_off_lights_and_waves_of_its_own() {
+        let Some(ctx) = GpuContext::for_tests() else { return };
+        let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
+        let mut loaded = tp_scene::load_scene("test-shore", &tp_scene::FsAssetSource::new(dir)).unwrap();
+        // (a wall alone, at night)
+        (loaded.description.water, loaded.description.terrain) = (None, None);
+        loaded.description.objects.clear();
+        let (w, h) = (160, 90);
+        let target = tp_render::OffscreenTarget::new(&ctx.device, w, h);
+        let mut renderer = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).unwrap();
+        renderer.options.post.aa_mode = tp_render::AaMode::None;
+        renderer.options.time_of_day = Some(0.0);
+        renderer.load_scene(&ctx, &loaded).unwrap();
+        let mut world = VoxelWorld::from_loaded_scene(&loaded);
+        let camera = Camera { eye: [0.0, 60.0, 0.0], yaw: 0.0, pitch: 0.0, fov_deg: 60.0 };
+        let mut sync = WorldSync::new(&ctx, &mut renderer, &mut world, &camera, 16.0 / 9.0);
+        let material = world.palette.material_index("stone").unwrap();
+        world.apply_command(tp_world::Command::AddBlock { name: "wall".into(), origin: DVec3::new(-3.0, 57.0, -4.0), rotation: glam::DQuat::IDENTITY, dims_cm: [600, 600, 20], material, mode: tp_world::Mode::Static, undo: tp_world::UndoMode::None });
+        let (mut asks, mut settings, start, publics) = (Asks::default(), HostSettings::default(), Start::default(), HashMap::new());
+        let mut cx = GameContext {
+            world: &mut world,
+            controls: Controls::default(),
+            view: view_of(&camera),
+            alpha: 1.0,
+            scenes_dir: dir,
+            cursor_captured: false,
+            settings: &mut settings,
+            drawn: Drawn::default(),
+            camera,
+            screen: [w as f32, h as f32],
+            joining: None,
+            asks: &mut asks,
+            players: &[],
+            me: 0,
+            publics: &publics,
+            fullscreen: false,
+            start: &start,
+        };
+        let at = DVec3::new(0.0, 60.0, -3.0);
+        cx.flash(at, [6.0, 3.6, 1.6], 6.0, 0.4);
+        cx.shockwave(at, 5.0, 0.045);
+        // (nothing of what is no light, no wave)
+        cx.flash(at, [f32::NAN; 3], 6.0, 0.4);
+        cx.flash(at, [1.0; 3], 0.0, 0.4);
+        cx.shockwave(DVec3::NAN, 5.0, 0.045);
+        assert_eq!((asks.flashes.len(), asks.waves.len()), (1, 1));
+        let mut lit = |renderer: &mut VoxelRenderer, time: f32| {
+            for _ in 0..6 {
+                sync.objects(&mut world, renderer);
+                renderer.render_frame(&ctx, &camera, &target.view, w, h, time).unwrap();
+            }
+            target.read_rgba8(&ctx).unwrap().chunks_exact(4).map(|p| p[0] as f64).sum::<f64>() / f64::from(w * h)
+        };
+        let before = lit(&mut renderer, 10.0);
+        asks.light_up(&mut renderer, 10.0);
+        assert!(asks.flashes.is_empty() && asks.waves.is_empty(), "set off once");
+        assert_eq!(renderer.post.shockwaves.len(), 1);
+        let (with, after) = (lit(&mut renderer, 10.05), lit(&mut renderer, 10.9));
+        eprintln!("the wall's red: {before:.1} before, {with:.1} with the light, {after:.1} after");
+        assert!(with > before + 20.0 && after < before + 5.0);
+        // (one set off in a world left since, whose time was later)
+        asks.flashes.push((at, [6.0; 3], 6.0, 0.4));
+        asks.light_up(&mut renderer, 500.0);
+        assert!(lit(&mut renderer, 1.0) < before + 5.0);
     }
 }

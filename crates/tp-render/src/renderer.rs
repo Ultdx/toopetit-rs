@@ -2146,7 +2146,8 @@ impl VoxelRenderer {
         // Point lights (16 at most): the flashes first, fading (their radius to 0.6 of it, their colour as the square of what is
         // left of them), then the objects' lights nearest the eye, where the objects are now ([`Self::refresh_point_lights`]).
         let now = time_s as f64;
-        self.flashes.retain(|f| now < f.3 + f.4);
+        // (one of a time to come is of a world left since, as a wave's)
+        self.flashes.retain(|f| now < f.3 + f.4 && now >= f.3 - 1.0);
         let mut n_lights = 0;
         for f in &self.flashes {
             let k = (1.0 - (now - f.3) / f.4).clamp(0.0, 1.0) as f32;

@@ -253,3 +253,10 @@ out.push(tp_game::DustParticle { p0, v0, t0: tick, die: tick + 40, material: spa
 - `tint`: 0 for the matter's colour, `DustParticle::tint_of([r, g, b])` for another. With `| DustParticle::TINT_GLOWS` the light its matter gives is
   of that colour too, as strong as the matter's: one entry that gives light serves sparks of any colour.
 - An image has 65,536 particles at most, the world's first.
+
+## A game's own lights and waves, for the image alone
+
+`GameContext::flash(at, color, radius_m, seconds)` sets off a light that goes out by itself, `GameContext::shockwave(at, radius_m, strength)` a ring that bends
+the image as it grows, for 0.7 s. Eight of each at once, the last ones. Both are this player's image's alone: for all to see them, each game sets off its own on
+what it is told (an event, a public state). A light an object carries has the light grids made again when it comes, moves or goes: a flash does not go
+through them, it is the one for a fifth of a second. A `GameEvent::Blast` has a wave of its own already.

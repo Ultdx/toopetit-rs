@@ -7917,3 +7917,8 @@ itself: the other half of what was put right for the bricks themselves. A brick 
 `Game::draw_particles`, beside `draw_cells` (`palette.md`): each frame a game gives particles of its own, drawn with the world's debris and the drops. The world has none of them: they are neither
 counted, saved nor sent, and a guest's game has its own as a host's (the world's debris is the server's, a guest's image had that alone). A tint may colour the light its matter gives too
 (`DustParticle::TINT_GLOWS`); what does not ask for it is drawn as before (`a_games_own_particles_are_the_images_alone`).
+
+## A game sets off lights and waves
+
+`GameContext::flash` and `GameContext::shockwave` (`palette.md`) give a game the renderer's short lights and its waves, until then only a blast's. A light set off in a world left since, whose
+time was later, goes out with it (`a_game_sets_off_lights_and_waves_of_its_own`).
