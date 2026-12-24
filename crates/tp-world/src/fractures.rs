@@ -1160,7 +1160,7 @@ mod tests {
         let beam = lay(&mut w, [40, 10, 10], DVec3::new(-1.5, floor + 0.1, 0.0));
         let wedged = lay(&mut w, [60, 10, 10], DVec3::new(0.5, floor + 0.7, 0.0));
         let over = |w: &VoxelWorld, id: ObjectId| w.objects[id].position.y - floor;
-        let run = |w: &mut VoxelWorld, n: usize| (0..n).for_each(|_| w.step(crate::FIXED_DT));
+        let run = |w: &mut VoxelWorld, n: usize| (0..n).for_each(|_| { w.step(crate::FIXED_DT); });
         run(&mut w, 300);
         let fell = w.fractures.stats.fell_again;
         eprintln!("at rest {:.3} and {:.3} m over the floor, let fall again {fell} times", over(&w, beam), over(&w, wedged));
