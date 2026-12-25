@@ -4,6 +4,7 @@
 //! the window and the GPU.
 
 mod appearance;
+mod display;
 mod frames;
 pub mod host;
 mod hour;
@@ -14,6 +15,7 @@ pub mod sync;
 pub mod video;
 
 pub use appearance::CellAppearance;
+pub use display::DisplaySkin;
 pub use host::{Game, GameContext, HostOptions, HostSettings, Keys, NetLine, NetMode, Notice, Opening, OpeningStage, Session, SteamFriend, run, steam_language};
 pub use sync::{WorldSync, shake_camera};
 pub use tp_physics::DustParticle;

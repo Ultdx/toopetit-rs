@@ -186,6 +186,12 @@ first-person camera does not see, and whose shadow stays.
 **The sun's shadow** is the skin's own: one tile of 320² for each of the 8 bodies nearest the eye (those already out of the sun's maps), drawn by
 the sun's view. Traced against the rigid parts, a bent surface shaded itself in dark patches at every joint.
 
+**Figures of the game's own** (`tp_game::DisplaySkin`, `Game::draw_skins`, at each image): one the game poses itself, that is no actor of the world (a character being made, someone in a
+menu, a statue that turns its head), is drawn the same way, its cloth too. Its parts are objects the game put there and moves (`add_mirror_object`, `set_mirror_pose`), named `<id>/<part>`. Drawn by
+its parts alone it shows each joint: a neck over two bones is lit as two pieces. Its surface is its model's, or with `own_cells` that of its objects' cells as they are, repainted or cut. One whose
+shape or colours change is drawn by the surface it had until the new one is there, and never by its parts meanwhile; changed at each image, it shows those there was time to make, and the last. So keep
+its objects and replace their cells: objects taken out leave nothing to carry the old surface. Nothing of it is in a step, a save or the network.
+
 **From afar** (a cell under 0.6 pixel, `SkinOptions::least_px`) the rigid parts are drawn again. A part hurt or cut off gives its actor a surface of its
 own, made on a thread. A model new to the scene is drawn by its parts until its surface is made (about 60 ms on a
 thread), and the first skin of a game waits so for the lighting that knows them.

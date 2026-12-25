@@ -31,6 +31,16 @@ fn display_pose(
     (p.lerp(position, alpha), q.slerp(target, alpha))
 }
 
+/// One drawn by a skin: an actor of the world, or a figure of the game's own.
+struct Shown<'a> {
+    id: &'a str,
+    data: &'a std::sync::Arc<tp_scene::models::ModelData>,
+    parts: &'a [ObjectId],
+    cut: &'a [bool],
+    actor: Option<&'a tp_world::model_actors::ModelActor>,
+    own_cells: bool,
+}
+
 /// What the renderer was last given of a world.
 pub struct WorldSync {
     pub(crate) appearance: crate::appearance::Appearance,
@@ -49,6 +59,8 @@ pub struct WorldSync {
     sea_revision: u64,
     /// The actors whose model has a skin, as the renderer was last told them: their parts and the revision of each, those cut from their parent.
     skins: HashMap<String, (Vec<(ObjectId, u64)>, Vec<bool>, std::sync::Weak<tp_scene::models::ModelData>)>,
+    /// The game's own figures for the next image ([`Self::draw_skins`]).
+    figures: Vec<crate::DisplaySkin>,
     /// Their cloth's objects, the renderer's alone (the world has none): the actor's, the part that carries it, its corner from that part's (m).
     cloths: HashMap<String, (String, ObjectId, DVec3)>,
     /// Per-actor `(last_feet, last_time_s, last_splash_s)` for wading, running, and splashdown ripples/drops.
@@ -63,7 +75,7 @@ impl WorldSync {
         let particles = sync_water(ctx, renderer, world, &mut splashes, &mut actor_water, camera, aspect, true, true);
         let revisions = world.objects.iter().map(|(id, o)| (id, (o.name.clone(), o.revision))).collect();
         let sea_revision = world.sea_map_revision();
-        let mut me = Self { appearance: Default::default(), revisions, prev_poses: HashMap::new(), softs: Default::default(), splashes, particles, given: Vec::new(), sea_revision, skins: HashMap::new(), cloths: HashMap::new(), actor_water };
+        let mut me = Self { appearance: Default::default(), revisions, prev_poses: HashMap::new(), softs: Default::default(), splashes, particles, given: Vec::new(), sea_revision, skins: HashMap::new(), figures: Vec::new(), cloths: HashMap::new(), actor_water };
         me.sync_skins(world, renderer);
         me
     }
@@ -187,15 +199,26 @@ impl WorldSync {
         renderer.skins.time = Some(world.time_s + (alpha - 1.0) * tp_world::FIXED_DT);
     }
 
-    /// The actors drawn by a skin: told once, again when a part of theirs is hurt or cut off (their poses are their parts', above).
+    /// The figures of the game's own drawn by their skins with the world's actors from the next image on ([`Self::objects_at`] after it): `give` puts them all in an empty list, at
+    /// each image. The world has none of them.
+    pub fn draw_skins(&mut self, give: impl FnOnce(&mut Vec<crate::DisplaySkin>)) {
+        self.figures.clear();
+        give(&mut self.figures);
+    }
+
+    /// The actors and the game's figures drawn by a skin: told once, again when a part of theirs is hurt or cut off (their poses are their parts', above).
     fn sync_skins(&mut self, world: &VoxelWorld, renderer: &mut VoxelRenderer) {
         let actors = &world.model_actors;
-        let drawn = |a: &tp_world::model_actors::ModelActor| a.data.skin.is_some() || !a.data.garments.is_empty();
-        if self.skins.is_empty() && !actors.list.iter().any(drawn) {
+        let has = |data: &tp_scene::models::ModelData| data.skin.is_some() || !data.garments.is_empty();
+        let drawn = |a: &tp_world::model_actors::ModelActor| has(&a.data);
+        if self.skins.is_empty() && !actors.list.iter().any(drawn) && self.figures.is_empty() {
             return;
         }
+        // (one whose id is an actor's is not drawn beside it, nor one that lacks an object: given back to its parts)
+        let mut figures = std::mem::take(&mut self.figures);
+        figures.retain(|f| has(&f.data) && f.parts.len() == f.data.parts.len() && actors.index_of(&f.id).is_none() && f.parts.iter().all(|&o| world.objects.contains_key(o)));
         let before = self.skins.len();
-        let visible = |id: &str| actors.index_of(id).is_some_and(|k| drawn(&actors.list[k]));
+        let visible = |id: &str| actors.index_of(id).is_some_and(|k| drawn(&actors.list[k])) || figures.iter().any(|f| f.id == id);
         self.skins.retain(|id, _| visible(id));
         if self.skins.len() != before {
             renderer.skins.retain(visible);
@@ -207,14 +230,16 @@ impl WorldSync {
                 there
             });
         }
-        for a in actors.list.iter().filter(|a| drawn(a)) {
+        let shown = actors.list.iter().filter(|a| drawn(a)).map(|a| Shown { id: &a.id, data: &a.data, parts: &a.parts, cut: &a.cut, actor: Some(a), own_cells: false });
+        let given = figures.iter().map(|f| Shown { id: &f.id, data: &f.data, parts: &f.parts, cut: &[], actor: None, own_cells: f.own_cells });
+        for a in shown.chain(given) {
             let objects: Option<Vec<_>> = a.parts.iter().map(|&o| world.objects.get(o)).collect();
             let Some(objects) = objects else { continue };
             let now: Vec<(ObjectId, u64)> = a.parts.iter().zip(&objects).map(|(id, o)| (*id, o.revision)).collect();
             // Replacing a model can keep every bone, object and revision, yet change a visual layer.
-            let previous = self.skins.get(&a.id);
-            let replaced = previous.is_none_or(|(_, _, data)| data.as_ptr() != std::sync::Arc::as_ptr(&a.data));
-            if !replaced && previous.is_some_and(|(r, cut, _)| *r == now && *cut == a.cut)
+            let previous = self.skins.get(a.id);
+            let replaced = previous.is_none_or(|(_, _, data)| data.as_ptr() != std::sync::Arc::as_ptr(a.data));
+            if !replaced && previous.is_some_and(|(r, cut, _)| *r == now && cut == a.cut)
                 && !a.parts.iter().any(|&id| self.appearance.changed(id))
             {
                 continue;
@@ -236,7 +261,7 @@ impl WorldSync {
                     let lo = a.data.parts[g.pin].lo;
                     let corner = DVec3::new((g.cells.lo[0] - lo[0]) as f64, (g.cells.lo[1] - lo[1]) as f64, (g.cells.lo[2] - lo[2]) as f64) * 0.01;
                     renderer.upsert_object_volume(name.clone(), v, (pin.position + pin.rotation * corner).to_array(), pin.rotation.to_array(), None);
-                    self.cloths.insert(name.clone(), (a.id.clone(), a.parts[g.pin], corner));
+                    self.cloths.insert(name.clone(), (a.id.to_string(), a.parts[g.pin], corner));
                 }
                 garments.push(name);
             }
@@ -248,17 +273,19 @@ impl WorldSync {
                 its
             });
             let volumes = a.parts.iter().zip(&objects).map(|(&id, o)| self.appearance.volume(id, &o.volume));
-            let hurt = volumes.clone().enumerate().any(|(k, v)| a.part_changed(k, v));
+            let hurt = a.actor.map_or(a.own_cells, |x| volumes.clone().enumerate().any(|(k, v)| x.part_changed(k, v)));
             renderer.set_skin(tp_render::SkinActor {
-                id: a.id.clone(),
-                data: std::sync::Arc::clone(&a.data),
+                id: a.id.to_string(),
+                data: std::sync::Arc::clone(a.data),
                 parts: objects.iter().map(|o| o.name.clone()).collect(),
                 garments,
                 hurt: hurt.then(|| volumes.cloned().collect()),
-                cut: a.cut.clone(),
+                cut: a.cut.to_vec(),
+                whole_only: a.actor.is_none(),
             });
-            self.skins.insert(a.id.clone(), (now, a.cut.clone(), std::sync::Arc::downgrade(&a.data)));
+            self.skins.insert(a.id.to_string(), (now, a.cut.to_vec(), std::sync::Arc::downgrade(a.data)));
         }
+        self.figures = figures;
     }
 
     /// The water's and lava's changed tiles (a bounded number a frame: a river changes hundreds at every step), the weather, the effects,

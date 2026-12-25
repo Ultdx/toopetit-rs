@@ -225,3 +225,94 @@ fn a_scene_without_skins_has_nothing_of_them() {
     assert_eq!((skins.count(), skins.unseen.len(), p.renderer.objects.unseen_nodes), ((0, 0), 0, 0));
     assert!(skins.shadows().is_none() && p.renderer.objects.skin_shadowed.is_empty());
 }
+
+/// A figure the game poses itself (`Game::draw_skins`): the picture of the same model in the same pose as an actor; repainted or of another shape, in no image without its surface;
+/// given no more, nothing of it left.
+#[test]
+fn a_figure_of_the_game_is_drawn_as_an_actor_is() {
+    let mut scene: serde_json::Value = serde_json::from_str(&scenes().read_text("test-cloth.json").unwrap()).unwrap();
+    scene["actors"].as_array_mut().unwrap().retain(|a| a["id"] == "crouched");
+    let look = Camera::look_at([0.6, 0.9, 2.6], [0.0, 0.6, 0.0], 45.0);
+    let actors = load_scene("one-more", &OneMore(scene.to_string())).expect("load scene");
+    // (the same, its actor behind the eye: a world that knows its model, and shows nobody)
+    scene["actors"][0]["position"][2] = json!(60.0);
+    let empty = load_scene("one-more", &OneMore(scene.to_string())).expect("load scene");
+    let Some(mut p) = Play::of(&actors, Some(look.clone())) else { return };
+    p.renderer.options.skins.cloth = false;
+    p.images(40, false);
+    let actor = p.images(2, true);
+    let Some(mut q) = Play::of(&empty, Some(look)) else { return };
+    q.renderer.options.skins.cloth = false;
+    let nobody = q.images(8, true);
+    assert!(differ(&actor, &nobody) > 2_000);
+
+    let crouched = |w: &tp_world::VoxelWorld| w.model_actors.list.iter().find(|a| a.id == "crouched").map(|a| (a.data.clone(), a.parts.clone())).unwrap();
+    let ((data, its), (_, posed)) = (crouched(&q.world), crouched(&p.world));
+    let mut figure = tp_game::DisplaySkin { id: "shown".into(), data, parts: Vec::new(), own_cells: false };
+    for (k, (&own, &like)) in its.iter().zip(&posed).enumerate() {
+        let (volume, at) = ((*q.world.objects[own].volume).clone(), &p.world.objects[like]);
+        let name = format!("shown/{}", figure.data.parts[k].name);
+        figure.parts.push(q.world.add_mirror_object(name, tp_world::Mode::Kinematic, volume, at.position, at.rotation));
+    }
+    // (its surface on its way: its parts meanwhile, its first images only)
+    let until_ready = |q: &mut Play, figure: &tp_game::DisplaySkin, kept: bool| {
+        for image in 0..400 {
+            q.sync.draw_skins(|out| out.push(figure.clone()));
+            q.images(1, true);
+            let drawn = q.renderer.skins.drawn("shown") && q.renderer.skins.unseen.contains("shown/hips");
+            assert!(drawn || !kept, "image {image}: drawn by its parts");
+            if drawn && q.renderer.skins.ready() {
+                // (then the light and the shadows of what has just come, over some images)
+                return q.images(60, true);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("its surface never came");
+    };
+    let shown = until_ready(&mut q, &figure, false);
+    assert!(differ(&actor, &shown) < 60, "{} pixels from the actor's", differ(&actor, &shown));
+
+    // Repainted: its cells as they are now, and in no image its parts, nor its colours of before once the new ones are there.
+    let grey = q.world.palette.material_index("concrete").unwrap();
+    figure.own_cells = true;
+    for &id in &figure.parts {
+        let o = &mut q.world.objects[id];
+        let mut v = (*o.volume).clone();
+        let d = v.dims;
+        (0..d.x * d.y * d.z).map(|i| (i % d.x, i / d.x % d.y, i / (d.x * d.y))).for_each(|(x, y, z)| {
+            if v.get(x, y, z) != 0 {
+                v.set(x, y, z, grey);
+            }
+        });
+        v.paint = None;
+        o.volume = std::sync::Arc::new(v);
+        o.revision += 1;
+    }
+    let grey = until_ready(&mut q, &figure, true);
+    assert!(differ(&shown, &grey) > 1_000, "{} pixels of its colours", differ(&shown, &grey));
+
+    // Of another shape at every image (the same one made anew here): never drawn by its parts, and the last one drawn in the end.
+    for _ in 0..30 {
+        figure.data = std::sync::Arc::new((*figure.data).clone());
+        q.sync.draw_skins(|out| out.push(figure.clone()));
+        q.images(1, true);
+        assert!(q.renderer.skins.drawn("shown") && q.renderer.skins.unseen.contains("shown/hips"));
+    }
+    let last = until_ready(&mut q, &figure, true);
+    assert!(differ(&grey, &last) < 60, "{} pixels", differ(&grey, &last));
+
+    // A part whose object is gone: its parts drawn. Given no more: no skin, and nothing of it once its objects are gone.
+    let hand = q.world.objects[*figure.parts.last().unwrap()].name.clone();
+    q.world.remove_object(*figure.parts.last().unwrap());
+    q.sync.draw_skins(|out| out.push(figure.clone()));
+    q.images(2, true);
+    // (its world's own actor left alone)
+    let of_it = |q: &Play| q.renderer.skins.drawn("shown") || q.renderer.skins.count().0 != 1 || q.renderer.skins.unseen.iter().any(|p| p.starts_with("shown/"));
+    assert!(!of_it(&q), "{hand} gone");
+    q.sync.draw_skins(|_| ());
+    for &id in &figure.parts {
+        q.world.remove_object(id);
+    }
+    let after = q.images(8, true);
+    assert!(!of_it(&q) && differ(&nobody, &after) < 60, "{} pixels left of it", differ(&nobody, &after));
+}

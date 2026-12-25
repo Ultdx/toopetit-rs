@@ -70,6 +70,42 @@ pub struct SkinActor {
     pub hurt: Option<Vec<Arc<SparseVolume>>>,
     /// The parts cut from their parent.
     pub cut: Vec<bool>,
+    /// Drawn by the surface it had until the one of its cells is there, never by its model's meanwhile: a figure whose shape and colours change as one looks at it.
+    pub whole_only: bool,
+}
+
+impl SkinActor {
+    /// Whose surface it is drawn by: its model's, or one of these very cells.
+    fn made_of(&self) -> MadeOf {
+        MadeOf { data: Arc::clone(&self.data), cells: self.hurt.clone().filter(|_| self.whole_only) }
+    }
+}
+
+/// What a surface was made of, held for as long as it is known by it (another one made at the same address would have its surface).
+#[derive(Clone)]
+struct MadeOf {
+    data: Arc<ModelData>,
+    cells: Option<Vec<Arc<SparseVolume>>>,
+}
+
+impl PartialEq for MadeOf {
+    fn eq(&self, o: &Self) -> bool {
+        let same = |a: &[Arc<SparseVolume>], b: &[Arc<SparseVolume>]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| Arc::ptr_eq(a, b));
+        Arc::ptr_eq(&self.data, &o.data) && match (&self.cells, &o.cells) {
+            (None, None) => true,
+            (Some(a), Some(b)) => same(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for MadeOf {}
+
+impl std::hash::Hash for MadeOf {
+    fn hash<H: std::hash::Hasher>(&self, to: &mut H) {
+        (Arc::as_ptr(&self.data) as usize).hash(to);
+        self.cells.iter().flatten().for_each(|v| (Arc::as_ptr(v) as usize).hash(to));
+    }
 }
 
 /// A surface on the GPU.
@@ -84,6 +120,7 @@ struct Mesh {
 struct Actor {
     id: String,
     data: Arc<ModelData>,
+    of: MadeOf,
     parts: Vec<String>,
     /// Where each part was found among the drawn objects at the last image.
     at: Vec<usize>,
@@ -170,9 +207,9 @@ pub struct SkinsGpu {
     /// Two triangles a face, as many as the largest surface has.
     quads: wgpu::Buffer,
     quads_for: u32,
-    models: FxHashMap<usize, (Option<Arc<Mesh>>, Vec<Arc<ClothModel>>)>,
+    models: FxHashMap<MadeOf, (Option<Arc<Mesh>>, Vec<Arc<ClothModel>>)>,
     /// Those whose surfaces are being made on a thread.
-    making: FxHashMap<usize, Arc<Mutex<Option<Made>>>>,
+    making: FxHashMap<MadeOf, Arc<Mutex<Option<Made>>>>,
     cloth_pipes: ClothPipes,
     actors: Vec<Actor>,
     /// Those told since the last image.
@@ -270,7 +307,9 @@ impl SkinsGpu {
 
     /// An actor of a model with a skin, new or changed (a part hurt, cut off): drawn so from the next image on.
     pub fn set(&mut self, actor: SkinActor) {
-        self.told.retain(|a| a.id != actor.id);
+        // (the one whose surface is being made is drawn first: a figure that changes at each image would be seen as it was until it stops)
+        let making = &self.making;
+        self.told.retain(|a| a.id != actor.id || a.whole_only && making.contains_key(&a.made_of()));
         self.told.push(actor);
     }
 
@@ -283,11 +322,14 @@ impl SkinsGpu {
         let entries = actor.data.drawn_cells(palette);
         let smooth: Vec<bool> = (0..=255u8).map(|m| lit > 0 || lit == 0 && palette.material(m).is_some_and(|x| x.smooth == Some(true))).collect();
         // Its model's, the same for all who are made of it.
-        let key = Arc::as_ptr(&actor.data) as usize;
+        let key = actor.made_of();
+        // (a part's cells as its object's are drawn: of a palette of its own, its colours)
+        let drawn = |v: &Arc<SparseVolume>| tp_voxel::painted(v, palette).map_or_else(|| Arc::clone(v), |p| Arc::new(p.1));
         if !self.models.contains_key(&key) {
             let work = {
-                let (data, smooth) = (Arc::clone(&actor.data), smooth.clone());
-                move || Made::of(&data, &entries, &smooth)
+                let (data, smooth, cells) = (Arc::clone(&actor.data), smooth.clone(), key.cells.clone());
+                let cells: Option<Vec<_>> = cells.filter(|_| !self.making.contains_key(&key)).map(|c| c.iter().map(drawn).collect());
+                move || Made::of(&data, &entries, cells.as_deref(), &smooth)
             };
             let made = match self.making.get(&key) {
                 Some(reply) => match reply.lock().ok().and_then(|mut r| r.take()) {
@@ -304,13 +346,13 @@ impl SkinsGpu {
             };
             self.making.remove(&key);
             let cloth = made.cloth.into_iter().map(|(k, rest)| Arc::new(ClothModel::new(device, &actor.data.garments[k], rest))).collect();
-            self.models.insert(key, (made.mesh.map(|m| Arc::new(upload(device, &m))), cloth));
+            self.models.insert(key.clone(), (made.mesh.map(|m| Arc::new(upload(device, &m))), cloth));
         }
         let (mesh, cloth) = self.models[&key].clone();
         if self.actors.iter().any(|a| a.id == actor.id && !Arc::ptr_eq(&a.data, &actor.data)) {
             self.actors.retain(|a| a.id != actor.id);
         }
-        let whole = actor.hurt.is_none() && !actor.cut.contains(&true);
+        let whole = (actor.hurt.is_none() || actor.whole_only) && !actor.cut.contains(&true);
         let at = match self.actors.iter().position(|a| a.id == actor.id) {
             Some(i) => {
                 let a = &mut self.actors[i];
@@ -320,6 +362,7 @@ impl SkinsGpu {
                 a.at = vec![0; actor.parts.len()];
                 a.group = groups(&actor.data, &actor.cut);
                 a.parts = actor.parts;
+                a.of = key;
                 i
             }
             None => {
@@ -333,6 +376,7 @@ impl SkinsGpu {
                 self.actors.push(Actor {
                     id: actor.id,
                     data: Arc::clone(&actor.data),
+                    of: key,
                     at: vec![0; actor.parts.len()],
                     group: groups(&actor.data, &actor.cut),
                     parts: actor.parts,
@@ -350,9 +394,7 @@ impl SkinsGpu {
             // (the surface it had, until its own is made: an image or two)
             let reply = Arc::new(Mutex::new(None));
             self.actors[at].coming = Some(Arc::clone(&reply));
-            // (its parts' cells as its objects' are drawn: of a palette of its own, its colours)
-            let drawn = |v: Arc<SparseVolume>| tp_voxel::painted(&v, palette).map_or(v, |p| Arc::new(p.1));
-            let hurt = actor.hurt.map(|h| h.into_iter().map(drawn).collect::<Vec<_>>());
+            let hurt = actor.hurt.map(|h| h.iter().map(drawn).collect::<Vec<_>>());
             let (data, cut) = (actor.data, actor.cut);
             aside(move || data.skin_cells().map(|cells| surface(&data, &cells, &entries, hurt.as_deref(), &cut, &smooth)).unwrap_or_default(), reply);
         }
@@ -363,7 +405,12 @@ impl SkinsGpu {
     pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
         self.told.retain(|a| keep(&a.id));
         self.actors.retain(|a| keep(&a.id));
-        let used: FxHashSet<usize> = self.actors.iter().map(|a| &a.data).chain(self.told.iter().map(|a| &a.data)).map(|d| Arc::as_ptr(d) as usize).collect();
+        self.forget_unused();
+    }
+
+    /// The surfaces of what nobody is made of any more.
+    fn forget_unused(&mut self) {
+        let used: FxHashSet<MadeOf> = self.actors.iter().map(|a| a.of.clone()).chain(self.told.iter().map(SkinActor::made_of)).collect();
         self.models.retain(|k, _| used.contains(k));
         self.making.retain(|k, _| used.contains(k));
     }
@@ -383,10 +430,20 @@ impl SkinsGpu {
         options: &SkinOptions,
         now: bool,
     ) {
-        for actor in std::mem::take(&mut self.told) {
+        let told = std::mem::take(&mut self.told);
+        let changed = !told.is_empty();
+        for actor in told {
+            // (one of the same figure before it, its surface being made)
+            if self.told.iter().any(|a| a.id == actor.id) {
+                self.told.push(actor);
+                continue;
+            }
             let lit = actor.parts.first().and_then(|p| entries.iter().find(|e| e.id == *p)).map_or(0, |e| e.smooth_mode);
             let wait = self.take(device, palette, actor, lit, now);
             self.told.extend(wait);
+        }
+        if changed {
+            self.forget_unused();
         }
         self.unseen.clone_from(&self.kept_out);
         // (a cell of 1 cm seen under `least_px` pixels)
@@ -734,10 +791,10 @@ struct Made {
 }
 
 impl Made {
-    fn of(data: &ModelData, entries: &[u8; 256], smooth: &[bool]) -> Self {
+    fn of(data: &ModelData, entries: &[u8; 256], own: Option<&[Arc<SparseVolume>]>, smooth: &[bool]) -> Self {
         let lit = |m: u8| smooth[m as usize];
         let cloth = data.garments.iter().enumerate().filter_map(|(k, g)| Some((k, tp_scene::models::cloth::rest(data, g, entries, &lit)?))).collect();
-        Self { mesh: data.skin_cells().map(|c| surface(data, &c, entries, None, &[], smooth)), cloth }
+        Self { mesh: data.skin_cells().map(|c| surface(data, &c, entries, own, &[], smooth)), cloth }
     }
 }
 

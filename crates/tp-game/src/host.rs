@@ -310,6 +310,8 @@ pub trait Game: 'static {
     /// world's debris. Neither the world, nor its count of debris, nor a save, nor the other players have any of them: each machine gives its
     /// own, a host's and a guest's alike.
     fn draw_particles(&mut self, _world: &VoxelWorld, _out: &mut Vec<crate::DustParticle>) {}
+    /// Each frame, with the particles: the figures the game shows and poses itself, put in an empty list, each drawn by its model's skin. See [`crate::DisplaySkin`].
+    fn draw_skins(&mut self, _world: &VoxelWorld, _out: &mut Vec<crate::DisplaySkin>) {}
     /// What happened in the world since the last frame.
     fn on_event(&mut self, _cx: &mut GameContext, _event: &GameEvent) {}
     /// A session asked for while one runs ([`GameContext::play`]) could not start (the server does not answer, refuses this player, plays
@@ -1166,6 +1168,7 @@ impl Running {
             self.renderer.tree_lod.draw_terrain_cells(cells);
         }
         self.sync.draw_particles(&self.gpu.ctx, &mut self.renderer, |out| self.game.draw_particles(world, out));
+        self.sync.draw_skins(|out| self.game.draw_skins(world, out));
         self.sync.objects_at(&mut self.world, &mut self.renderer, alpha);
         self.sync.terrain(&mut self.world, &mut self.renderer);
         self.renderer.options.time_of_day = self.hour.at(self.world.sun_hour, dt);
