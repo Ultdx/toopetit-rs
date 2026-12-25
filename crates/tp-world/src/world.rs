@@ -253,6 +253,8 @@ pub struct VoxelWorld {
     /// step that would have done it all took three frames' time. The pieces of ground a dig cuts off are looked for so too (`islands_beside.rs`). `false`: in the step after the
     /// cut, as the oracle.
     pub cuts_beside: bool,
+    /// The pieces of ground a dig cuts off are looked for beside the steps, and nothing else is: for a game whose felled trees must be shared out in the step of the blow.
+    pub ground_beside: bool,
     /// The voxels an island search explores at most in a regional object of a scene (`world.regionalIslands`, `regional.rs`).
     pub regional_islands: usize,
     pub loose_laid: u64,
@@ -372,7 +374,7 @@ pub struct VoxelWorld {
     pub(crate) cuts_shared: Vec<crate::cut_resting::Sharing>,
     /// The cuts worked out before their blow lands ([`Self::prepare_cuts`]).
     pub(crate) cuts_ahead: Vec<crate::cuts_ahead::Ahead>,
-    /// The terrain's islands looked for beside the steps (`cuts_beside`).
+    /// The terrain's islands looked for beside the steps (`ground_beside`).
     pub(crate) islands_beside: crate::islands_beside::IslandsBeside,
     next_vehicle_id: u32,
     /// The objects `place/v1` made (`placed-N`).
@@ -438,6 +440,7 @@ impl VoxelWorld {
             blast_loose: 0.0,
             least_piece: 0,
             cuts_beside: false,
+            ground_beside: false,
             regional_islands: crate::regional::REGIONAL_ISLANDS,
             loose_laid: 0,
             loose_lost: 0,

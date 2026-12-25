@@ -191,7 +191,7 @@ fn ground_cut_free_is_found_beside_the_steps() {
     }
     let left = |beside: bool, then: Then| -> Option<(u64, usize, u64)> {
         let mut w = world("test-river")?;
-        (w.granular_flow, w.cuts_beside) = (false, beside);
+        (w.granular_flow, w.ground_beside) = (false, beside);
         let grains = w.granular.grains.len();
         let (lo, hi) = cut_block(&mut w, -0.87, 0.55, 4);
         let o = w.terrain.origin;

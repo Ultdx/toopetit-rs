@@ -934,7 +934,7 @@ impl crate::world::VoxelWorld {
     pub(crate) fn terrain_islands(&mut self) {
         self.stats.islands_ms = 0.0;
         let taken = std::mem::take(&mut self.terrain_taken);
-        let beside = self.cuts_beside && !cfg!(target_arch = "wasm32");
+        let beside = (self.cuts_beside || self.ground_beside) && !cfg!(target_arch = "wasm32");
         if taken.is_empty() && self.islands_beside.is_quiet() {
             return;
         }

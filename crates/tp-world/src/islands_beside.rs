@@ -1,4 +1,4 @@
-//! The islands of the terrain looked for beside the steps (`VoxelWorld::cuts_beside`), on a copy of the columns, while a trench goes on being dug: 9 to 33 ms a step for
+//! The islands of the terrain looked for beside the steps (`VoxelWorld::ground_beside`, or `cuts_beside` with the trees), on a copy of the columns, while a trench goes on being dug: 9 to 33 ms a step for
 //! twenty steps, the search in each going through the same bricks again.
 //!
 //! What is taken meanwhile joins nothing: an island found stays one, unless some of it was dug, or something was laid between it and the ground (a block, grains that
