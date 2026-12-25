@@ -184,6 +184,56 @@ pub fn oracle_mass(v: &SparseVolume, palette: &tp_voxel::Palette) -> f64 {
     mass
 }
 
+/// A model's parts made of their cells, in its order, with their masses: worked out for its first actor, shared by the others. Made cell by cell again for each, one that appeared in the
+/// middle of a game cost its step tens of milliseconds.
+pub struct ModelParts {
+    data: Arc<ModelData>,
+    /// Its colours' entries in the world's palette and what each weighs, and whether it has a palette of its own: what the cells and the masses come from.
+    rows: [u8; 256],
+    densities: Vec<f64>,
+    painted: bool,
+    parts: Vec<(Arc<SparseVolume>, f64)>,
+    /// Which of them are glued to which (`gluedParts`).
+    glued: Arc<Vec<bool>>,
+}
+
+impl ModelParts {
+    fn colours(data: &ModelData, palette: &tp_voxel::Palette) -> Result<([u8; 256], Vec<f64>, bool), String> {
+        let rows = palette.model_entries(&data.id, &data.palette).map_err(|e| e.to_string())?;
+        let densities = rows[1..=data.palette.len().min(255)].iter().map(|&m| palette.material(m).map_or(0.0, |x| x.density)).collect();
+        Ok((rows, densities, palette.own_of(&data.id).is_some()))
+    }
+
+    pub fn of(data: &Arc<ModelData>, palette: &tp_voxel::Palette) -> Result<Self, String> {
+        let (rows, densities, painted) = Self::colours(data, palette)?;
+        let make = |k: usize| -> Result<(Arc<SparseVolume>, f64), String> {
+            let maker = ModelGenerator::from_palette(Arc::clone(data), Some(k), palette).map_err(|e| e.to_string())?;
+            let volume = SparseVolume::from_generator(IVec3::from_array(maker.dims()), &maker, None).painted_as(data.paint(Some(k), palette));
+            let mass = oracle_mass(&volume, palette);
+            Ok((Arc::new(volume), mass))
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let parts = {
+            use rayon::prelude::*;
+            (0..data.parts.len()).into_par_iter().map(make).collect::<Result<_, _>>()?
+        };
+        #[cfg(target_arch = "wasm32")]
+        let parts = (0..data.parts.len()).map(make).collect::<Result<_, _>>()?;
+        // (its skeleton and its clips out of their text too: kept with it)
+        let _ = skeleton_data(data);
+        Ok(Self { data: Arc::clone(data), rows, densities, painted, parts, glued: Self::glued_of(data) })
+    }
+
+    fn glued_of(data: &ModelData) -> Arc<Vec<bool>> {
+        Arc::new(glued_parts(data, ((RAGDOLL_GLUED[0] / data.cell + 0.5).floor() as i32).max(1)))
+    }
+
+    /// Whether they are those of `data` with the colours of now.
+    fn is_of(&self, data: &Arc<ModelData>, palette: &tp_voxel::Palette) -> bool {
+        Arc::ptr_eq(&self.data, data) && Self::colours(data, palette).is_ok_and(|(r, d, p)| r == self.rows && d == self.densities && p == self.painted)
+    }
+}
+
 // ---- ragdoll specs (phase 37)
 
 /// How one joint of an actor goes limp: its stops (± a number on each axis, or six numbers), its tone, a hinge's axis.
@@ -1327,6 +1377,8 @@ pub struct PartPick {
 /// The scene's actors made of models.
 pub struct ModelActors {
     pub list: Vec<ModelActor>,
+    /// By model, its parts as its next actors take them.
+    parts_made: FxHashMap<String, ModelParts>,
     /// Whether a walking actor walks on a body (true: the world's walker, its root that body's feet); false, its path walked straight
     /// at its pace, as the oracle's world without physics walks it (its tests).
     pub bodies: bool,
@@ -1369,6 +1421,7 @@ impl Default for ModelActors {
     fn default() -> Self {
         Self {
             list: Vec::new(),
+            parts_made: FxHashMap::default(),
             bodies: true,
             joints: Vec::new(),
             part_of: FxHashMap::default(),
@@ -1581,30 +1634,45 @@ impl ModelActors {
         if let Some(cap) = spec.get("capsule") {
             let _ = capsule_of(id, cap, 0.22)?;
         }
-        // Make each part with the exact same `actor_part_specs` + `ModelGenerator` used at scene load.
+        // Each part as a scene makes it (`actor_part_specs`, `ModelGenerator`): the cells of its model's, which all its actors share until one of theirs is written.
         let part_specs = actor_part_specs(&spec, model, &data)
             .map_err(|e| format!("Actor {id}: {e}"))?;
+        let model = model.to_string();
+        self.prepare(&model, w.palette).map_err(|e| format!("Actor {id}: {e}"))?;
         let mut parts = Vec::with_capacity(part_specs.len());
-        for (k, ps) in part_specs.into_iter().enumerate() {
-            let maker = ModelGenerator::from_palette(Arc::clone(&data), Some(k), w.palette)
-                .map_err(|e| format!("Actor {id}: {e}"))?;
-            let vol = SparseVolume::from_generator(IVec3::from_array(ps.dims.unwrap_or_else(|| maker.dims())), &maker, None).painted_as(data.paint(Some(k), w.palette));
+        for (ps, (volume, mass)) in part_specs.into_iter().zip(&self.parts_made[&model].parts) {
             let oid = w.objects.insert_with_key(|oid| {
-                let mut obj = VoxelObject::new(oid, ps.id, Mode::Kinematic, vol);
+                let mut obj = VoxelObject::new(oid, ps.id, Mode::Kinematic, Arc::clone(volume));
                 obj.position = DVec3::from_array(pos);
                 obj.rotation = DQuat::IDENTITY;
-                obj.mass = oracle_mass(&obj.volume, w.palette);
+                obj.mass = *mass;
                 obj
             });
             parts.push(oid);
         }
-        let model_ragdoll = self.model_ragdolls.get(model).cloned();
+        let model_ragdoll = self.model_ragdolls.get(&model).cloned();
         self.add(&spec, data, parts, model_ragdoll.as_ref(), tick, w.objects, w.physics, w.palette);
         self.extra_set(id.to_string(), spec.clone());
         if !quiet {
             self.spawned.push(spec);
         }
         Ok(1)
+    }
+
+    /// The parts of `model` made now, for its next actors (`actor-spawn/v1`) to appear without making them. Nothing to do when they are kept, of the same data and the same colours.
+    pub fn prepare(&mut self, model: &str, palette: &tp_voxel::Palette) -> Result<(), String> {
+        let data = self.model_data.get(model).ok_or_else(|| format!("unknown model {model}"))?;
+        if !self.parts_made.get(model).is_some_and(|p| p.is_of(data, palette)) {
+            let made = ModelParts::of(data, palette)?;
+            self.keep_parts(model, made);
+        }
+        Ok(())
+    }
+
+    /// `parts`, made elsewhere ([`ModelParts::of`], on any thread), kept for the next actors of `model`.
+    pub fn keep_parts(&mut self, model: &str, parts: ModelParts) {
+        self.glued.insert(Arc::as_ptr(&parts.data) as usize, Arc::clone(&parts.glued));
+        self.parts_made.insert(model.to_string(), parts);
     }
 
     /// `actor-remove/v1` (phase 37): remove an actor, animated or limp — its walking body, its joints (including stumps),
@@ -1943,15 +2011,17 @@ impl ModelActors {
         let glued = Arc::clone(
             self.glued
                 .entry(Arc::as_ptr(&data) as usize)
-                .or_insert_with(|| Arc::new(glued_parts(&data, ((RAGDOLL_GLUED[0] / data.cell + 0.5).floor() as i32).max(1)))),
+                .or_insert_with(|| ModelParts::glued_of(&data)),
         );
+        // (weighed already, those of its model as it was made)
+        let made = self.parts_made.get(&data.id).filter(|m| Arc::ptr_eq(&m.data, &data));
         for (k, &o) in parts.iter().enumerate() {
             if let Some(x) = objects.get_mut(o) {
                 if let Some(h) = x.body.take() {
                     physics.remove_body(h);
                 }
                 x.mode = Mode::Kinematic;
-                x.mass = oracle_mass(&x.volume, palette);
+                x.mass = made.and_then(|m| m.parts.get(k)).filter(|m| Arc::ptr_eq(&m.0, &x.volume)).map_or_else(|| oracle_mass(&x.volume, palette), |m| m.1);
                 // (an actor's part: the queries meet it only when their filter asks for actors, `o.actor`)
                 x.actor_id = Some(key);
             }

@@ -24,6 +24,13 @@ impl VoxelWorld {
         self.model_actors.model_data.contains_key(id)
     }
 
+    /// The parts of `model` made now, all its next actors sharing them (`actor-spawn/v1`): its first one, in the middle of a game, costs its step no more than the others. A game that makes its
+    /// world on another thread calls it there; one whose world runs makes them on any thread ([`crate::ModelParts::of`], with a copy of [`VoxelWorld::palette`]) and gives them to
+    /// [`crate::model_actors::ModelActors::keep_parts`].
+    pub fn prepare_model(&mut self, model: &str) -> Result<(), String> {
+        self.model_actors.prepare(model, &self.palette)
+    }
+
     /// Model `m` added to the world: its colours entries of its palette while they fit, else in a palette of their own; in one from the start when
     /// it asks for it, or when the scene's models have theirs (`tp_scene::models::own`). Refused whole, nothing changed, when its entries
     /// are wrong. `false` when the world knew it. After `true`, the renderer takes [`VoxelWorld::palette`].

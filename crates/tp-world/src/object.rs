@@ -136,13 +136,13 @@ pub fn piece_name(of: &str, id: ObjectId) -> String {
 }
 
 impl VoxelObject {
-    pub fn new(id: ObjectId, name: impl Into<String>, mode: Mode, volume: SparseVolume) -> Self {
+    pub fn new(id: ObjectId, name: impl Into<String>, mode: Mode, volume: impl Into<Arc<SparseVolume>>) -> Self {
         Self {
             id,
             name: name.into(),
             label: None,
             mode,
-            volume: Arc::new(volume),
+            volume: volume.into(),
             position: DVec3::ZERO,
             rotation: DQuat::IDENTITY,
             velocity: DVec3::ZERO,
