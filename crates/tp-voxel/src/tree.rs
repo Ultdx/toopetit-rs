@@ -720,6 +720,9 @@ pub struct BrickTree {
     pub tasks: Vec<(usize, u8, i32, i32, i32)>,
 }
 
+/// The nodes a tree takes more at a time within what was reserved for it.
+const TAKEN: usize = 4096;
+
 impl BrickTree {
     pub fn new(root_level: u8, grid: IVec3, origin: IVec3) -> Self {
         let cap = 1024usize;
@@ -768,6 +771,16 @@ impl BrickTree {
         self.kind.len()
     }
 
+    /// Room for `nodes` nodes, and for the packed cells of `bricks` of them: until they are more, no table of the tree is made again, twice as large, and all it holds moved there.
+    /// The memory is asked for, not written: a page of it is held once a node comes there, but for a byte an entry of the packed cells.
+    pub fn reserve(&mut self, nodes: usize, bricks: usize) {
+        for v in [&mut self.kind, &mut self.child, &mut self.parent, &mut self.level, &mut self.open] {
+            v.reserve_exact(nodes.saturating_sub(v.len()));
+        }
+        self.stamp.reserve_exact(nodes.saturating_sub(self.stamp.len()));
+        self.packed.reserve(bricks.saturating_sub(self.packed.len()));
+    }
+
     /// Allocate `n` consecutive node slots (reusing `free8` / `free1` for `n == 8` / `n == 1`).
     pub fn alloc(&mut self, n: usize) -> usize {
         if n == 8 {
@@ -783,7 +796,8 @@ impl BrickTree {
         if self.count + n > self.kind.len() {
             let mut new_cap = self.kind.len().max(1024);
             while self.count + n > new_cap {
-                new_cap *= 2;
+                let reserved = self.kind.capacity();
+                new_cap = if new_cap < reserved { (new_cap + TAKEN).min(reserved) } else { new_cap * 2 };
             }
             self.kind.resize(new_cap, 0);
             self.child.resize(new_cap, 0);

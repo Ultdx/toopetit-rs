@@ -1241,6 +1241,10 @@ impl Running {
                 self.frames.tell(n, v as f64);
             }
             self.frames.tell("room", self.renderer.tree_lod.rows_room.min(999_999) as f64);
+            // (the tables made again to grow, those of the loading in the first image)
+            for (name, holds) in self.renderer.tree_lod.take_grown() {
+                self.frames.tell(&format!("grew.{name}"), holds as f64);
+            }
             for (n, v) in [("x", shaken.eye[0]), ("y", shaken.eye[1]), ("z", shaken.eye[2]), ("yaw", shaken.yaw), ("pitch", shaken.pitch)] {
                 self.frames.tell(n, v);
             }

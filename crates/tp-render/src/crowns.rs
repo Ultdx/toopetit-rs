@@ -31,6 +31,15 @@ impl CrownMasks {
         }
     }
 
+    /// Room for `nodes` nodes ([`BrickTree::reserve`]).
+    pub fn reserve(&mut self, nodes: usize) {
+        if self.on {
+            self.mask.reserve_exact((nodes * 2).saturating_sub(self.mask.len()));
+            self.own.reserve_exact((nodes * 2).saturating_sub(self.own.len()));
+            self.gpu.reserve_exact((nodes * 4).saturating_sub(self.gpu.len()));
+        }
+    }
+
     /// The sub-blocks of node `id` with matter but its crowns; `None` when it holds none.
     fn without(&self, store: &BrickTree, id: usize) -> Option<[u32; 2]> {
         match store.kind[id] {

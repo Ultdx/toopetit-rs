@@ -1194,6 +1194,9 @@ pub struct RenderTreeLod {
     cell_room: usize,
 
     gpu_node_cap: usize,
+    /// What the tables that grow held at the most, and those that grew since they were told ([`Self::take_grown`]).
+    tables_seen: [usize; 6],
+    tables_grown: Vec<(&'static str, usize)>,
     gpu_roots_cap: usize,
 
     pub(crate) appearance: crate::terrain_edits::TerrainAppearance,
@@ -1369,6 +1372,8 @@ impl RenderTreeLod {
             rows_room: usize::MAX,
             cell_room: usize::MAX,
             gpu_node_cap: init_cap,
+            tables_seen: [0; 6],
+            tables_grown: Vec::new(),
             gpu_roots_cap: 4,
             appearance: Default::default(),
             tree_rows: FxHashMap::default(),
@@ -1472,6 +1477,7 @@ impl RenderTreeLod {
         self.gpu_normal_ids.clear();
         self.normal_groups.clear();
         self.edit_stats = (0, 0.0, 0, 0.0);
+        (self.tables_seen, self.tables_grown) = ([0; 6], Vec::new());
 
         if let Some(spec) = terrain_spec {
             let rt = TerrainRuntime::new(ctx, shaders, spec, seed, prefabs, palette, exclusions, carves, view_m)?;
@@ -3126,16 +3132,17 @@ impl RenderTreeLod {
         self.pack_sent();
 
         // 3. Grow CPU & GPU node/mask tables if store capacity expanded.
+        // (the card's twice as large each time, not reserved: they take no time to make, and are written whole again)
         let cap = self.store.capacity();
-        let grown = self.tree_table.len() < cap * 4;
-        if grown {
+        let grown = cap > self.gpu_node_cap;
+        if self.tree_table.len() < cap * 4 {
             self.tree_table.resize(cap * 4, 0);
             self.tree_mask.resize(cap * 2, 0);
             self.tree_own.resize(cap * 2, 0);
             self.tree_gpu_mask.resize(cap * 4, 0);
             self.node_coords_cpu.resize(cap * 4, -1);
-            self.ensure_gpu_buffers(device);
         }
+        self.ensure_gpu_buffers(device);
 
         // 4. Clear freed slots.
         if let Some(ref mut freed) = self.store.freed {
@@ -3365,6 +3372,43 @@ impl RenderTreeLod {
             }
             self.roots_dirty = false;
         }
+        for (seen, (name, holds)) in self.tables_seen.iter_mut().zip(tables(&self.store, self.terrain.as_ref(), &self.tree_rows, atlas)) {
+            if holds > *seen {
+                if *seen > 0 {
+                    self.tables_grown.push((name, holds));
+                }
+                *seen = holds;
+            }
+        }
+    }
+
+    /// The tables made larger since the last call, all they held moved in one image, and what each holds now: the tree's nodes, their places, their packed cells, their rows, the
+    /// atlas's layers and the megabytes of its cells. For a game's record of its frames (`TP_FRAMES`).
+    pub fn take_grown(&mut self) -> Vec<(&'static str, usize)> {
+        std::mem::take(&mut self.tables_grown)
+    }
+
+    /// The tables of the tree made, at a scene's load, for all that an atlas of `layers` lets it hold ([`ROWS_RESERVED`]): each was made again twice as large when the land had filled it,
+    /// and all it held moved: 5 to 13 ms of one image, a few times in the first minutes of a walk.
+    pub(crate) fn reserve(&mut self, layers: u32) {
+        // (a page of a browser has no such memory to spare: its tables double as they fill)
+        if cfg!(target_arch = "wasm32") {
+            return;
+        }
+        let Some(rt) = self.terrain.as_mut() else { return };
+        let most = (layers * crate::atlas::ATLAS_HEIGHT) as usize;
+        let rows = ROWS_RESERVED.into_iter().rev().find(|&r| most >= r).unwrap_or(most);
+        let nodes = rows * NODES_RESERVED[0] / NODES_RESERVED[1];
+        self.store.reserve(nodes, rows);
+        rt.node_coords.reserve(nodes.saturating_sub(rt.node_coords.len()));
+        self.tree_rows.reserve(rows.saturating_sub(self.tree_rows.len()));
+        for v in [&mut self.tree_table, &mut self.node_coords_cpu] {
+            v.reserve_exact((nodes * 4).saturating_sub(v.len()));
+        }
+        for (v, n) in [(&mut self.tree_mask, 2), (&mut self.tree_own, 2), (&mut self.tree_gpu_mask, 4)] {
+            v.reserve_exact((nodes * n).saturating_sub(v.len()));
+        }
+        self.crowns.reserve(nodes);
     }
 
     /// The entries of the crowns drawn in fronds near the eye, by scatter rule (a scene's load, before its nodes are sent).
@@ -3526,6 +3570,23 @@ fn apply_generated_node(
     if !is_root {
         store.arrived.insert(id);
     }
+}
+
+/// The atlas's rows the tables of the tree are made for at a scene's load ([`RenderTreeLod::reserve`]): 96 layers, 74 MB of tables; 192 where the atlas may hold as many, 147 MB.
+const ROWS_RESERVED: [usize; 2] = [96 * 2048, 192 * 2048];
+/// And the nodes for these rows, 7 for 3: 1.8 to 2.1 were counted a row, and tables of a power of two hold no fewer for it.
+const NODES_RESERVED: [usize; 2] = [7, 3];
+
+/// What the tables that are made again to grow hold at the most ([`RenderTreeLod::take_grown`]).
+fn tables(store: &BrickTree, rt: Option<&TerrainRuntime>, rows: &FxHashMap<usize, u32>, atlas: &BrickAtlas) -> [(&'static str, usize); 6] {
+    [
+        ("nodes", store.kind.capacity()),
+        ("places", rt.map_or(0, |rt| rt.node_coords.capacity())),
+        ("packed", store.packed.capacity()),
+        ("rows", rows.capacity()),
+        ("layers", atlas.layers() as usize),
+        ("cells", atlas.data_bytes() >> 20),
+    ]
 }
 
 /// Parents whose children `submit_refresh` sends at once (the generator's cap of 512 nodes a frame).

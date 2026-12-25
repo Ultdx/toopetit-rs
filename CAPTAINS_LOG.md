@@ -8176,3 +8176,28 @@ those alone.
   each.
 - `what_waits_is_taken_in_the_order_it_came`: against a plain list over 30 000 calls, the same bricks are taken in the same order.
 - Its memory: 16 bytes a row of the atlas, 3 MB for 96 layers.
+
+## The tables of the terrain's tree are made at the load
+
+The arrays and the hash tables of the tree doubled when they were full: all they held was moved in one image, 5 to 13 ms of it, a few times in the first minutes of a walk whatever was done there. They
+are made at the scene's load now, for what the atlas may hold: 458 752 nodes up to 96 layers (74 MB; 88 with crowns drawn in fronds, by calculation), 917 504 where it may hold 192 (147 MB, by
+calculation). A host that sets no budget has 96 layers' worth. Most of it is promised, not taken: 1.2 MB is held after the load of `mountains`, the rest comes as the nodes do. In a browser they still
+grow.
+
+The card's own tables follow what the tree holds, as before. A table that is made again all the same is told in the frames' record, once, with the size it had to have (`grew.packed`, `grew.nodes`).
+
+What the nodes that arrive and their upload take in an image, the images where our thread did run at least 80 % of the time; the machine was compiling meanwhile:
+
+| | Longest (ms) before | now | 4 ms over the usual, before | now |
+|---|---|---|---|---|
+| `mountains`, an eye that goes 0.12 m an image, 3 000 images | 15.1, 14.4 | 8.8, 8.5 | 12, 8 | 2, 1 |
+| `test-landscape`, the same | 15.6, 16.9 | 9.6, 11.5 | 5, 9 | 1, 2 |
+| `test-rocks`, a slab cut out in 400 images | 15.9, 15.1 | 10.3, 10.6 | 8, 9 | 4, 9 |
+
+- "Before" is without the correction just above either. With it alone, over `mountains`: 16.1 and 17.0 ms, 5 images and 5.
+- Every image counted, those the machine took from us too, nothing can be told between them: 17 and 18 images over in `mountains` before, 9 and 19 now.
+- What is left: a layer more of the atlas (8 to 11 ms) while the eye moves, the edits' own nodes for the slab.
+- The land at the end is the same: with and without the reserve, none of the nodes both trees hold has other cells or another matter. 448 to 792 of 304 000, at the edge of what is fine, are in one of
+  the two alone; between two runs without it, 576.
+- `the_tables_of_the_tree_are_made_once`: 11 made again without the reserve, none with it. `reserved_tree`: a tree made for so many nodes moves nothing until it holds them.
+- The renderer's own tests pass (149, two at a time), those of `tp-voxel` and `tp-game`, and five that draw cut plants, craters and water.

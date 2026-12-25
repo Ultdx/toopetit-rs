@@ -1206,6 +1206,9 @@ impl VoxelRenderer {
         self.objects.crowns = raw_crowns;
         self.objects.crown_aliases.clone_from(&self.crowns);
         self.tree_lod.set_crowns(device, &self.crowns);
+        // (where no budget is given the atlas may hold twice as many layers, which few lands fill)
+        let layers = if self.options.atlas_most.is_some() { self.atlas.most_layers } else { self.atlas.most_layers.min(96) };
+        self.tree_lod.reserve(layers);
 
         mark("terrain tree reset", 0.5);
         // (the scene before's objects freed on a thread of their own: `ville`'s took 20 s on this one)
@@ -3499,6 +3502,40 @@ mod tests {
     }
     use crate::context::OffscreenTarget;
     use tp_scene::{FsAssetSource, load_scene};
+
+    /// As an eye goes into a land, the tables of the tree stay where the scene's load made them, whatever it holds more: made again twice as large, and all they held moved, each took
+    /// 5 to 13 ms of one image.
+    #[test]
+    fn the_tables_of_the_tree_are_made_once() {
+        let scenes = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
+        if !scenes.is_dir() {
+            return;
+        }
+        let Some(ctx) = GpuContext::for_tests() else { return };
+        let scene = load_scene("mountains", &FsAssetSource::new(scenes)).expect("load scene");
+        let target = OffscreenTarget::new(&ctx.device, 640, 360);
+        let mut r = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
+        let mut cam = r.load_scene(&ctx, &scene).expect("load_scene");
+        r.warm_up(&ctx, &cam, 640, 360, 4).expect("warm_up");
+        let _ = r.tree_lod.take_grown();
+        let began = r.tree_lod.store.capacity();
+        let (mut grown, mut most) = (Vec::new(), 0);
+        for i in 0..600 {
+            cam.eye[0] += 0.4;
+            cam.eye[1] = r.tree_lod.terrain.as_ref().unwrap().surface_at(cam.eye[0], cam.eye[2]).expect("its ground") + 1.7;
+            let before = r.tree_lod.store.capacity();
+            r.render_frame(&ctx, &cam, &target.view, 640, 360, i as f32 / 60.0).expect("render_frame");
+            let _ = ctx.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+            most = most.max(r.tree_lod.store.capacity() - before);
+            grown.extend(r.tree_lod.take_grown().into_iter().filter(|g| ["nodes", "places", "packed", "rows"].contains(&g.0)));
+            if r.tree_lod.store.count > began + 40_000 {
+                break;
+            }
+        }
+        println!("{began} nodes held at first, {} at last, {} there; {most} more at once at the most; made again: {grown:?}", r.tree_lod.store.capacity(), r.tree_lod.store.count);
+        assert!(r.tree_lod.store.count > began + 40_000, "the tree did not grow enough to tell");
+        assert!(grown.is_empty() && most <= 8192, "{grown:?}, {most} nodes at once");
+    }
 
     /// The world's weather events taken by the renderer (`sync_weather`): a scene without weather gets one when an event with
     /// lightning arrives, and the flashes it draws frame after frame are those the world's weather simulates (the same times, places
