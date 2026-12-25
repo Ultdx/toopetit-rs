@@ -106,7 +106,8 @@ impl ParticlePassGpu {
                 })],
                 compilation_options: Default::default(),
             }),
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+            // (without its depth written, a cube's last faces were seen through its first: of the two along an axis, the one turned away, lit as such, as often as not)
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: Some(wgpu::Face::Back), ..Default::default() },
             // (the oracle's `depthStencil(false)`: tested, not written)
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: wgpu::TextureFormat::Depth32Float,
@@ -152,7 +153,8 @@ impl ParticlePassGpu {
         for n in [[0.0f32, 1.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]] {
             let a = n.iter().position(|&v| v != 0.0).unwrap();
             let others: Vec<usize> = (0..3).filter(|&i| i != a).collect();
-            let (u, w) = (others[0], others[1]);
+            // (its corners turn as seen from outside: x and z the other way round than the two other pairs)
+            let (u, w) = if (n[a] > 0.0) == (a != 1) { (others[0], others[1]) } else { (others[1], others[0]) };
             for (s, t) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
                 let mut c = [0.0f32; 3];
                 c[a] = n[a] * 0.5;

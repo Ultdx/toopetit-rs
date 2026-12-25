@@ -1,4 +1,4 @@
-//! A flying cube is lit as an object of the same matter beside it: the sun, the sky, and the sun the ground sends back, which alone lights the face turned from it
+//! A flying cube is lit as an object of the same matter beside it: the sun on the face turned to it, the sky, and the sun the ground sends back
 //! (`TP_PICTURES=<folder>`: the pictures, kept).
 
 use std::path::Path;
@@ -29,23 +29,26 @@ fn a_flying_cube_is_lit_as_an_object_beside_it() {
     let Some(ctx) = GpuContext::for_tests() else { return };
     let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("test-materials.json")).unwrap()).unwrap();
-    // A pale ground, the sun from ahead: what one sees of the cubes is turned from it.
+    // A pale ground.
     v["palette"] = json!([
         { "id": "pale", "matter": "stone", "look": { "color": [0.9, 0.9, 0.86], "roughness": 0.95 } },
         { "id": "red", "matter": "stone", "look": { "color": [0.7, 0.08, 0.08], "roughness": 0.95 } }
     ]);
     v["terrain"]["material"] = json!("pale");
     (v["terrain"]["generator"]["params"]["surface"], v["terrain"]["generator"]["params"]["under"]) = (json!("pale"), json!("pale"));
-    v["environment"]["sun"] = json!([0.0, 0.7, -0.7]);
     let block = |id: &str, dims: [i32; 3], at: [f64; 3]| json!({ "id": id, "name": id, "mode": "STATIC", "generator": { "type": "solid" }, "material": "red", "dims": dims, "position": at });
     let target = OffscreenTarget::new(&ctx.device, W, H);
     let cam = Camera { eye: [0.0, 0.6, 1.2], yaw: 0.0, pitch: 0.0, fov_deg: 60.0 };
-    for (shaded, objects) in [
-        (false, vec![block("cube", [10; 3], [-0.35, 0.55, -0.05])]),
+    let cube = || block("cube", [10; 3], [-0.35, 0.55, -0.05]);
+    for (shaded, sun, objects) in [
+        // (the sun behind the eye, then ahead: the face one sees is turned to it, then from it)
+        ("sunlit", 0.7, vec![cube()]),
+        ("against", -0.7, vec![cube()]),
         // (under a roof 3 m wide: what light there is comes from the ground around)
-        (true, vec![block("cube", [10; 3], [-0.35, 0.55, -0.05]), block("roof", [300, 10, 300], [-1.5, 1.6, -1.5])]),
+        ("roofed", -0.7, vec![cube(), block("roof", [300, 10, 300], [-1.5, 1.6, -1.5])]),
     ] {
         v["objects"] = json!(objects);
+        v["environment"]["sun"] = json!([0.0, 0.7, sun]);
         let loaded = load_scene("one-more", &OneMore(FsAssetSource::new(dir), v.to_string())).unwrap();
         let mut renderer = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).unwrap();
         renderer.options.post.aa_mode = AaMode::None;
@@ -75,7 +78,7 @@ fn a_flying_cube_is_lit_as_an_object_beside_it() {
             sum
         };
         let (object, flying) = (mean(-40), mean(40));
-        eprintln!("shaded {shaded}: the object {object:.1?}, the flying cube {flying:.1?}");
+        eprintln!("{shaded}: the object {object:.1?}, the flying cube {flying:.1?}");
         assert!(object[0] > 2.0 * object[1], "the red of the object is looked at: {object:.1?}");
         // (levels of the image, whose curve halves a difference of light: within 15 % of light)
         assert!((flying[0] - object[0]).abs() < 0.08 * object[0] + 4.0, "the object {object:.1?}, the flying cube {flying:.1?}");
