@@ -7973,3 +7973,52 @@ machine, two runs: 100 columns made higher over displaced rock took 638 and 547 
 their first taken; those given back meanwhile are passed over there, and taken out of a line once they are more than what waits, a scene not drawn smooth never taking any.
 In one program, both ways side by side over 200 takes, the same rows at each: 604 µs an image with 44 000 waiting and 12 now, 154 and 8 with 10 000, 8.5 and 1.8 with 1 000 (medians of one run, other
 programs beside it).
+
+## A roof gives way within its step
+
+A roof that gives way asks of each of its cells what holds it, and each walked over the hollow to the far wall: up to 800 cells each way for limestone, most with nothing under them.
+
+- **What a walk found with nothing under it is kept for the step** (`hollows.rs`): the next cell's walk, which goes over the same ones, passes them at once. The supports found are the same: a test
+  compares the two over 400 rounds of cells written meanwhile.
+- **Matter replaced grows no column upwards** (`Replace` never fills air): a slanted cut whose box went over the relief had its columns made taller for nothing, 461 ms in one step.
+- **A small cut is not shared among threads** (`SHARED_CELLS`): waking them took longer than its cells.
+- **Static objects are read again once a step**, not at each command after one had changed one.
+
+## A piece at rest falls once what held it beside is gone
+
+A piece of rock wedged between two walls went to rest, and stayed in the air when a wall was cut later: only what was under it was looked at again. What touches it on its sides counts too now
+(`StaticCursor::around`), and for the pieces a save had put to rest (`a_piece_falls_once_what_held_it_beside_is_gone`).
+A beam whose post is cut away still stays leaning on its other end: letting it turn about that end made it rock for more than ten seconds, so that was taken out again.
+
+## A character's skin keeps its parts as an object goes
+
+An object emptied gives its place in the list to the last one, within an image too. When that one was a part of a character, its skin was bent for that image from a place at the eye: an arm drawn out to
+it. The parts are found again as they are drawn, and one whose object is gone follows its nearest (`a_skin_keeps_its_parts_as_an_object_goes`).
+
+## The shore's foam alike in the five water shaders
+
+The foam on wet ground had been corrected in the sea's shader alone. A test holds the five together (`surface_optics_are_shared_across_the_five_passes`).
+
+## A low ceiling hangs from the rock over it
+
+What holds a cell over a hollow was looked for in its own layer alone. Where two vaults cross, or a low room meets a higher one, that layer ends at the other's air: the lower ceiling came down, although
+the rock over it held. It is looked for in the layer that goes on over both, up to a ledge's depth (`overhang`: 96 cells for limestone); a thicker mass still falls, and so does the middle of too wide a
+room. A game's rule (`Relaxation::hangs`), as the one that looks across; the oracle's own is off.
+Two vaulted galleries that cross (`tests/roofs.rs`), limestone with no fissure in it, cells come down without the rule and with it, one run on a loaded machine:
+
+| Crossing | Without | With |
+|---|---:|---:|
+| 0 degrees | 6,584 | 0 |
+| 10 degrees | 28,304 | 0 |
+| 25 degrees | 41,020 | 0 |
+| 45 degrees | 4,676 | 0 |
+
+A stair of galleries and a bend keep their ceilings there without the rule as well.
+
+## What a roof's check looks at is counted
+
+The flow's budget counted a check the same whether it looked at ten cells or at thousands. Sixteen cells looked at count as a check now (`LOOKED_A_CHECK`): over the crossings of two vaults, 8,300 to
+9,500 cells are looked at in the longest step, and the galleries hold.
+
+Left to do: one check is not cut short. A roof too wide that does come down still looks at up to 6.0 million cells in one step, for the 16,000 cells it takes down: 2 to 11 s on the loaded machine of the
+tests.
