@@ -173,3 +173,30 @@ fn a_walker_in_a_block_of_stone_walks_out() {
         assert!(gone > 3.5 && apart < 0.05 && out.grounded && free.grounded, "towards {:.1?}: at {:.2} from {floor:.2}, {:.2} without the block", way(k), out.position, free.position);
     }
 }
+
+/// One left in a room under a roof of a metre, or of three, comes back on its floor; one whose place is no more to stand at, on the ground there is over it.
+#[test]
+fn one_left_in_a_low_room_comes_back_in_it() {
+    let mut w = VoxelWorld::from_loaded_scene(&load_scene("test-materials", &FsAssetSource::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"))).unwrap());
+    w.terrain.active_radius_cols = 8;
+    let stone = w.palette.material_index("limestone").unwrap();
+    for (x, roof) in [(10.3, 1.0), (20.3, 3.0)] {
+        let feet = DVec3::new(x, 0.01, 10.3);
+        w.terrain.preload_around(feet, 0, 400);
+        let cells = |w: &mut VoxelWorld, half: f64, top: f64, op: ModifyOp| {
+            let shape = ModifyShape::Box { min: [feet.x - half, 0.0, feet.z - half], max: [feet.x + half, top, feet.z + half] };
+            let made = w.apply_command(Command::ModifyVolume { shape, op, material: stone, only_materials: None, undo: UndoMode::None, targets: None });
+            assert!(matches!(made, CommandOutcome::Modify(r) if r.cells_changed > 5_000_000));
+        };
+        cells(&mut w, 1.4, 2.2 + roof, ModifyOp::Add);
+        cells(&mut w, 0.9, 2.2, ModifyOp::Remove);
+        w.refresh_statics();
+        let back = w.spawn_place(feet, 0.8, 4.0);
+        assert!(back.is_some_and(|b| b.distance(feet) < 0.1), "left at {feet:.2} under {roof} m of stone, back at {back:.2?}");
+        // (its room filled since)
+        cells(&mut w, 0.9, 2.2, ModifyOp::Add);
+        w.refresh_statics();
+        let over = w.spawn_place(feet, 0.8, 4.0);
+        assert!(over.is_some_and(|b| b.y > 0.0 && (b - feet).with_y(0.0).length() < 4.1), "its room filled, back at {over:.2?}");
+    }
+}

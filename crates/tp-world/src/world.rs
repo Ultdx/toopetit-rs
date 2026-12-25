@@ -1728,7 +1728,8 @@ impl VoxelWorld {
     }
 
     /// A clear place for a character to stand near `near` (its feet): on the ground as it is now, dry, `apart` m at least from the
-    /// other actors, the nearest on rings 1.5 m apart up to `reach` m; its columns made if they are not there.
+    /// other actors, the nearest on rings 1.5 m apart up to `reach` m; its columns made if they are not there. At the height of `near` first: one left in a room comes back
+    /// in it, not on its roof.
     pub fn spawn_place(&mut self, near: DVec3, apart: f64, reach: f64) -> Option<DVec3> {
         use crate::world_queries::{SPAWN_DEFAULTS, SpawnOptions, WorldQueries};
         if !near.is_finite() {
@@ -1736,6 +1737,8 @@ impl VoxelWorld {
         }
         let terrain = self.terrain.gen_cfg.is_some() || self.terrain.flat_ground;
         let options = SpawnOptions { reach: 0.5, above: 4.0, below: 40.0, ..SPAWN_DEFAULTS };
+        // (looked for from 4 m above alone, it was on the roof of a low room, and nowhere under a thick one)
+        let level = SpawnOptions { above: 0.6, below: 1.0, ..options };
         let others: Vec<DVec3> = self.model_actors.list.iter().map(|a| DVec3::from_array(a.p)).collect();
         let mut r = 0.0;
         while r <= reach {
@@ -1752,14 +1755,16 @@ impl VoxelWorld {
                     }
                     self.refresh_statics();
                 }
-                let Ok(Some(feet)) = WorldQueries::new(self).find_spawn(at, &options) else { continue };
-                if others.iter().any(|o| (o.x - feet.x).hypot(o.z - feet.z) < apart && (o.y - feet.y).abs() < 2.0) {
-                    continue;
+                for o in [&level, &options] {
+                    let Ok(Some(feet)) = WorldQueries::new(self).find_spawn(at, o) else { continue };
+                    if others.iter().any(|o| (o.x - feet.x).hypot(o.z - feet.z) < apart && (o.y - feet.y).abs() < 2.0) {
+                        continue;
+                    }
+                    if self.water_level_at(feet.x, feet.z, Some(feet.y)).is_some_and(|l| l > feet.y + 0.9) {
+                        continue;
+                    }
+                    return Some(feet);
                 }
-                if self.water_level_at(feet.x, feet.z, Some(feet.y)).is_some_and(|l| l > feet.y + 0.9) {
-                    continue;
-                }
-                return Some(feet);
             }
             r += 1.5;
         }
