@@ -8257,6 +8257,8 @@ machine shared:
 | Before | 179 | 72 | 75 | 67 | 93 |
 | Now | 139 | 38 | 27 | 36 | 18 |
 
+- In a game, its save opened over such ground, two runs of each in turn, other programs running: the contacts of the steps over 5 ms take 1 812 and 1 960 ms in all before, 1 040 and 1 147 now; steps
+  over 33 ms, 30 and 34 before, 14 and 21 now. The longest body (17 000 cells): 136 and 132 ms at the first step, then 97, 90, 54 at the 11th; now 92 and 95, then 50, 36, 19.
 - Left: the first step, all of it read for the first time. A body whose ground is not there should wait for it rather than read what nobody made yet.
 - Two causes that were not: threads that wait for shared ones (tried, no gain), and ordinary heights read again (kept first, no gain in a game).
 - `VoxelContactStats` tells the longest body's ms and how long a thread waited (`longest_ms`, `waited_ms`).
