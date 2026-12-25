@@ -114,10 +114,15 @@ fn a_dressed_character_is_drawn_by_its_skin() {
     assert!(differ(&whole, &again) < 60, "{} pixels", differ(&whole, &again));
 
     // A forearm cut off: a surface of its own, still drawn. Each image meanwhile: no part of it drawn out to the eye, whose object is gone and whose surface is not made again yet.
-    // (beside the same moments of the same scene, its arm whole)
+    // (beside the same moments of the same scene, its arm whole: its cloth and its skin off and on again as here, for a cloth put back falls from where its body is)
     let Some(mut other) = Play::new("test-cloth", Some(Camera::look_at([0.6, 0.9, 2.6], [0.0, 0.6, 0.0], 45.0))) else { return };
     other.images(40, false);
-    (0..7).for_each(|_| drop(other.images(2, true)));
+    for (on, cloth, times) in [(true, true, 1), (true, false, 1), (false, false, 1), (true, true, 3)] {
+        (other.renderer.options.skins.on, other.renderer.options.skins.cloth) = (on, cloth);
+        (0..times).for_each(|_| drop(other.images(2, true)));
+    }
+    let still = other.images(2, true);
+    assert!(differ(&p.images(2, true), &still) < 60, "the two are not alike before the cut");
     p.act(json!({ "id": "crouched", "sever": "foreArmL" }));
     let mut most = 0;
     for image in 0..12 {
