@@ -8022,3 +8022,16 @@ The flow's budget counted a check the same whether it looked at ten cells or at 
 
 Left to do: one check is not cut short. A roof too wide that does come down still looks at up to 6.0 million cells in one step, for the 16,000 cells it takes down: 2 to 11 s on the loaded machine of the
 tests.
+
+## A plant told to leave stays in the image until what replaces it is there
+
+A scattered plant that is cut waits in the terrain's nodes for its pieces to be ready, and for the plants it touches, then leaves in one image. But no node was made with it from the moment it was told
+to: those made again for a plant gone before it, and those the eye asks finer as usual, took it out while nothing was drawn in its place. Those nodes wait now until it has left, as they are, for 2 s at
+the most (`STANDS`): neither made again, nor finer.
+
+- `a_plant_that_waits_to_leave_stays_in_the_nodes_made_again_meanwhile`: of a plant that waits for another, in the nodes of a third gone before it, what is left in the image at the least over 60 images.
+  Before 1 %, with the nodes made again alone held back 64 %, now 100 %; two runs of each, the same. At its end the one waited for never comes, and three images later nothing waits any more.
+- `cut_grove`, 73 plants at one blow: before, one plant in no image for 3 images in two runs of four; now none in two (nor in four with the nodes made again alone held back).
+- What is held back there, the eye still, two runs: 67 plants standing at the most, for 0.43 s; 28 nodes not made again meanwhile, one not refined; 12 µs an image to ask.
+
+Not covered: the finer nodes asked under a fresh crater (`submit_edit_children`), those of the edits far from the eye and those the snow makes again are still made without a plant that stands there.

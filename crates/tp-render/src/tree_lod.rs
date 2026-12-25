@@ -2567,7 +2567,12 @@ impl RenderTreeLod {
             let mut late: Vec<usize> = Vec::new();
             let mut asks: Vec<PlantsAsked> = Vec::new();
             let places_asked = &mut self.places_asked;
+            // (nor the nodes an object told to leave still stands in, finer once it has left: theirs would be made without it)
+            let standing = if warm_up_mode { Vec::new() } else { rt.standing(crate::unstamp::STANDS * self.together_s) };
             let mut ready = |rt: &mut TerrainRuntime, late: &mut Vec<usize>, id: usize, node: (u8, i32, i32, i32)| {
+                if rt.stands_in(&standing, node.0, [node.1, node.2, node.3]) {
+                    return false;
+                }
                 if !choose {
                     return true;
                 }
@@ -3510,13 +3515,17 @@ impl RenderTreeLod {
         if !rt.gpu_gen.can_submit() {
             return Ok(());
         }
-        let mut chosen: Vec<crate::unstamp::Refresh> = Vec::new();
+        // (an object told to leave is in no node made from now on, and what takes its place is drawn once it has left them: those it still stands in are made again after that.
+        // Made again before, for one gone earlier, the image had it nowhere)
+        let standing = rt.standing(crate::unstamp::STANDS * self.together_s);
+        let (mut chosen, mut held): (Vec<crate::unstamp::Refresh>, Vec<_>) = Default::default();
         while chosen.len() < REFRESH_PARENTS {
             let Some(r) = rt.refresh_queue.pop() else { break };
             if self.store.stamp.get(r.0) == Some(&r.1) && self.store.child[r.0] > 0 {
-                chosen.push(r);
+                if rt.stands_in(&standing, r.2, r.3) { held.push(r) } else { chosen.push(r) }
             }
         }
+        rt.refresh_queue.extend(held.into_iter().rev());
         if chosen.is_empty() {
             return Ok(());
         }

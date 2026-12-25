@@ -28,7 +28,7 @@ use tp_scene::scatter::instance_cell;
 use tp_voxel::{BRICK_CELLS, NodeContent, SparseVolume};
 
 use crate::objects::Stamped;
-use crate::tree_lod::{OCT, RenderTreeLod};
+use crate::tree_lod::{OCT, RenderTreeLod, TerrainRuntime};
 
 /// A parent whose children are made again: its node and stamp, its level and brick, its distance from the eye (in its cells).
 pub(crate) type Refresh = (usize, u32, u8, [i32; 3], f64);
@@ -60,6 +60,27 @@ impl Unstamping {
     fn level(&self) -> Option<u8> {
         self.asked.first().or_else(|| self.edited.as_ref()?.front()).map(|n| n.0)
     }
+
+    /// Whether the image has it in the terrain's nodes alone: what is drawn in its place waits for it to have left them. For `most` seconds: none holds its nodes
+    /// for good, whatever it waits for.
+    fn alone_there(&self, most: f32) -> bool {
+        self.replaced && self.edited.is_none() && self.told.elapsed().as_secs_f32() < most
+    }
+}
+
+impl TerrainRuntime {
+    /// The scattered objects told to leave that the image still has in these nodes alone, `most` seconds each.
+    pub(crate) fn standing(&self, most: f32) -> Vec<RegionInstance> {
+        self.unstamping.iter().filter(|u| u.alone_there(most)).map(|u| u.inst.clone()).collect()
+    }
+
+    /// Whether one of `standing` has matter in the children of node `(k, b)`.
+    pub(crate) fn stands_in(&mut self, standing: &[RegionInstance], k: u8, b: [i32; 3]) -> bool {
+        let cell = (1i64 << (k - 1)) as f64;
+        let lo = b.map(|v| (v as f64 * 32.0 - 1.0) * cell);
+        let hi = lo.map(|v| v + 34.0 * cell);
+        standing.iter().any(|s| (0..3).all(|a| s.lo[a] < hi[a] && s.hi[a] > lo[a]) && self.job.instance_touches(s, lo, hi))
+    }
 }
 
 /// The level-0 bricks the box of `inst` meets, from the first to past the last, one wider.
@@ -68,13 +89,15 @@ fn bricks_of(inst: &RegionInstance) -> ([i32; 3], [i32; 3]) {
 }
 
 /// The record of scattered object `o`, as the generator makes it.
-fn instance(rt: &mut crate::tree_lod::TerrainRuntime, o: &Stamped) -> RegionInstance {
+fn instance(rt: &mut TerrainRuntime, o: &Stamped) -> RegionInstance {
     let q = o.rotation;
     rt.job.instance_of(&o.id, o.rule, o.seed, o.column, o.position, DQuat::from_xyzw(q[0], q[1], q[2], q[3]), o.dims)
 }
 
 /// How long a scattered object that may leave waits at the most for those that share its nodes (seconds): [`RenderTreeLod::together_s`].
 pub(crate) const TOGETHER_S: f32 = 0.5;
+/// And how long the nodes it still stands in are kept for it at the most, in those times: neither made again nor finer meanwhile.
+pub(crate) const STANDS: f32 = 4.0;
 
 /// Whether the boxes of two objects meet, within a cell of the coarsest nodes that show one by the eye.
 fn meet(a: &RegionInstance, b: &RegionInstance) -> bool {
@@ -211,13 +234,15 @@ impl RenderTreeLod {
             if start.elapsed().as_secs_f64() * 1e3 > ms {
                 break;
             }
-            for i in group {
-                if self.may_leave(&list[i]) && (!waits || list[i].told.elapsed().as_secs_f32() > self.together_s) {
-                    let (lo, hi) = bricks_of(&list[i].inst);
-                    list[i].early = self.edit_queue.waits_within(lo, hi);
-                    list[i].edited = Some(self.leave_nodes(&list[i].inst, list[i].since));
-                    left = true;
-                }
+            let going: Vec<usize> = group.into_iter().filter(|&i| self.may_leave(&list[i]) && (!waits || list[i].told.elapsed().as_secs_f32() > self.together_s)).collect();
+            // (those they touch that stay a while: in no node made from now on, they are not to lose the ones they are in)
+            let stays = |(i, o): &(usize, &Unstamping)| o.alone_there(STANDS * self.together_s) && !going.contains(i) && going.iter().any(|&g| meet(&o.inst, &list[g].inst));
+            let staying: Vec<RegionInstance> = list.iter().enumerate().filter(stays).map(|(_, o)| o.inst.clone()).collect();
+            for i in going {
+                let (lo, hi) = bricks_of(&list[i].inst);
+                list[i].early = self.edit_queue.waits_within(lo, hi);
+                list[i].edited = Some(self.leave_nodes(&list[i].inst, list[i].since, &staying));
+                left = true;
             }
         }
         if left {
@@ -229,6 +254,8 @@ impl RenderTreeLod {
             // times as it has patches there)
             let level = list[i].level().unwrap_or(0);
             let last = level > 0 && list[i].asked.is_empty() && list.iter().any(|o| o.level().is_some_and(|l| l < level) && meet(&o.inst, &list[i].inst));
+            // (nor while one still stands there: they would be made without it)
+            let last = last || list[i].edited.is_some() && list.iter().any(|o| o.alone_there(STANDS * self.together_s) && meet(&o.inst, &list[i].inst));
             keep[i] = last || self.remake_level(&mut list[i], start, ms, truth);
         }
         let mut keep = keep.into_iter();
@@ -336,8 +363,9 @@ impl RenderTreeLod {
     }
 
     /// The resident nodes the matter of `inst` reaches: those nothing else fills emptied, the parents of the others queued to be made
-    /// again, but for those asked of the generator already after batch `since`, made without it then. Returns the edited ones, the finest first.
-    fn leave_nodes(&mut self, inst: &RegionInstance, since: u64) -> VecDeque<(u8, [i32; 3])> {
+    /// again, but for those asked of the generator already after batch `since`, made without it then. `staying`: those told to leave too that stay in them for now.
+    /// Returns the edited ones, the finest first.
+    fn leave_nodes(&mut self, inst: &RegionInstance, since: u64, staying: &[RegionInstance]) -> VecDeque<(u8, [i32; 3])> {
         let mut edited = Vec::new();
         let Some(rt) = self.terrain.as_mut() else { return edited.into() };
         let g = rt.origin;
@@ -347,7 +375,8 @@ impl RenderTreeLod {
         self.sun_dirty_boxes.push([lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]]);
 
         // (the objects whose box meets its own, and the edits under it)
-        let others = rt.job.instances_in_lod(inst.lo, inst.hi, 0, false);
+        let mut others = rt.job.instances_in_lod(inst.lo, inst.hi, 0, false);
+        others.extend(staying.iter().cloned());
         let (blo, bhi) = bricks_of(inst);
         let dug: Vec<[i32; 3]> = self.edits.level(0).filter(|b| (0..3).all(|a| b[a] >= blo[a] && b[a] < bhi[a])).copied().collect();
 
@@ -506,5 +535,131 @@ impl RenderTreeLod {
             }
         }
         self.store_edited(k, b, cells);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{GpuContext, OffscreenTarget, ShaderLibrary, VoxelRenderer};
+    use tp_scene::{FsAssetSource, load_scene};
+
+    /// Two plants told to leave that touch, as the nodes of one gone before them are made again: the first waits for the second, and is in the image all that time, in the nodes. They
+    /// were made without it, and it was in no image until it left: what is drawn in its place waited for that.
+    #[test]
+    fn a_plant_that_waits_to_leave_stays_in_the_nodes_made_again_meanwhile() {
+        let Some(ctx) = GpuContext::for_tests() else { return };
+        let target = OffscreenTarget::new(&ctx.device, 480, 270);
+        let mut r = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
+        let source = FsAssetSource::new(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes")));
+        let scene = load_scene("test-plants", &source).expect("load scene");
+        let mut cam = r.load_scene(&ctx, &scene).expect("renderer load_scene");
+        // (the eye by the foot of a pine, among what grows there)
+        let rt = r.tree_lod.terrain.as_mut().unwrap();
+        let origin = rt.origin;
+        let about = scene.description.camera.as_ref().expect("its camera").target;
+        let mid = [0, 1, 2].map(|a| (about[a] - origin[a]) * 100.0);
+        let pine = rt.job.instances_in_lod(mid.map(|v| v - 3000.0), mid.map(|v| v + 3000.0), 150, false).into_iter().find(|s| s.rule_index == 0).expect("a pine");
+        let e = [0.5 * (pine.lo[0] + pine.hi[0]) + 130.0, pine.lo[1] + 180.0, 0.5 * (pine.lo[2] + pine.hi[2]) + 170.0];
+        cam.eye = [0, 1, 2].map(|a| origin[a] + e[a] * 0.01);
+        r.warm_up(&ctx, &cam, target.width, target.height, 16).expect("warm_up");
+        let mut n = 0;
+        let mut image = |r: &mut VoxelRenderer| {
+            r.render_frame(&ctx, &cam, &target.view, target.width, target.height, n as f32 * 0.016).expect("render_frame");
+            let _ = ctx.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+            n += 1;
+        };
+
+        for _ in 0..40 {
+            image(&mut r);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let within = |a: &RegionInstance, b: &RegionInstance| (0..3).map(|k| (a.hi[k].min(b.hi[k]) - a.lo[k].max(b.lo[k])).max(0.0)).product::<f64>();
+        let rt = r.tree_lod.terrain.as_mut().unwrap();
+        let mut plants = rt.job.instances_in_lod(e.map(|v| v - 500.0), e.map(|v| v + 500.0), 20, false);
+        plants.retain(|s| within(s, s) < 5e6);
+        // (some cells of each that the image has: the points of the world where they are)
+        let cells: Vec<Vec<[f64; 3]>> = plants
+            .iter()
+            .map(|s| {
+                let v = r.tree_lod.terrain.as_mut().unwrap().job.variant_volume(s.rule_index, s.seed, false).unwrap();
+                let mut out = Vec::new();
+                let [x, y, z] = [0, 1, 2].map(|a| (s.lo[a].floor() as i32)..(s.hi[a].ceil() as i32));
+                for (k, (z, y, x)) in z.flat_map(|z| y.clone().map(move |y| (z, y))).flat_map(|(z, y)| x.clone().map(move |x| (z, y, x))).enumerate() {
+                    if k % 7 == 0 && instance_cell(&v, s, x, y, z) != 0 {
+                        let at = [0, 1, 2].map(|a| origin[a] + (f64::from([x, y, z][a]) + 0.5) * 0.01);
+                        out.extend(r.tree_lod.shown_at(at).filter(|c| c.1 != 0).map(|_| at));
+                    }
+                }
+                out
+            })
+            .collect();
+        let shown = |r: &VoxelRenderer, i: usize| cells[i].iter().filter(|p| r.tree_lod.shown_at(**p).is_some_and(|c| c.1 != 0)).count() as f64 / cells[i].len() as f64;
+        // (the one that waits and the one gone first, the most in one another; the one waited for, that touches it)
+        let many: Vec<usize> = (0..plants.len()).filter(|&i| cells[i].len() > 100).collect();
+        println!("{} plants within 5 m, {} of them with cells enough in the image", plants.len(), many.len());
+        let share = |&(a, b): &(usize, usize)| within(&plants[a], &plants[b]) / within(&plants[b], &plants[b]);
+        let third = |&(a, b): &(usize, usize)| (0..plants.len()).find(|&i| i != a && i != b && meet(&plants[i], &plants[b]));
+        let two = many.iter().flat_map(|&a| many.iter().map(move |&b| (a, b))).filter(|(a, b)| a != b);
+        let two = two.max_by(|a, b| third(a).is_some().cmp(&third(b).is_some()).then(share(a).total_cmp(&share(b)))).expect("two plants");
+        let ((gone, waits), late) = (two, third(&two).unwrap_or(two.1));
+        assert!(share(&two) > 0.1, "{:.2} of it in the other's box", share(&two));
+        println!("{} of {} cells looked at waits for {}, {} gone before it", plants[waits].id, cells[waits].len(), plants[late].id, plants[gone].id);
+
+        let told = |i: usize| {
+            let (s, q) = (&plants[i], plants[i].rotation);
+            Stamped { id: s.id.clone(), rule: s.rule_index, seed: s.seed, column: (s.col_x, s.col_z), position: s.position, rotation: [q.x, q.y, q.z, q.w], dims: s.dims }
+        };
+        r.tree_lod.together_s = 60.0;
+        assert!(r.tree_lod.unstamp(&told(gone)));
+        for _ in 0..600 {
+            r.tree_lod.pump_unstamps(1000.0, &|_, _, _| None);
+            if !r.tree_lod.stands(&plants[gone].id) {
+                break;
+            }
+            image(&mut r);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(!r.tree_lod.stands(&plants[gone].id) && r.tree_lod.terrain.as_ref().unwrap().refreshing(), "gone, the nodes it was in still to make again");
+        assert!(r.tree_lod.unstamp(&told(waits)) && (late == waits || r.tree_lod.unstamp(&told(late))));
+        // (as one whose volume is still being made)
+        let since = |r: &mut VoxelRenderer, n: u64| r.tree_lod.terrain.as_mut().unwrap().unstamping.iter_mut().filter(|u| u.inst.id == plants[late].id).for_each(|u| u.since = n);
+        since(&mut r, u64::MAX);
+        let mut least = 1.0f64;
+        for _ in 0..60 {
+            r.tree_lod.pump_unstamps(3.0, &|_, _, _| None);
+            image(&mut r);
+            assert!(r.tree_lod.stands(&plants[waits].id), "it waits");
+            least = least.min(shown(&r, waits));
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        println!("{:.0} % of it in the image at the least while it waits; {}", 100.0 * least, r.tree_lod.leaving());
+
+        // (the one waited for never comes: the other leaves without it, and what is to be made again where it stands does not wait for good)
+        r.tree_lod.together_s = 0.05;
+        let mut images = 0;
+        while r.tree_lod.terrain.as_ref().unwrap().refreshing() || r.tree_lod.stands(&plants[waits].id) {
+            r.tree_lod.pump_unstamps(3.0, &|_, _, _| None);
+            image(&mut r);
+            images += 1;
+            assert!(images < 600, "{}", r.tree_lod.leaving());
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(r.tree_lod.stands(&plants[late].id) && r.tree_lod.terrain.as_ref().unwrap().standing(STANDS * r.tree_lod.together_s).is_empty());
+        println!("{images} images later nothing waits for the one that never comes; {}", r.tree_lod.leaving());
+
+        // (then it leaves too)
+        since(&mut r, 0);
+        let mut images = 0;
+        while r.tree_lod.unstamps_waiting() > 0 {
+            r.tree_lod.pump_unstamps(3.0, &|_, _, _| None);
+            image(&mut r);
+            images += 1;
+            assert!(images < 600, "{}", r.tree_lod.leaving());
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        println!("the third out {images} images later; {:.0} % of its cells still have matter, another's", 100.0 * shown(&r, waits));
+        assert!(least > 0.99, "{:.0} % of it in the image", 100.0 * least);
+        assert!([gone, waits, late].iter().all(|&i| !r.tree_lod.stands(&plants[i].id)) && shown(&r, waits) < 0.5);
     }
 }
