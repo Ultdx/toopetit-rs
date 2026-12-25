@@ -210,6 +210,13 @@ impl BudgetState {
             } else {
                 self.resolution_steps = self.resolution_steps.saturating_sub(1);
             }
+        } else if self.detail_steps == 0 && self.resolution_steps > 0 {
+            // (a step of the resolution costs no more than its pixels: back as soon as they fit, where 70 % of the budget held a card at rest under it for good)
+            let now = self.resolution(b, best);
+            let next = BudgetState { resolution_steps: self.resolution_steps - 1, ..Self::default() }.resolution(b, best);
+            if gpu * f64::from(next / now).powi(2) < budget * 0.95 {
+                self.resolution_steps -= 1;
+            }
         }
     }
 
@@ -325,6 +332,22 @@ mod tests {
         // (off: as set)
         s.frame(&FrameBudget::default(), f, FrameLoad::gpu(30.0), 0.8, true);
         assert_eq!((s.resolution(&FrameBudget::default(), 0.8), s.detail_steps), (0.8, 0));
+    }
+
+    /// A card a little over 70 % of its budget at rest: the image comes back as far as its pixels fit, and stays there.
+    #[test]
+    fn the_resolution_comes_back_where_its_pixels_fit() {
+        let b = FrameBudget::app();
+        let (mut s, mut f) = (BudgetState { resolution_steps: 3, ..Default::default() }, 0u32);
+        // (10.2 ms at 85 %: all of it follows the pixels, the worst there is)
+        let mut steps = Vec::new();
+        for _ in 0..60 {
+            let r = f64::from(s.resolution(&b, 1.0));
+            run(&mut s, &b, &mut f, 30, FrameLoad::gpu(10.2 * (r / 0.85).powi(2)), 1.0);
+            steps.push(s.resolution_steps);
+        }
+        assert_eq!(steps[59], 1, "95 % of the resolution, 12.7 ms of 14.3: {steps:?}");
+        assert!(steps.windows(2).all(|w| w[1] <= w[0]), "without going to and fro: {steps:?}");
     }
 
     #[test]
