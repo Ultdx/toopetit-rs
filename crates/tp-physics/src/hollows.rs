@@ -4,8 +4,11 @@
 //! ones again. Those known to have nothing under them hold nobody up at any distance, and those with a little (what stays by the walls of a roof that comes down) nobody that asks
 //! for more: they are passed 64 at a time.
 //!
-//! The oracle's passes each start knowing nothing. A game's keep what the ones before read, for a second: a roof too wide for one pass is searched over several. What the grains
-//! write is told by [`Hollows::wrote`], what is written from outside by [`Hollows::forget`]; a body or an object that comes under a roof is seen once the second is over.
+//! What each column holds around these layers is kept too ([`Columns`]): a roof that hangs asks it in layer after layer.
+//!
+//! The oracle's passes each start knowing nothing. A game's keep what the ones before read: a roof too wide for one pass is searched over hundreds of them. What the grains write
+//! is told by [`Hollows::wrote`], what is written from outside by [`Hollows::forget`] and [`Hollows::forget_columns`]. A body or an object that comes under a roof tells nothing: every four seconds the columns with
+//! any over them are read anew.
 
 use glam::IVec3;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -18,8 +21,99 @@ const PART: i32 = 512;
 /// What a cell may have under it is known by these steps (cells): less than each.
 const STEPS: [i32; 6] = [1, 8, 16, 32, 64, 96];
 /// Passes what was read is kept for, and the parts kept at most (400 B each).
-const KEPT: u32 = 60;
+const KEPT: u32 = 120;
 const MOST_PARTS: usize = 1 << 14;
+/// The tiles of columns kept at most (2 KB each).
+const MOST_TILES: usize = 1 << 13;
+
+/// What is at a cell, and the cells of matter one after the other under it (as many as were asked for at the least, where it says as many).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Look {
+    Air,
+    /// Unknown, or another object's: it holds.
+    Unknown,
+    Matter(i32),
+}
+
+/// What a column holds around the layers looked at (cells over its tile's `at`): nothing from `air` up to `from`, matter from there to `to`. `deep`: there is more matter under
+/// `from`, how much was not asked.
+#[derive(Clone, Copy, Default)]
+struct Run {
+    known: bool,
+    deep: bool,
+    air: i16,
+    from: i16,
+    to: i16,
+}
+
+struct Tile {
+    at: i32,
+    runs: [Run; 256],
+}
+
+/// The columns of the roofs looked at, as last read.
+#[derive(Default)]
+pub(crate) struct Columns(FxHashMap<(Space, i32, i32), Box<Tile>>);
+
+impl Columns {
+    fn slot(x: i32, z: i32) -> usize {
+        ((x & 15) | (z & 15) << 4) as usize
+    }
+
+    /// What is known of cell (x, y, z), `needs` cells under it asked for.
+    pub fn known(&self, s: Space, x: i32, y: i32, z: i32, needs: i32) -> Option<Look> {
+        let t = self.0.get(&(s, x >> 4, z >> 4))?;
+        let r = t.runs[Self::slot(x, z)];
+        let l = y - t.at;
+        if !r.known || l < i32::from(r.air) || l > i32::from(r.to).max(i32::from(r.from) - 1) {
+            return None;
+        }
+        let under = l - i32::from(r.from);
+        if under < 0 {
+            return Some(Look::Air);
+        }
+        (!r.deep || under >= needs).then_some(Look::Matter(under))
+    }
+
+    /// Cell (x, y, z) was read: nothing there nor in the `up` cells over it.
+    pub fn air(&mut self, s: Space, x: i32, y: i32, z: i32, up: i32) {
+        self.set(s, x, y, z, |_, l| Run { known: true, deep: false, air: l, from: l + up as i16 + 1, to: l + up as i16 });
+    }
+
+    /// Cell (x, y, z) was read: matter, over `under` more; `deep`: there may be more of it.
+    pub fn matter(&mut self, s: Space, x: i32, y: i32, z: i32, under: i32, deep: bool) {
+        self.set(s, x, y, z, |r, l| {
+            let from = l - under as i16;
+            // (what was known of the column goes on in it: the same run)
+            let same = r.known && from <= r.to.max(r.from - 1) + 1 && l >= r.from;
+            if !same {
+                return Run { known: true, deep, air: if deep { from } else { from - 1 }, from, to: l };
+            }
+            if deep && !r.deep {
+                return Run { to: r.to.max(l), ..r };
+            }
+            let lowest = from.min(r.from);
+            Run { known: true, deep: deep && r.deep, air: if !r.deep { r.air } else if deep { lowest } else { from - 1 }, from: if deep { lowest } else { from }, to: r.to.max(l) }
+        });
+    }
+
+    fn set(&mut self, s: Space, x: i32, y: i32, z: i32, run: impl FnOnce(Run, i16) -> Run) {
+        let t = self.0.entry((s, x >> 4, z >> 4)).or_insert_with(|| Box::new(Tile { at: y, runs: [Run::default(); 256] }));
+        // (a column of the world is far less high than this)
+        if (y - t.at).abs() < 16_000 {
+            let r = &mut t.runs[Self::slot(x, z)];
+            *r = run(*r, (y - t.at) as i16);
+        }
+    }
+
+    /// The cells `lo` to `hi` of a column were written: what is known around them is no more, what is over them or under them stays.
+    fn wrote(&mut self, s: Space, x: i32, z: i32, lo: i32, hi: i32) {
+        if let Some(t) = self.0.get_mut(&(s, x >> 4, z >> 4)) {
+            let r = &mut t.runs[Self::slot(x, z)];
+            r.known &= hi - t.at < i32::from(r.air) || lo - t.at > i32::from(r.to).max(i32::from(r.from) - 1);
+        }
+    }
+}
 
 /// A line of a layer: its space, its axis (x, z, then the two across), its height, where it is beside the others, and its part.
 type Line = (Space, u8, i32, i32, i32);
@@ -72,6 +166,7 @@ impl Part {
 
 #[derive(Default)]
 pub(crate) struct Hollows {
+    pub columns: Columns,
     lines: FxHashMap<Line, Part>,
     /// The layers they are of.
     layers: FxHashSet<(Space, i32)>,
@@ -84,12 +179,19 @@ pub(crate) struct Hollows {
 }
 
 impl Hollows {
-    /// A pass begins, with what those before read if they are `kept`.
-    pub fn begin(&mut self, kept: bool) {
+    /// A pass begins, with what those before read if they are `kept`. `alone`: whether nothing but the space's own matter may be at a column, which then tells what it becomes.
+    pub fn begin(&mut self, kept: bool, mut alone: impl FnMut(Space, i32, i32) -> bool) {
         self.passes += 1;
-        if !kept || self.passes > KEPT || self.lines.len() > MOST_PARTS {
+        if !kept || self.columns.0.len() > MOST_TILES {
             self.clear();
             self.passes = 0;
+        } else if self.passes > KEPT {
+            self.columns.0.retain(|&(s, x, z), _| alone(s, x << 4, z << 4));
+            self.clear_lines();
+            self.passes = 0;
+        }
+        if self.lines.len() > MOST_PARTS {
+            self.clear_lines();
         }
         self.on = true;
     }
@@ -98,34 +200,60 @@ impl Hollows {
         self.on = false;
     }
 
+    /// What is known of a cell by its column ([`Columns::known`]), within a pass.
+    pub fn column(&self, s: Space, x: i32, y: i32, z: i32, needs: i32) -> Option<Look> {
+        self.on.then(|| self.columns.known(s, x, y, z, needs)).flatten()
+    }
+
     /// Nothing is known any more: what is written is no longer told.
     pub fn clear(&mut self) {
+        self.columns.0.clear();
+        self.clear_lines();
+    }
+
+    fn clear_lines(&mut self) {
         self.lines.clear();
         self.layers.clear();
     }
 
-    /// The cells of a box were written from outside: neither they nor those over them are known any more.
+    /// The cells of a box were written from outside: they are known no more, nor how much is under those over it.
     pub fn forget(&mut self, space: Space, lo: IVec3, hi: IVec3) {
-        let over = hi.y + STEPS[STEPS.len() - 1];
-        if !self.layers.iter().any(|&(s, y)| s == space && (lo.y..=over).contains(&y)) {
+        if self.columns.0.is_empty() && self.lines.is_empty() {
             return;
         }
-        for (&(s, axis, y, line, part), known) in &mut self.lines {
-            if s != space || !(lo.y..=over).contains(&y) {
-                continue;
+        for tz in lo.z >> 4..=hi.z >> 4 {
+            for tx in lo.x >> 4..=hi.x >> 4 {
+                if !self.columns.0.contains_key(&(space, tx, tz)) {
+                    continue;
+                }
+                for z in lo.z.max(tz << 4)..=hi.z.min(tz << 4 | 15) {
+                    for x in lo.x.max(tx << 4)..=hi.x.min(tx << 4 | 15) {
+                        self.columns.wrote(space, x, z, lo.y, hi.y);
+                    }
+                }
             }
-            // (where the line goes through the box, by the coordinate it is counted along)
-            let (from, to) = match axis {
-                0 if (lo.z..=hi.z).contains(&line) => (lo.x, hi.x),
-                1 if (lo.x..=hi.x).contains(&line) => (lo.z, hi.z),
-                2 => (lo.x.max(lo.z + line), hi.x.min(hi.z + line)),
-                3 => (lo.x.max(line - hi.z), hi.x.min(line - lo.z)),
-                _ => continue,
-            };
-            let first = part * PART;
-            for i in (from - first).max(0)..=(to - first).min(PART - 1) {
-                known.clear(i as usize);
+        }
+        // (the lines are read again from the columns, for little)
+        let layers = |a: i32, b: i32| self.layers.iter().any(|&(s, y)| s == space && (a..=b).contains(&y));
+        if layers(lo.y, hi.y + 1) {
+            self.clear_lines();
+        } else if layers(hi.y + 2, hi.y + STEPS[STEPS.len() - 1]) {
+            self.raised = self.raised.wrapping_add(1);
+        }
+    }
+
+    /// Whole columns of the terrain, 64 cells a side, were written or came by others than the grains: nothing is known of them any more.
+    pub fn forget_columns(&mut self, columns: &[(i32, i32)]) {
+        let known = self.columns.0.len();
+        if known > 0 {
+            for &(cx, cz) in columns {
+                for i in 0..16 {
+                    self.columns.0.remove(&(None, cx << 2 | i & 3, cz << 2 | i >> 2));
+                }
             }
+        }
+        if self.columns.0.len() < known {
+            self.clear_lines();
         }
     }
 
@@ -140,7 +268,9 @@ impl Hollows {
             });
             if part.read != self.raised {
                 part.read = self.raised;
-                part.less[1..].fill(Default::default());
+                // (nothing under it: less than any step)
+                let none = part.less[0];
+                part.less[1..].fill(none);
             }
             for (less, _) in part.less.iter_mut().zip(STEPS).filter(|(_, step)| *step > under) {
                 less[i >> 6] |= 1 << (i & 63);
@@ -169,6 +299,7 @@ impl Hollows {
 
     /// The cell (x, y, z) was written: it is no more known, nor those over it when it is `matter` now (taken away, they have less under them still).
     pub fn wrote(&mut self, space: Space, x: i32, y: i32, z: i32, matter: bool) {
+        self.columns.wrote(space, x, z, y, y);
         if self.lines.is_empty() {
             return;
         }
@@ -194,7 +325,7 @@ mod tests {
     #[test]
     fn a_walk_passes_what_is_known_and_no_more() {
         let (mut h, mut known) = (Hollows::default(), std::collections::HashMap::new());
-        h.begin(false);
+        h.begin(false, |_, _, _| false);
         let ways = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)];
         let mut seed = 7u32;
         let mut random = |n: u32| {
@@ -232,22 +363,70 @@ mod tests {
             for a in 0..4 {
                 known.remove(&(a, wx, wz));
             }
-            // (a box written from outside, in the layer or under it; one over it, or in another space, changes nothing)
-            let (_, bx, bz) = cell(random(600) as i32);
-            let (lo, y) = (IVec3::new(bx, 0, bz), [5, -90, -91, 6][random(4) as usize]);
-            h.forget(None, IVec3::new(lo.x, y, lo.z), IVec3::new(lo.x + 30, y, lo.z + 20));
-            if (-91..=5).contains(&y) {
-                known.retain(|&(_, x, z), _| !((lo.x..=lo.x + 30).contains(&x) && (lo.z..=lo.z + 20).contains(&z)));
+            // (a box written from outside, in the layer or right under it: all is read again; further under it, what was read as a little is; one over it, or too far, changes nothing)
+            let y = [5, 4, 3, -91, -92, 6][random(6) as usize];
+            if random(8) == 0 {
+                h.forget(None, IVec3::new(0, y, 0), IVec3::new(30, y, 20));
+                match y {
+                    4 | 5 => known.clear(),
+                    -91 | 3 => known.retain(|_, under| *under == 0),
+                    _ => {}
+                }
             }
             // (another pass goes on from there)
             h.end();
-            h.begin(true);
+            h.begin(true, |_, _, _| false);
             if h.lines.is_empty() {
                 known.clear();
             }
         }
         h.end();
-        h.begin(false);
+        h.begin(false, |_, _, _| false);
         assert_eq!(h.next(&Walk::new(None, [0, 5, 0], (1, 0)), 9, 650, 96), 9, "nothing known of a pass whose own is not kept");
+    }
+
+    /// Columns read at random layers, some written meanwhile: what is known of a cell is what is there.
+    #[test]
+    fn a_column_known_is_the_column() {
+        let mut seed = 5u32;
+        let mut random = |n: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) % n
+        };
+        let mut c = Columns::default();
+        // (16 columns of 300 cells, in runs)
+        let mut there = [[false; 300]; 16];
+        for column in &mut there {
+            let mut matter = false;
+            for cell in column.iter_mut() {
+                matter ^= random(20) == 0;
+                *cell = matter;
+            }
+        }
+        let (mut asked, mut answered) = (0, 0);
+        for _ in 0..200_000 {
+            let (x, y, needs) = (random(16) as i32, random(200) as i32 + 100, [1, 8, 40, 96][random(4) as usize]);
+            let column = &there[x as usize];
+            let under = |y: i32, most: i32| (1..=most).take_while(|k| column[(y - k) as usize]).count() as i32;
+            asked += 1;
+            if let Some(look) = c.known(None, x, y, 0, needs) {
+                answered += 1;
+                let is = if !column[y as usize] { Look::Air } else { Look::Matter(under(y, needs)) };
+                let got = if let Look::Matter(u) = look { Look::Matter(u.min(needs)) } else { look };
+                assert_eq!(got, is, "cell {y} of column {x}, {needs} asked under it");
+            } else if column[y as usize] {
+                let u = under(y, needs);
+                c.matter(None, x, y, 0, u, u >= needs);
+            } else {
+                let up = (1..=random(96) as i32).take_while(|k| y + k < 300 && !column[(y + k) as usize]).count() as i32;
+                c.air(None, x, y, 0, up);
+            }
+            if random(50) == 0 {
+                let (x, y) = (random(16) as usize, random(300) as usize);
+                there[x][y] ^= true;
+                c.wrote(None, x as i32, 0, y as i32, y as i32);
+            }
+        }
+        assert!(answered * 4 > asked, "{answered} answers of {asked}");
     }
 }

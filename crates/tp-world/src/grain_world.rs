@@ -124,7 +124,7 @@ impl VoxelWorld {
             self.support_regions.push(SupportRegion { support: RestsOn::Object(id), lo, hi });
         }
         for key in written_cols {
-            self.terrain.mark_written(key);
+            self.terrain.mark_written_by_grains(key);
         }
         for c in grown {
             self.transactions.shift_column(c.key.0, c.key.1, c.layers_below, c.revision_before, c.revision_after);
@@ -526,6 +526,14 @@ impl GrainWorld for WorldGrains<'_> {
 
     fn rests(&self, s: Space) -> bool {
         s.and_then(|id| self.w.objects.get(id)).is_some_and(|o| o.rests_on.is_some())
+    }
+
+    fn written(&mut self) -> Vec<(i32, i32)> {
+        self.w.terrain.take_flow_changes()
+    }
+
+    fn alone(&mut self, s: Space, x: i32, z: i32) -> bool {
+        s.is_none() && self.over(x >> 6, z >> 6) == (false, false)
     }
 
     fn column_base(&mut self, s: Space, x: i32, z: i32) -> Option<IVec3> {

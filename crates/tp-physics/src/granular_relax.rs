@@ -15,7 +15,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::granular::{Grain, Granular, MAX_CLUMP, MAX_DROP, POUR_DROP, RELAX_CHECKS, REPOSE_BASE};
 use crate::granular_throw::piece_side;
-use crate::hollows::{Hollows, Walk};
+use crate::hollows::{Hollows, Look, Walk};
 use crate::static_matter::ObjectId;
 
 /// Cells of a layer crumbling together at most (`CRUMBLE_REGION`).
@@ -29,8 +29,16 @@ const NEAR: i32 = 8;
 const WRITTEN_A_CHECK: usize = 32;
 /// The same, the cells it may look at to find what holds a roof: under a wide one, a check looks at thousands.
 const LOOKED_A_CHECK: u64 = 16;
-/// The cells a check may look at in a game's budget before the search of a roof that comes down is left for the next pass, which goes on with what this one has read.
-const LOOKED_MOST: u64 = 24_000;
+/// The cells a check may look at in a game's budget before the search of a roof that comes down is left for the next pass, which goes on from there.
+const LOOKED_MOST: u64 = 6_000;
+/// Cells read again from what is kept of their columns, for one more of those looked at.
+const KNOWN_A_LOOK: u64 = 32;
+/// The cells of a roof a game's pass takes down (and those of the last block begun): the others found with them come down over the next ones.
+const DOWN_A_PASS: usize = 4_096;
+/// The roofs whose search is kept from pass to pass, the oldest let go.
+const SEARCHES: usize = 4;
+/// How far up a hollow is read, where a roof meets it.
+const HOLLOW_MOST: i32 = 32;
 /// Fewer cells than this: no block, crumbled as usual (`RUBBLE_LIMIT`).
 pub const RUBBLE_LIMIT: usize = 512;
 /// Reach of the relaxation around an edit from outside (`ZONE_MARGIN`, cells).
@@ -84,6 +92,14 @@ pub trait GrainWorld {
     /// The first cell of the terrain's column holding (`x`, `z`); `None` in an object: its roofs never come down as one block.
     fn column_base(&mut self, _s: Space, _x: i32, _z: i32) -> Option<IVec3> {
         None
+    }
+    /// The columns of the terrain (64 cells a side) others than the grains have written since this was last asked, or that came.
+    fn written(&mut self) -> Vec<(i32, i32)> {
+        Vec::new()
+    }
+    /// Whether a column holds the space's own matter alone, nothing of another object's nor a body's: what it holds changes by what is written there.
+    fn alone(&mut self, _s: Space, _x: i32, _z: i32) -> bool {
+        false
     }
     /// A grain about to fly: false to keep it out of the grains in flight (a test's record).
     fn spawned(&mut self, _g: &Grain) -> bool {
@@ -212,8 +228,9 @@ pub struct RelaxStats {
     pub collapsed: u64,
     /// Clumps and grains moved straight down as cells instead of flying ([`Relaxation::cells_fall`]).
     pub fell_as_cells: u64,
-    /// Cells looked at to find what holds a roof (`held`): what it costs.
+    /// Cells looked at to find what holds a roof (`held`): what it costs. Those read again from what is kept of their columns.
     pub looked: u64,
+    pub known: u64,
     /// Passes that left the search of a roof to the next.
     pub left: u64,
 }
@@ -237,8 +254,8 @@ pub struct Relaxation {
     /// The count of cells looked at past which a check leaves its search to the next pass (a game's budget), and whether the last one did.
     looked_most: Option<u64>,
     left: bool,
-    /// The cell whose search was left, how many columns it had found, and how often in a row it found no more: it may look at twice as many each time, so as to end.
-    slow: Option<(u64, usize, u32)>,
+    /// The roofs whose search, or whose fall, was left to the next pass.
+    searches: Vec<Search>,
     /// Cells written since the start, for what a check costs.
     written: usize,
     pub calms: Vec<Calm>,
@@ -264,6 +281,27 @@ pub struct Relaxation {
     pub every_step: bool,
 }
 
+/// A roof that comes down: the columns found with nothing to hold them around a cell of it, on its layer; then how high each goes, all of it still there; then their fall.
+struct Search {
+    space: Space,
+    from: IVec3,
+    region: Vec<(i32, i32)>,
+    seen: FxHashSet<(i32, i32)>,
+    /// Those of `region` whose neighbours were looked at; once it falls, those come down.
+    done: usize,
+    /// The cells of each that come down.
+    high: Vec<i32>,
+    /// Once it falls, the edge of its pieces (0: it does not yet), and the cell they are cut from.
+    side: u8,
+    base: IVec3,
+}
+
+impl Search {
+    fn new(space: Space, from: IVec3) -> Self {
+        Self { space, from, region: vec![(from.x, from.z)], seen: FxHashSet::from_iter([(from.x, from.z)]), done: 0, high: Vec::new(), side: 0, base: IVec3::ZERO }
+    }
+}
+
 const URGENT: usize = 0;
 const ACTIVE: usize = 1;
 
@@ -275,10 +313,32 @@ fn queue(q: &mut Vec<(Space, Cells)>, s: Space) -> &mut Cells {
     &mut q[i].1
 }
 
+impl RelaxStats {
+    /// What finding what holds the roofs has cost, in cells looked at.
+    pub fn looks(&self) -> u64 {
+        self.looked + self.known / KNOWN_A_LOOK
+    }
+}
+
 impl Relaxation {
+    fn keep(&mut self, f: Search) {
+        if self.searches.len() >= SEARCHES {
+            // (never one that is falling: its other half would hang)
+            if let Some(i) = self.searches.iter().position(|f| f.side == 0) {
+                self.searches.remove(i);
+            }
+        }
+        self.searches.push(f);
+    }
+
+    /// A cell was laid by a grain in flight.
+    pub(crate) fn laid(&mut self, s: Space, c: IVec3) {
+        self.hollows.wrote(s, c.x, c.y, c.z, true);
+    }
+
     /// Whether this check has looked at all the cells it may.
     fn looked_enough(&self) -> bool {
-        self.looked_most.is_some_and(|most| self.stats.looked > most)
+        self.looked_most.is_some_and(|most| self.stats.looks() > most)
     }
 
     /// The cells to check, as the next pass reads them.
@@ -302,6 +362,7 @@ impl Relaxation {
         self.edited.clear();
         self.zones.clear();
         self.hollows.clear();
+        self.searches.clear();
     }
 
     /// The list of the cells written in a column of the terrain, or in an object (`column` (0, 0)). The lists are collected in the order
@@ -409,7 +470,9 @@ impl Granular {
     /// The pass itself (`relax`), then the zones closed when nothing is left to settle.
     pub fn settle<W: GrainWorld + ?Sized>(&mut self, w: &mut W, tick: u64) {
         let kept = self.relaxation.budget.is_some();
-        self.relaxation.hollows.begin(kept);
+        let written = w.written();
+        self.relaxation.hollows.forget_columns(&written);
+        self.relaxation.hollows.begin(kept, |s, x, z| w.alone(s, x, z));
         self.relax(w, tick);
         self.relaxation.hollows.end();
         let r = &mut self.relaxation;
@@ -547,9 +610,8 @@ impl Granular {
                     let m = w.get(s, c.x, c.y, c.z);
                     let cohesive = !me.table.is_granular(m) && me.table.overhang[m as usize] > 0;
                     me.relaxation.stats.checks += 1;
-                    let (before, looked) = (me.relaxation.written, me.relaxation.stats.looked);
-                    let slow = me.relaxation.slow.filter(|l| l.0 == k).map_or(0, |l| l.2);
-                    (me.relaxation.looked_most, me.relaxation.left) = (Some(looked + (LOOKED_MOST << slow.min(16))), false);
+                    let (before, looked) = (me.relaxation.written, me.relaxation.stats.looks());
+                    (me.relaxation.looked_most, me.relaxation.left) = (Some(looked + LOOKED_MOST), false);
                     let moved = me.check(w, s, c.x, c.y, c.z, tick);
                     me.relaxation.looked_most = None;
                     if me.relaxation.left {
@@ -562,7 +624,7 @@ impl Granular {
                         me.relaxation.stats.moved += 1;
                     }
                     let cost = if cohesive { if moved { 20 + written / WRITTEN_A_CHECK } else { 4 } } else { 1 };
-                    share = share.saturating_sub(cost + ((me.relaxation.stats.looked - looked) / LOOKED_A_CHECK) as usize);
+                    share = share.saturating_sub(cost + ((me.relaxation.stats.looks() - looked) / LOOKED_A_CHECK) as usize);
                 }
                 if me.relaxation.queues[q][0].1.at.is_empty() {
                     me.relaxation.queues[q].remove(0);
@@ -573,6 +635,13 @@ impl Granular {
 
         let has_urgent = self.relaxation.queues[URGENT].iter().any(|e| !e.1.at.is_empty());
         let has_active = self.relaxation.queues[ACTIVE].iter().any(|e| !e.1.at.is_empty());
+        // (a roof found whole goes on coming down before anything else, for what it writes)
+        let before = self.relaxation.written;
+        if let Some(i) = self.relaxation.searches.iter().position(|f| f.side > 0) {
+            let f = self.relaxation.searches.remove(i);
+            self.come_down(w, f, tick);
+        }
+        let total_budget = total_budget.saturating_sub((self.relaxation.written - before) / WRITTEN_A_CHECK);
         let mut left = total_budget;
         if has_urgent && has_active {
             let urgent_share = (total_budget * 7) / 10;
@@ -866,31 +935,31 @@ impl Granular {
             return false;
         }
         self.relaxation.searching = true;
-        let fell = self.come_down(w, s, x, y, z, m, tick);
+        let from = IVec3::new(x, y, z);
+        let kept = self.relaxation.searches.iter().position(|f| f.space == s && f.from == from && f.side == 0);
+        let f = kept.map_or_else(|| Search::new(s, from), |i| self.relaxation.searches.remove(i));
+        let fell = self.give_way(w, f, m, tick);
         self.relaxation.searching = false;
         fell
     }
 
     /// An unheld cell comes down with those around it; false when their search is left to the next pass.
-    #[allow(clippy::too_many_arguments)]
-    fn come_down<W: GrainWorld + ?Sized>(&mut self, w: &mut W, s: Space, x: i32, y: i32, z: i32, m: u8, tick: u64) -> bool {
+    fn give_way<W: GrainWorld + ?Sized>(&mut self, w: &mut W, mut f: Search, m: u8, tick: u64) -> bool {
+        let (s, y) = (f.space, f.from.y);
         // (the unheld cells around it on its layer fall with it, and with each the cells above it that its fall leaves unheld)
-        let mut region = vec![(x, z)];
-        let mut seen: FxHashSet<(i32, i32)> = FxHashSet::from_iter([(x, z)]);
-        let mut i = 0;
-        self.spread(w, s, y, &mut region, &mut seen, &mut i, CRUMBLE_REGION);
+        self.spread(w, &mut f, CRUMBLE_REGION);
         let piece = self.table.piece[m as usize];
-        if piece > 0 && region.len() >= CRUMBLE_REGION && self.collapse(w, s, &mut region, y, tick) {
-            self.relaxation.slow = None;
-            return true;
+        if piece > 0 && f.region.len() >= CRUMBLE_REGION {
+            match self.collapse(w, f, tick) {
+                Ok(()) => return true,
+                Err(back) => f = back,
+            }
         }
         if self.relaxation.left {
-            let (k, n) = (key(x, y, z), region.len());
-            let times = self.relaxation.slow.filter(|l| l.0 == k && n <= l.1).map_or(0, |l| l.2 + 1);
-            self.relaxation.slow = Some((k, n, times));
+            self.relaxation.keep(f);
             return false;
         }
-        self.relaxation.slow = None;
+        let region = f.region;
         // (matter breaking in pieces: blocks of `side`² columns cut every `side` layers, each a piece kept whole)
         let side = if piece > 0 { piece_side(piece, region.len() * piece as usize) } else { 4 };
         let mut blocks = Blocks::default();
@@ -919,82 +988,102 @@ impl Granular {
         c != 0 && c != 255 && self.table.overhang[c as usize] > 0
     }
 
-    /// The unheld cells of layer `y` with nothing under them around `region`, added to it until it holds `most` (from its `i`-th on).
-    #[allow(clippy::too_many_arguments)]
-    fn spread<W: GrainWorld + ?Sized>(
-        &mut self,
-        w: &mut W,
-        s: Space,
-        y: i32,
-        region: &mut Vec<(i32, i32)>,
-        seen: &mut FxHashSet<(i32, i32)>,
-        i: &mut usize,
-        most: usize,
-    ) {
-        while *i < region.len() && region.len() < most {
-            if self.relaxation.looked_enough() {
-                self.relaxation.left = true;
-                return;
-            }
-            let (x, z) = region[*i];
-            *i += 1;
+    /// The unheld cells of its layer with nothing under them around those found, until it holds `most`; or as far as this check may look.
+    fn spread<W: GrainWorld + ?Sized>(&mut self, w: &mut W, f: &mut Search, most: usize) {
+        let (s, y) = (f.space, f.from.y);
+        while f.done < f.region.len() && f.region.len() < most {
+            let (x, z) = f.region[f.done];
             for (dx, dz) in DIRS {
                 let (nx, nz) = (x + dx, z + dz);
-                if !seen.insert((nx, nz)) {
+                if f.seen.contains(&(nx, nz)) {
                     continue;
                 }
+                if self.relaxation.looked_enough() {
+                    self.relaxation.left = true;
+                    return;
+                }
+                f.seen.insert((nx, nz));
                 let c = w.get(s, nx, y, nz);
                 if !self.crumbles(c) || w.get(s, nx, y - 1, nz) != 0 || self.held(w, s, nx, y, nz, c) {
                     continue;
                 }
-                region.push((nx, nz));
+                f.region.push((nx, nz));
             }
+            f.done += 1;
         }
     }
 
-    /// A roof come down at once (`collapse`, the terrain's only): the unheld cells of layer `y` around `region` and, in each of their
-    /// columns, the cohesive matter above them up to air or a held cell (tested one layer in 4), all thrown as pieces. False when too
-    /// little is found.
-    fn collapse<W: GrainWorld + ?Sized>(&mut self, w: &mut W, s: Space, region: &mut Vec<(i32, i32)>, y: i32, tick: u64) -> bool {
-        if w.column_base(s, region[0].0, region[0].1).is_none() {
-            return false;
-        }
-        let mut seen: FxHashSet<(i32, i32)> = region.iter().copied().collect();
-        let mut i = 0;
-        self.spread(w, s, y, region, &mut seen, &mut i, COLLAPSE_REGION);
-        if self.relaxation.left {
-            return false;
-        }
-        let Some(base) = w.column_base(s, region[0].0, region[0].1) else { return false };
-        let mut entries: Vec<(IVec3, u8)> = Vec::new();
-        for &(cx, cz) in region.iter() {
-            // (what is above them asks for more than a pass's: those found come down, the others by the next)
-            if self.relaxation.looked_enough() && entries.len() > RUBBLE_LIMIT {
+    /// A roof come down at once (`collapse`, the terrain's only): the unheld cells of its layer and, in each of their columns, the cohesive matter above them up to air or a held
+    /// cell (tested one layer in 4), all thrown as pieces. Given back when too little is found, or when a game's pass has looked enough.
+    fn collapse<W: GrainWorld + ?Sized>(&mut self, w: &mut W, mut f: Search, tick: u64) -> Result<(), Search> {
+        let Some(base) = w.column_base(f.space, f.region[0].0, f.region[0].1) else { return Err(f) };
+        self.spread(w, &mut f, COLLAPSE_REGION);
+        while !self.relaxation.left && f.high.len() < f.region.len() {
+            if self.relaxation.looked_enough() {
+                self.relaxation.left = true;
                 break;
             }
-            for k in y..y + COLLAPSE_DEPTH {
-                let c = w.get(s, cx, k, cz);
-                if !self.crumbles(c) || (k > y && (k - y) % 4 == 0 && self.held(w, s, cx, k, cz, c)) {
-                    break;
-                }
-                entries.push((IVec3::new(cx, k, cz), c));
+            let high = self.unheld_over(w, f.space, f.region[f.high.len()], f.from.y);
+            f.high.push(high);
+        }
+        let cells = f.high.iter().sum::<i32>() as usize;
+        if self.relaxation.left || cells <= RUBBLE_LIMIT {
+            return Err(f);
+        }
+        let m = w.get(f.space, f.region[0].0, f.from.y, f.region[0].1);
+        let piece = self.table.piece[m as usize];
+        (f.base, f.side, f.done) = (base, piece_side(if piece > 0 { piece } else { 4 }, cells), 0);
+        if self.relaxation.budget.is_some() {
+            // (block after block, for none to be cut in two)
+            let d = i32::from(f.side);
+            let mut all: Vec<_> = f.region.iter().copied().zip(f.high.iter().copied()).collect();
+            all.sort_unstable_by_key(|(c, _)| ((c.0 - base.x).div_euclid(d), (c.1 - base.z).div_euclid(d), *c));
+            (f.region, f.high) = all.into_iter().unzip();
+        }
+        self.come_down(w, f, tick);
+        Ok(())
+    }
+
+    /// How many cells of a column come down from layer `y` on: its cohesive matter up to air or a held cell.
+    fn unheld_over<W: GrainWorld + ?Sized>(&mut self, w: &mut W, s: Space, (x, z): (i32, i32), y: i32) -> i32 {
+        for k in 0..COLLAPSE_DEPTH {
+            let c = w.get(s, x, y + k, z);
+            if !self.crumbles(c) || (k > 0 && k % 4 == 0 && self.held(w, s, x, y + k, z, c)) {
+                return k;
             }
         }
-        if entries.len() <= RUBBLE_LIMIT {
-            return false;
-        }
-        let first = self.table.piece[entries[0].1 as usize];
-        let side = piece_side(if first > 0 { first } else { 4 }, entries.len());
-        let d = i32::from(side);
+        COLLAPSE_DEPTH
+    }
+
+    /// The columns found come down, those a pass may take: the others wait for the next one.
+    fn come_down<W: GrainWorld + ?Sized>(&mut self, w: &mut W, mut f: Search, tick: u64) {
+        let (s, y, base, d) = (f.space, f.from.y, f.base, i32::from(f.side));
+        let whole = self.relaxation.budget.is_none();
+        let block = |c: (i32, i32)| ((c.0 - base.x).div_euclid(d), (c.1 - base.z).div_euclid(d));
         let mut blocks = Blocks::default();
-        for (c, m) in &entries {
-            self.write(w, s, c.x, c.y, c.z, 0);
-            let b = IVec3::new((c.x - base.x).div_euclid(d), (c.y - y).div_euclid(d), (c.z - base.z).div_euclid(d));
-            blocks.add(b, c.x, c.y, c.z, self.table.kept[*m as usize]);
+        let mut cells = 0;
+        while f.done < f.region.len() {
+            let c = f.region[f.done];
+            if !whole && cells >= DOWN_A_PASS && block(c) != block(f.region[f.done - 1]) {
+                break;
+            }
+            // (put under it since it was found: it stands; taken out of it: what is left of it comes down)
+            let stands = !whole && w.get(s, c.0, y - 1, c.1) != 0;
+            for k in y..if stands { y } else { y + f.high[f.done] } {
+                let m = w.get(s, c.0, k, c.1);
+                if self.crumbles(m) {
+                    self.write(w, s, c.0, k, c.1, 0);
+                    blocks.add(IVec3::new(block(c).0, (k - y).div_euclid(d), block(c).1), c.0, k, c.1, self.table.kept[m as usize]);
+                    cells += 1;
+                }
+            }
+            f.done += 1;
         }
-        self.throw_blocks(w, s, blocks, side, tick);
-        self.relaxation.stats.collapsed += entries.len() as u64;
-        true
+        self.throw_blocks(w, s, blocks, f.side, tick);
+        self.relaxation.stats.collapsed += cells as u64;
+        if f.done < f.region.len() {
+            self.relaxation.searches.push(f);
+        }
     }
 
     fn throw_blocks<W: GrainWorld + ?Sized>(&mut self, w: &mut W, s: Space, blocks: Blocks, side: u8, tick: u64) {
@@ -1071,16 +1160,15 @@ impl Granular {
                 dist[d] = NONE;
                 continue;
             }
-            self.relaxation.stats.looked += 1;
             let (px, pz) = (x + ways[d].0 * k, z + ways[d].1 * k);
-            let c = w.get(s, px, y, pz);
-            if c == 0 {
+            let needs = away.min(over);
+            let look = self.look(w, s, px, y, pz, needs);
+            if look == Look::Air {
                 dist[d] = NONE;
                 open.get_or_insert((px, pz));
                 continue;
             }
-            if c != 255 {
-                let (needs, under) = (away.min(over), w.solid_run(s, px, y, pz, away.min(over)));
+            if let Look::Matter(under) = look {
                 if under < needs {
                     next[d] = k + 1;
                     if k >= near {
@@ -1102,6 +1190,30 @@ impl Granular {
             }
         }
         false
+    }
+
+    /// What is at a cell, and under it, `needs` cells asked for: read, or as its column was.
+    fn look<W: GrainWorld + ?Sized>(&mut self, w: &mut W, s: Space, x: i32, y: i32, z: i32, needs: i32) -> Look {
+        if let Some(known) = self.relaxation.hollows.column(s, x, y, z, needs) {
+            self.relaxation.stats.known += 1;
+            return known;
+        }
+        self.relaxation.stats.looked += 1;
+        let columns = &mut self.relaxation.hollows.columns;
+        match w.get(s, x, y, z) {
+            0 => {
+                // (what hangs asks the next layers up: how far this hollow goes)
+                let up = if self.relaxation.hangs { (1..=HOLLOW_MOST).take_while(|k| w.get(s, x, y + k, z) == 0).count() as i32 } else { 0 };
+                columns.air(s, x, y, z, up);
+                Look::Air
+            }
+            255 => Look::Unknown,
+            _ => {
+                let under = w.solid_run(s, x, y, z, needs);
+                columns.matter(s, x, y, z, under, under >= needs);
+                Look::Matter(under)
+            }
+        }
     }
 
     /// The cells of a held cell's layer between its supports (`k` cells away along `way`, `o` along the opposite one) leave the queues:

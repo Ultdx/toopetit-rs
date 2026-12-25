@@ -20,8 +20,11 @@ fn flat() -> VoxelWorld {
 
 const HIGH: f64 = 1.2;
 const ROOF: f64 = 0.6;
-/// Cells a step may look at to find what holds the roofs, however wide the room: what a step's checks may (8,000), one roof's search more (24,000) and what the last cell of it asks.
-const LOOKED_A_STEP: u64 = 45_000;
+/// Cells a step may look at to find what holds the roofs, however wide the room: what a step's checks may (8,000), one roof's search more in each queue (6,000), the roof that comes
+/// down (6,000) and what the last cell of each asks.
+const LOOKED_A_STEP: u64 = 30_000;
+/// Cells of a roof that come down in one step: a pass's, and its last block of 8 × 8 columns.
+const DOWN_A_STEP: u64 = 4_096 + 64 * 256;
 
 /// A block of limestone, `side` m wide, on a flat ground, `rooms` (x and z, m) cut out of it at its foot, its roof left to settle: the cells that fell, those of the roof missing
 /// at `asked`, the most cells a step has looked at to find what holds it, and written; the flow's whole time and its longest step (ms, told alone).
@@ -59,18 +62,19 @@ fn dug([across, hangs]: [bool; 2], side: f64, block: f64, rooms: &[([f64; 4], f6
     let mut steps = 0;
     while steps < 60 || w.granular.relaxation.busy() {
         steps += 1;
-        assert!(steps < 9000, "the flow has not come to an end: {:?} cells wait", w.granular.relaxation.queued_count());
+        assert!(steps < 9000, "the flow has not come to an end: {:?} cells wait, {:?}", w.granular.relaxation.queued_count(), w.granular.relaxation.stats);
         w.step(FIXED_DT);
         let ms = w.stats.granular_parts.iter().sum::<f64>();
         (whole, longest) = (whole + ms, longest.max(ms));
         let s = &w.granular.relaxation.stats;
-        let now = [s.looked, s.collapsed];
+        let now = [s.looks(), s.collapsed];
         most = [0, 1].map(|k| most[k].max(now[k] - before[k]));
         before = now;
     }
     let left = w.granular.relaxation.stats.left;
     println!("the flow's {steps} steps {whole:.0} ms, the longest {longest:.1}; at most {} cells looked at in one, {} come down; {left} searches left to the next", most[0], most[1]);
     assert!(most[0] < LOOKED_A_STEP, "{} cells looked at in one step", most[0]);
+    assert!(most[1] <= DOWN_A_STEP, "{} cells come down in one step", most[1]);
     let o = w.terrain.origin;
     let cell = |v: f64, o: f64| ((v - o) * 100.0).floor() as i32;
     let missing = |&[x, z]: &[f64; 2]| {
@@ -132,8 +136,13 @@ fn boxed(w: &mut VoxelWorld, min: [f64; 3], max: [f64; 3], op: ModifyOp, materia
     w.apply_command(Command::ModifyVolume { shape: ModifyShape::Box { min, max }, op, material, targets: None, only_materials: None, undo: UndoMode::None });
 }
 
-/// A vaulted gallery cut from `from` (x, z) over `long` m along (`ax`, `az`), its floor at `floor`: by rows of cells along z, those whose middles it holds.
-fn gallery(w: &mut VoxelWorld, from: [f64; 2], [ax, az]: [f64; 2], long: f64, floor: f64) {
+/// A vaulted gallery cut from `from` (x, z) over `long` m along (`ax`, `az`), its floor at `floor`.
+fn gallery(w: &mut VoxelWorld, from: [f64; 2], axis: [f64; 2], long: f64, floor: f64) {
+    rows(w, from, axis, long, floor, &VAULT);
+}
+
+/// The same of any section, as [`VAULT`] tells one: by rows of cells along z, those whose middles it holds.
+fn rows(w: &mut VoxelWorld, from: [f64; 2], [ax, az]: [f64; 2], long: f64, floor: f64, section: &[(f64, f64, f64)]) {
     // (what of a line `at` + `by` t lies between `lo` and `hi`)
     let span = |at: f64, by: f64, lo: f64, hi: f64| {
         if by.abs() < 1e-9 {
@@ -143,7 +152,7 @@ fn gallery(w: &mut VoxelWorld, from: [f64; 2], [ax, az]: [f64; 2], long: f64, fl
         (p.min(q), p.max(q))
     };
     let reach = long + 1.0;
-    for (low, high, half) in VAULT {
+    for &(low, high, half) in section {
         for row in ((from[0] - reach) * 100.0) as i32..((from[0] + reach) * 100.0) as i32 {
             let x = (f64::from(row) + 0.5) * 0.01;
             let dx = x - from[0];
@@ -156,8 +165,17 @@ fn gallery(w: &mut VoxelWorld, from: [f64; 2], [ax, az]: [f64; 2], long: f64, fl
     }
 }
 
-/// Galleries cut by `cut` in a block of limestone 13 m wide and `high` m high, left to settle: the cells that fell.
-fn cut_out(name: &str, hangs: bool, high: f64, cut: impl Fn(&mut VoxelWorld, f64)) -> u64 {
+/// Ten centimetres of a gallery 2 m wide dug as a player digs it, `along` m from its start: its walls up to 1.5 m, then a vault 2.5 m high.
+fn layer(w: &mut VoxelWorld, from: [f64; 2], axis: [f64; 2], along: f64, floor: f64) {
+    let at = [from[0] + axis[0] * along, from[1] + axis[1] * along];
+    rows(w, at, axis, 0.1, floor, &[(0.0, 1.5, 1.0)]);
+    let middle = [at[0] + axis[0] * 0.05, floor + 1.5, at[1] + axis[1] * 0.05];
+    let shape = ModifyShape::Blade { center: middle, normal: [axis[0], 0.0, axis[1]], half_width_m: 1.0, half_thickness_m: 0.05 };
+    w.apply_command(Command::ModifyVolume { shape, op: ModifyOp::Remove, material: 0, targets: None, only_materials: None, undo: UndoMode::None });
+}
+
+/// Galleries cut by `cut` in a block of limestone 13 m wide and `high` m high, left to settle: the cells that fell, one by one and at once.
+fn cut_out(name: &str, hangs: bool, high: f64, cut: impl Fn(&mut VoxelWorld, f64)) -> [u64; 2] {
     let mut w = flat();
     (w.granular.relaxation.across, w.granular.relaxation.hangs) = (true, hangs);
     let rock = w.palette.material_index("limestone").unwrap();
@@ -177,12 +195,12 @@ fn cut_out(name: &str, hangs: bool, high: f64, cut: impl Fn(&mut VoxelWorld, f64
             (longest, parts) = (ms, w.stats.granular_parts);
         }
         whole += ms;
-        let looked = w.granular.relaxation.stats.looked;
+        let looked = w.granular.relaxation.stats.looks();
         (most, before) = (most.max(looked - before), looked);
     }
     let s = &w.granular.relaxation.stats;
     println!("{name}, hangs {hangs}: {} cells fell, {} of them at once; {} looked at, {most} in a step at the most, the flow's {steps} steps {whole:.0} ms, the longest {longest:.1} {parts:.1?}", s.crumbled + s.collapsed, s.collapsed, s.looked);
-    s.crumbled + s.collapsed
+    [s.crumbled, s.collapsed]
 }
 
 /// Two vaulted galleries cross in their middles, whichever way they go, the first let in from a lower room square to the axes.
@@ -197,7 +215,7 @@ fn vaulted_galleries_cross_whichever_way_they_go() {
                 gallery(w, end, [c, s], 9.2, g);
                 gallery(w, [4.6 * s, -4.6 * c], [-s, c], 9.2, g);
             });
-            assert!(!hangs || fell == 0, "{fell} cells of the vaults fell");
+            assert!(!hangs || fell == [0; 2], "{fell:?} cells of the vaults fell");
         }
     }
 }
@@ -207,7 +225,7 @@ fn vaulted_galleries_cross_whichever_way_they_go() {
 fn a_stair_of_galleries_keeps_its_ceilings() {
     for hangs in [false, true] {
         let fell = cut_out("stair", hangs, 6.0, |w, g| (0..5).for_each(|k| gallery(w, [-4.7 + 1.87 * f64::from(k), 0.0], [1.0, 0.0], 1.87, g + 2.0 - 0.5 * f64::from(k))));
-        assert!(!hangs || fell == 0, "{fell} cells of the stair's ceilings fell");
+        assert!(!hangs || fell == [0; 2], "{fell:?} cells of the stair's ceilings fell");
     }
 }
 
@@ -222,7 +240,68 @@ fn a_bend_keeps_its_ceiling() {
                 gallery(w, [-4.5 * x, -4.5 * z], [x, z], 4.5, g);
                 gallery(w, [-0.1 * x, -0.1 * z], turn(degrees + 22.5), 4.5, g);
             });
-            assert!(!hangs || fell == 0, "{fell} cells of the bend's ceiling fell");
+            assert!(!hangs || fell == [0; 2], "{fell:?} cells of the bend's ceiling fell");
         }
+    }
+}
+
+/// Two galleries that cross and one with a branch, dug 10 cm at a time in rock 2 m thick over their vaults, whichever way they go: no ceiling comes down at once.
+#[test]
+fn galleries_dug_as_one_goes_keep_their_ceilings() {
+    for degrees in [0.0f64, 10.0, 45.0] {
+        let (s, c) = degrees.to_radians().sin_cos();
+        for (name, start, long) in [("a crossing", -4.0, 80), ("a branch", 0.0, 40)] {
+            let [crumbled, collapsed] = cut_out(&format!("{name} dug as one goes, at {degrees} degrees"), true, 4.5, |w, g| {
+                for (from, axis, long) in [([-4.0 * c, -4.0 * s], [c, s], 80), ([-s * start, c * start], [-s, c], long)] {
+                    for i in 0..long {
+                        layer(w, from, axis, f64::from(i) * 0.1, g);
+                        (0..2).for_each(|_| drop(w.step(FIXED_DT)));
+                    }
+                }
+            });
+            assert!(collapsed == 0 && crumbled < 4_000, "{collapsed} cells of the ceilings came down at once, {crumbled} one by one");
+        }
+    }
+}
+
+/// A gallery and one that turns off it by 45 degrees, dug as a player digs them, 10 cm at a time, in rock 1.5 m thick over their vaults: what the longest steps are made of.
+/// Measured, not judged: `cargo test --release -p tp-world --test roofs -- --ignored --nocapture a_turn`.
+#[test]
+#[ignore = "measures"]
+fn a_turn_dug_ten_centimetres_at_a_time() {
+    for beside in [false, true] {
+        let mut w = flat();
+        (w.granular.relaxation.across, w.granular.relaxation.hangs, w.ground_beside) = (true, true, beside);
+        let rock = w.palette.material_index("limestone").unwrap();
+        let floor = w.terrain.ground_height_m(0.0, 0.0) + 9.0;
+        boxed(&mut w, [-5.5, floor - 0.7, -6.5], [3.0, floor + 4.0, 0.0], ModifyOp::Add, rock);
+        let mut steps: Vec<(f64, String)> = Vec::new();
+        let mut step = |w: &mut VoxelWorld, name: &str, cut: &dyn Fn(&mut VoxelWorld)| {
+            let before = w.granular.relaxation.stats;
+            let t = std::time::Instant::now();
+            cut(w);
+            let asked = t.elapsed().as_secs_f64() * 1000.0;
+            w.step(FIXED_DT);
+            let (all, s, r) = (t.elapsed().as_secs_f64() * 1000.0, &w.stats, &w.granular.relaxation.stats);
+            let told = format!(
+                "{name}: {all:.1} ms; commands {asked:.1}, columns {:.1} (their view {:.1}), flow {:.1?}, islands {:.1}, objects cut {:.1}; {} looked at, {} checks, {} crumbled, {} at once, {} left, {} pieces",
+                s.stream_ms, s.statics_ms, s.granular_parts, s.islands_ms, s.cuts_ms, r.looked - before.looked, r.checks - before.checks, r.crumbled - before.crumbled,
+                r.collapsed - before.collapsed, r.left - before.left, s.flying_chunks
+            );
+            steps.push((all, told));
+        };
+        (0..120).for_each(|_| step(&mut w, "the block laid", &|_| ()));
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        for (name, from, axis, slices) in [("the first", [0.0, 1.5], [-half, -half], 7), ("the turn", [-1.29, 0.21], [0.0, -1.0], 3)] {
+            for i in 0..slices * 5 {
+                let along = f64::from(i) * 0.1;
+                step(&mut w, &format!("{name}, layer {i}"), &|w| layer(w, from, axis, along, floor));
+                (0..if i % 5 == 4 { 10 } else { 7 }).for_each(|k| step(&mut w, &format!("{name}, {} steps after layer {i}", k + 1), &|_| ()));
+            }
+            (0..150).for_each(|k| step(&mut w, &format!("{name} dug, {} steps after", k + 1), &|_| ()));
+        }
+        steps.sort_by(|a, b| b.0.total_cmp(&a.0));
+        println!("the ground cut free beside {beside}: {} steps, {} over 16 ms; the longest:", steps.len(), steps.iter().filter(|s| s.0 > 16.0).count());
+        steps.iter().take(12).for_each(|s| println!("  {}", s.1));
     }
 }

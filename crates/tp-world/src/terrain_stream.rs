@@ -627,6 +627,20 @@ pub struct TerrainGenConfig {
     pub volumes: tp_scene::VolumeCache,
 }
 
+/// The columns written or come since each of those who follow them last asked: the static matter's view, the flow of the grains.
+#[derive(Default)]
+struct Written {
+    keys: FxHashSet<(i32, i32)>,
+    flow: FxHashSet<(i32, i32)>,
+}
+
+impl Written {
+    fn insert(&mut self, key: (i32, i32)) {
+        self.keys.insert(key);
+        self.flow.insert(key);
+    }
+}
+
 /// Streamed level-0 terrain manager backing physics, picking, editing, and shallow water.
 pub struct TerrainStream {
     pub gen_cfg: Option<TerrainGenConfig>,
@@ -712,7 +726,7 @@ pub struct TerrainStream {
     /// The static matter's view of the columns to make again whole (at first); else only those of `static_keys`.
     pub static_dirty: bool,
     /// The columns loaded, written or gone since the static matter's view last took them ([`Self::take_static_changes`]).
-    static_keys: FxHashSet<(i32, i32)>,
+    static_keys: Written,
     /// Shared live lying snow state (`ChunkJob.snow`, phase 32.4): depth (cm), floor (voxels from origin), snow material.
     pub snow: Arc<SharedSnow>,
     /// Deepest lying snow depth seen (`ChunkJob.snowWas`), so melting scans up to where snow reached.
@@ -838,7 +852,7 @@ impl TerrainStream {
             grow_jobs_made: 0,
             unloaded_count: 0,
             static_dirty: true,
-            static_keys: FxHashSet::default(),
+            static_keys: Written::default(),
             snow,
             snow_was: 0.0,
             snow_on_edits: false,
@@ -3318,6 +3332,20 @@ impl TerrainStream {
         }
     }
 
+    /// The same for what the grains wrote, which they know of.
+    pub(crate) fn mark_written_by_grains(&mut self, key: (i32, i32)) {
+        let told = self.static_keys.flow.contains(&key);
+        self.mark_written(key);
+        if !told {
+            self.static_keys.flow.remove(&key);
+        }
+    }
+
+    /// The columns written or come since this was last asked, but by the grains.
+    pub(crate) fn take_flow_changes(&mut self) -> Vec<(i32, i32)> {
+        self.static_keys.flow.drain().collect()
+    }
+
     /// The bricks of the columns written since the renderer last took them (`TreeLod.editColumns`).
     pub fn take_render_edits(&mut self) -> Vec<([i32; 3], NodeContent)> {
         let mut out = std::mem::take(&mut self.render_backlog);
@@ -3329,11 +3357,11 @@ impl TerrainStream {
 
     /// The columns loaded or written since the last call, as the static matter's view holds them, and those gone.
     pub fn take_static_changes(&mut self) -> Option<(Vec<StaticColumnEntry>, Vec<(i32, i32)>)> {
-        if self.static_keys.is_empty() {
+        if self.static_keys.keys.is_empty() {
             return None;
         }
         let (mut changed, mut gone) = (Vec::new(), Vec::new());
-        for k in self.static_keys.drain() {
+        for k in self.static_keys.keys.drain() {
             match self.columns.get(&k) {
                 Some(c) => changed.push(c.as_static_entry()),
                 None => gone.push(k),
@@ -3344,7 +3372,7 @@ impl TerrainStream {
 
     /// Build a [`StaticTerrainView`] snapshot for [`tp_physics::StaticMatter::set_terrain`].
     pub fn build_static_view(&mut self) -> StaticTerrainView {
-        self.static_keys.clear();
+        self.static_keys.keys.clear();
         let mut cols = FxHashMap::default();
         for (&k, c) in &self.columns {
             cols.insert(k, c.as_static_entry());

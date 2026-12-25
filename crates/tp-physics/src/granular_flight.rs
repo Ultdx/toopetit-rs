@@ -411,6 +411,7 @@ impl Granular {
                 let m = matter(n - left);
                 if let Some((s, cell)) = w.place(DVec3::new(x, y, z), m) {
                     left -= 1;
+                    self.relaxation.laid(s, cell);
                     // (cohesive matter set down on the terrain: nothing around it moves for it)
                     if s.is_some() || self.table.is_granular(m) {
                         self.relaxation.edit(s, cell);
