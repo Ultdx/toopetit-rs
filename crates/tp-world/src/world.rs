@@ -2351,7 +2351,8 @@ impl VoxelWorld {
         // 1. Edit overlapping voxel objects (`targets`: those only).
         let obj_ids: Vec<ObjectId> = match targets {
             Some(t) => t.to_vec(),
-            None => self.objects.keys().collect(),
+            // (what is made for this world's own view alone is no matter of it)
+            None => self.objects.keys().filter(|id| !self.visual_objects.contains(id)).collect(),
         };
         for oid in obj_ids {
             let (olo, ohi, origin, rot, is_static) = {
@@ -3032,7 +3033,7 @@ impl VoxelWorld {
             .objects
             .iter()
             .filter_map(|(id, o)| {
-                if self.model_actors.part_of.contains_key(&id) {
+                if self.model_actors.part_of.contains_key(&id) || self.visual_objects.contains(&id) {
                     return None;
                 }
                 let (lo, hi) = o.world_aabb();
