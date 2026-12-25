@@ -8020,8 +8020,8 @@ A stair of galleries and a bend keep their ceilings there without the rule as we
 The flow's budget counted a check the same whether it looked at ten cells or at thousands. Sixteen cells looked at count as a check now (`LOOKED_A_CHECK`): over the crossings of two vaults, 8,300 to
 9,500 cells are looked at in the longest step, and the galleries hold.
 
-Left to do: one check is not cut short. A roof too wide that does come down still looks at up to 6.0 million cells in one step, for the 16,000 cells it takes down: 2 to 11 s on the loaded machine of the
-tests.
+One check was not cut short: a roof too wide that does come down looked at up to 6.0 million cells in one step, for the 16,000 cells it takes down, 2 to 11 s on the loaded machine of the tests (see *A wide
+roof comes down over as many steps as it takes*).
 
 ## A plant told to leave stays in the image until what replaces it is there
 
@@ -8061,3 +8061,53 @@ stands in wait now until it has left, apart from the others (`snow_held`): in th
 
 - `a_plant_that_waits_to_leave_stays_as_the_snow_comes`: 14 cm of snow come where a plant waits to leave. What is left of it in the image at the least: 13 % before, 100 % now, two runs of each, the same.
   Once it has left, nothing waits any more.
+
+## A wide roof comes down over as many steps as it takes
+
+The check of one cell of a roof with nothing to hold it finds all those that fall with it. It is cut short at 6,000 cells looked at now (`LOOKED_MOST`), and the next step goes on from there: the columns
+found so far are kept (`Search`), then how high each goes, all of it still there, then they come down, 4,096 cells a step and a block more, block after block for none to be cut in two.
+
+- What each column holds around the roof is kept (`hollows.rs`, `Columns`): a roof that hangs asks it in up to 24 layers, one after the other. Thirty-two of these count as one cell looked at. What the
+  grains write is told by cells, what others write by columns (`take_flow_changes`, filled wherever the static matter's view is told); those with a body or an object over them are read again every four
+  seconds. Read again whole every so often, a room 9 m wide took most of each step's share for what was known already, and had not come down after 150 s.
+- A first way kept no place: the whole search began again each step with what had been read, kept for one second. In a game's room 10 m wide, already domed, it took longer than that: 10 to 21 ms a step
+  without end, and the roof stayed up. The rooms of the tests were too plain to tell.
+- The oracle's own flow has no budget and is not cut: `granular_oracle` passes as it did.
+
+## A trench costs less a step
+
+The list of a column's edits is looked up once a run of cells, the matters a cut may take once a cut, and an object made for the view alone (a blade in the hand, an effect) is left out of the cuts and
+blasts that name no target: it lost cells, on one side of the network alone. In a game's trench, `wake_surface` took 3.9 ms a step before and 2.9 after, one run of each.
+
+## The ground a dig cuts free may be looked for beside the steps alone
+
+`VoxelWorld::ground_beside` does for the ground what `cuts_beside` did for it and the trees together: a game whose felled trees must be shared out in the step of the blow had neither. In a game's turn dug
+10 cm at a time, that search took 137 and 187 ms of the two longest steps, on a loaded machine.
+
+## A box turned any way, and protocol 8
+
+`ModifyShape::Slab`: its centre, its half extents, its turn. A passage dug aslant was cut in boxes a cell wide, 150 for a layer at 45 degrees; two slabs laid end to end leave no cell between them. The box
+around a blade was wrong too: the corners of a thick one were left out, a thin disc's was read for nothing. A client of protocol 7 is refused.
+
+## A model's parts are kept for its next actors
+
+An actor's parts were cut out of its model and painted again each time one came. They are kept by model with their masses, shared until one is written; `VoxelWorld::prepare_model` makes them as a game
+loads. In a game, the first of a model took 137 to 212 ms and the second 2.
+
+## The ridges of steep rock are shaded as the rest of it
+
+A block of 2³ cells along a ridge has matter on two sides and no plane: a square each. Those of the ground blend with the ones beside them now, and a face turned away from its block's normal takes it seen in
+the face's mirror. Looked at in one view: the squares along the ridges are gone, a few lit steps and dark hollows stay.
+Close to a cliff the view's pass takes 1.25 ms and took 1.19 (960 × 540 traced, three runs of each, a machine at rest); from afar the same 0.09.
+
+## A flying cube shows its near faces
+
+The six faces of a particle were drawn one over the other, their depth not written, as the oracle does: of the two along an axis the last one stayed, turned away from the eye as often as not, and lit as
+such. With the sun behind the eye, grains and drops looked in the shade. The faces turned away are not drawn any more, and the cube's corners turn the same way on each. With the sun the ground sends back
+(just as new), a flying cube is lit as an object of the same matter beside it: sunlit, against the sun, under a roof (`particles_lit`).
+
+## What a ground not loaded holds is read once
+
+A body over displaced ground whose columns are not there reads the relief they would be made from, microseconds a cell, and asks for the same cells at each step. In a game's save with trees cut far away, 88
+to 247 ms a step went there for the first 22. Each cell is kept once read (`ReliefRead`). Making the columns as the world loads (`load_ground_under_bodies`) was tried in that game: 6.5 to 7 s more of
+loading, and the steps nearly as long.
