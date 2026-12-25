@@ -414,7 +414,7 @@ impl RenderTreeLod {
         if rt.spec.scatter.as_ref().is_none_or(|s| s.is_empty()) {
             return true;
         }
-        if rt.ask_regions(&[(lo, hi, 0)]) {
+        if rt.ask_regions(&[(lo, hi, 0)], crate::tree_lod::Need::Now) {
             return false;
         }
         let keys: Vec<(usize, i32, bool)> = rt.job.instances_in(lo, hi).iter().map(|i| (i.rule_index, i.seed, false)).collect();

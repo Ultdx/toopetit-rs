@@ -223,7 +223,7 @@ impl RenderTreeLod {
         if boxes.is_empty() {
             return;
         }
-        let (regions, made) = (!rt.ask_regions(&boxes), rt.job.warm_variants_detached(&variants));
+        let (regions, made) = (!rt.ask_regions(&boxes, crate::tree_lod::Need::Now), rt.job.warm_variants_detached(&variants));
         if regions && made {
             rt.foreseen.clear();
         }
@@ -404,7 +404,7 @@ impl RenderTreeLod {
         let detach = self.detach_scatter;
         let rt = self.terrain.as_mut()?;
         let (rule, seed) = u.variant;
-        if detach && (rt.ask_regions(&[(u.inst.lo, u.inst.hi, 0)]) || !rt.job.warm_variants_detached(&[(rule, seed, false)])) {
+        if detach && (rt.ask_regions(&[(u.inst.lo, u.inst.hi, 0)], crate::tree_lod::Need::Now) || !rt.job.warm_variants_detached(&[(rule, seed, false)])) {
             return None;
         }
         Some(rt.job.variant_volume(rule, seed, false).map_err(|_| ()))

@@ -155,6 +155,17 @@ pub fn want_key(apparent: f64, d: f64, detail: f64, behind: bool, unseen: bool) 
 /// key of these.
 const SEEN_COARSE: f64 = 100.0;
 
+/// What waits for a region of plants to be placed, the most pressing first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Need {
+    /// A node the eye sees too coarse, or an edit under way.
+    Now,
+    /// A node hardly seen.
+    Soon,
+    /// Nothing yet: asked ahead.
+    Ahead,
+}
+
 /// [`want_key`], the wants that the eye sees too coarse first (over [`SEEN_COARSE`]).
 fn want_first(apparent: f64, d: f64, detail: f64, behind: bool, unseen: bool) -> f64 {
     let key = want_key(apparent, d, detail, behind, unseen);
@@ -797,7 +808,7 @@ impl TerrainRuntime {
             queries.push((lo, hi, if ck <= 3 { 0 } else { (1i32 << ck) / 2 }));
         }
         if !queries.is_empty() {
-            let _ = self.ask_regions(&queries);
+            let _ = self.ask_regions(&queries, Need::Ahead);
         }
     }
 
@@ -823,20 +834,20 @@ impl TerrainRuntime {
     }
 
     /// The regions those queries read asked of their thread, what it placed taken: true when some are still missing. (False without the
-    /// thread: placed by the caller.)
-    pub(crate) fn ask_regions(&mut self, queries: &[([f64; 3], [f64; 3], i32)]) -> bool {
+    /// thread: placed by the caller.) `need`: what waits for them.
+    pub(crate) fn ask_regions(&mut self, queries: &[([f64; 3], [f64; 3], i32)], need: Need) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(t) = self.region_thread.as_mut() {
             if t.take(&mut self.job) {
                 let asks = self.job.regions_missing(queries);
                 let missing = !asks.is_empty();
                 let eye = [self.eye_v_now[0], self.eye_v_now[2]].map(|v| (v / f64::from(tp_scene::scatter::CHUNK_SIZE * 16)).floor() as i32);
-                t.ask(asks, eye);
+                t.ask(asks, eye, need);
                 return missing;
             }
             self.region_thread = None;
         }
-        let _ = queries;
+        let _ = (queries, need);
         false
     }
 
@@ -934,7 +945,7 @@ impl TerrainRuntime {
 
         // The scatter regions not there yet: placed here during the warm-up, else on their thread, their nodes asked again later.
         let t0 = Instant::now();
-        let placing = !wait && self.ask_regions(&region_queries);
+        let placing = !wait && self.ask_regions(&region_queries, Need::Now);
         // A live region thread already checked the complete batch in ask_regions.
         if wait || !self.places_apart() {
             self.job.warm_regions_lod(&region_queries);
@@ -2569,11 +2580,11 @@ impl RenderTreeLod {
             // (those whose plants are not placed yet, or whose tiles are not made, left for later and the next one looked at: the first of the queue are the
             // same from a frame to the next, and a batch of them alone was put off whole, those behind them ready)
             let mut late: Vec<usize> = Vec::new();
-            let mut asks: Vec<PlantsAsked> = Vec::new();
+            let mut asks: [Vec<PlantsAsked>; 2] = Default::default();
             let places_asked = &mut self.places_asked;
             // (nor the nodes an object told to leave still stands in, finer once it has left: theirs would be made without it)
             let standing = if warm_up_mode { Vec::new() } else { rt.standing(crate::unstamp::STANDS * self.together_s) };
-            let mut ready = |rt: &mut TerrainRuntime, late: &mut Vec<usize>, id: usize, node: (u8, i32, i32, i32)| {
+            let mut ready = |rt: &mut TerrainRuntime, late: &mut Vec<usize>, key: f64, id: usize, node: (u8, i32, i32, i32)| {
                 if rt.stands_in(&standing, node.0, [node.1, node.2, node.3]) {
                     return false;
                 }
@@ -2596,7 +2607,7 @@ impl RenderTreeLod {
                 let Err(missing) = rt.children_ready(node) else { return true };
                 late.push(id);
                 if !missing.is_empty() {
-                    asks.extend(missing.iter().copied());
+                    asks[usize::from(key < SEEN_COARSE)].extend(missing.iter().copied());
                     places_asked.insert(id, (now, missing));
                 }
                 false
@@ -2610,7 +2621,7 @@ impl RenderTreeLod {
                 from -= 1;
                 scanned += 1;
                 let (key, id, stamp, k, bx, by, bz) = self.asked_queue[from];
-                if wanted(&self.store, &self.in_flight, id, stamp) && ready(&mut *rt, &mut late, id, (k, bx, by, bz)) {
+                if wanted(&self.store, &self.in_flight, id, stamp) && ready(&mut *rt, &mut late, key, id, (k, bx, by, bz)) {
                     wants.push((key, id, k, bx, by, bz));
                 }
             }
@@ -2620,7 +2631,7 @@ impl RenderTreeLod {
                 scanned += 1;
                 let (key, id, stamp, k, bx, by, bz, _) = self.want_queue[self.fine_next];
                 self.fine_next += 1;
-                if wanted(&self.store, &self.in_flight, id, stamp) && !wants.iter().any(|w| w.1 == id) && !late.contains(&id) && ready(&mut *rt, &mut late, id, (k, bx, by, bz)) {
+                if wanted(&self.store, &self.in_flight, id, stamp) && !wants.iter().any(|w| w.1 == id) && !late.contains(&id) && ready(&mut *rt, &mut late, key, id, (k, bx, by, bz)) {
                     wants.push((key, id, k, bx, by, bz));
                 }
             }
@@ -2631,7 +2642,7 @@ impl RenderTreeLod {
                 }
                 let Some((key, id, stamp, k, bx, by, bz)) = self.asked_queue.pop() else { break };
                 scanned += 1;
-                if wanted(&self.store, &self.in_flight, id, stamp) && !wants.iter().any(|w| w.1 == id) && ready(&mut *rt, &mut late, id, (k, bx, by, bz)) {
+                if wanted(&self.store, &self.in_flight, id, stamp) && !wants.iter().any(|w| w.1 == id) && ready(&mut *rt, &mut late, key, id, (k, bx, by, bz)) {
                     wants.push((key, id, k, bx, by, bz));
                     fine += usize::from(key < SEEN_COARSE);
                 }
@@ -2646,13 +2657,13 @@ impl RenderTreeLod {
                     break;
                 }
                 self.want_next += 1;
-                if wanted(&self.store, &self.in_flight, id, stamp) && !sent.contains(&id) && ready(&mut *rt, &mut late, id, (k, bx, by, bz)) {
+                if wanted(&self.store, &self.in_flight, id, stamp) && !sent.contains(&id) && ready(&mut *rt, &mut late, key, id, (k, bx, by, bz)) {
                     wants.push((key, id, k, bx, by, bz));
                     fine += usize::from(key < SEEN_COARSE);
                 }
             }
-            if !asks.is_empty() {
-                let _ = rt.ask_regions(&asks);
+            for (asks, need) in asks.iter().zip([Need::Now, Need::Soon]).filter(|(asks, _)| !asks.is_empty()) {
+                let _ = rt.ask_regions(asks, need);
             }
             self.trace.deferred += late.len() as u64;
             self.deferred.extend(late.into_iter().map(|id| (id, now)));
