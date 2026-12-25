@@ -3890,13 +3890,14 @@ mod tests {
         w.terrain.preload_around(DVec3::ZERO, 0, 400);
         let keys: Vec<(i32, i32)> = (-2..2).flat_map(|x| (-2..2).map(move |z| (x, z))).collect();
         w.terrain.ensure_columns(&keys, 0);
+        // (and which of them other threads made)
         let mut on = |cells: f64| -> (Vec<(i32, i32)>, usize) {
             let made = w.terrain.each_column(&keys, cells, |c| ((c.cx, c.cz), std::thread::current().id()));
             (made.iter().map(|m| m.0).collect(), made.iter().filter(|m| m.1 != std::thread::current().id()).count())
         };
         assert_eq!(on(47_000.0), (keys.clone(), 0));
-        // (called from out of rayon's own threads, all of it is theirs)
-        assert_eq!(on(5e6), (keys.clone(), if cfg!(target_arch = "wasm32") { 0 } else { keys.len() }));
+        // (by as many as are free: none, when they have other work)
+        assert_eq!(on(5e6).0, keys);
     }
 
     #[test]

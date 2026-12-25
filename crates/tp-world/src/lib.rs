@@ -56,6 +56,7 @@ pub mod world_queries;
 mod cuts_ahead;
 mod islands_beside;
 pub mod terrain_islands;
+mod shared_work;
 pub mod terrain_stream;
 pub mod transactions;
 pub mod taken;

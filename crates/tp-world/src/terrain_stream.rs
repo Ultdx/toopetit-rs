@@ -2407,14 +2407,9 @@ impl TerrainStream {
         let mut cols: Vec<(usize, &mut TerrainColumn)> = self.columns.iter_mut().filter_map(|(k, c)| rank.get(k).map(|&i| (i, c))).collect();
         cols.sort_unstable_by_key(|c| c.0);
         assert_eq!(cols.len(), keys.len(), "every column asked for is loaded, once");
-        // (rayon on the native targets only: the core crates build for wasm32)
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            use rayon::prelude::*;
-            cols.into_par_iter().with_max_len(1).map(|(_, c)| f(c)).collect()
-        }
-        #[cfg(target_arch = "wasm32")]
-        cols.into_iter().map(|(_, c)| f(c)).collect()
+        // (by the step's own thread and those free to help it: by rayon's alone, a step waited 0.3 s for one the system had left aside)
+        let cols: Vec<std::sync::Mutex<&mut TerrainColumn>> = cols.into_iter().map(|(_, c)| std::sync::Mutex::new(c)).collect();
+        crate::shared_work::share(cols.len(), |k| f(&mut cols[k].lock().unwrap_or_else(|e| e.into_inner())))
     }
 
     /// Unload a single column (`terrain.ts:unload`), keeping its edits, its generated copy and its render backlog, recording it in `left`
