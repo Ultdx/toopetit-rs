@@ -173,3 +173,52 @@ fn it_leaves_a_nook_no_wider_than_itself() {
     }
     assert!(w.position.x > 1.0, "held at {:.2}", w.position);
 }
+
+/// Sand put over a walker that stands, higher than a step: whole, or but for a corner of its footprint. It stays on its floor, walks out of it, and stands on the floor again once it is
+/// taken away.
+#[test]
+fn it_stays_on_its_floor_when_buried() {
+    struct Heap {
+        /// The sand's sides (x, z), and its height.
+        sand: Option<[f64; 5]>,
+    }
+    impl WalkerQueries for Heap {
+        fn area(&mut self, _: &WalkerState, _: f64) -> bool {
+            false
+        }
+        fn sweep_clear(&mut self, _: &WalkerState, _: usize, _: f64) -> bool {
+            false
+        }
+        fn ray(&mut self, o: DVec3, d: DVec3, length: f64, statics: bool) -> Option<f64> {
+            // (a slab one falls out of the world under, as a gallery's floor cut deep)
+            let full = |p: DVec3| (p.y < 0.0 && p.y > -1.0) || self.sand.is_some_and(|[x0, x1, z0, z1, h]| p.y >= 0.0 && p.y < h && p.x > x0 && p.x < x1 && p.z > z0 && p.z < z1);
+            statics.then(|| (0..=(length / 0.005) as i32).map(|k| k as f64 * 0.005).find(|t| full(o + d * *t))).flatten()
+        }
+    }
+    for (what, sand) in [
+        ("whole", [-0.8, 0.8, -0.8, 0.8, 1.0]),
+        ("over its head", [-0.8, 0.8, -0.8, 0.8, 3.0]),
+        ("but for a corner", [-0.1, 0.8, -0.1, 0.8, 1.0]),
+        ("but for a side", [-0.1, 0.8, -0.8, 0.8, 1.0]),
+    ] {
+        let mut w = WalkerState::new(DVec3::new(0.0, 0.02, 0.0), 0.22, 1.7, 0.35, 1.1);
+        w.max_slope = 50f64.to_radians().tan();
+        let mut q = Heap { sand: None };
+        let steps = |w: &mut WalkerState, q: &mut Heap, n: i32| (0..n).for_each(|_| walk_step(w, q, 1.0 / 60.0));
+        steps(&mut w, &mut q, 30);
+        assert!(w.grounded && w.position.y.abs() < 0.01, "{what}: it stands first, at {:.2}", w.position);
+        let floor = w.position.y;
+        q.sand = Some(sand);
+        steps(&mut w, &mut q, 60);
+        assert!(w.grounded && (w.position.y - floor).abs() < 0.02, "{what}: buried, at {:.2}", w.position);
+        let mut out = w.clone();
+        (out.input.move_xz, out.input.speed) = ([-1.0, 0.0], 2.5);
+        steps(&mut out, &mut q, 60);
+        assert!(out.grounded && out.position.x < -1.2 && out.position.y.abs() < 0.02, "{what}: walked out, at {:.2}", out.position);
+        q.sand = None;
+        w.input.move_xz = [1.0, 0.0];
+        w.input.speed = 2.5;
+        steps(&mut w, &mut q, 60);
+        assert!(w.grounded && w.position.x > 2.0 && w.position.y.abs() < 0.02, "{what}: once it is gone, at {:.2}", w.position);
+    }
+}

@@ -5,7 +5,7 @@
 use glam::DVec3;
 use tp_physics::{StaticCursor, WalkerQueries, WalkerState, sweep_box, walk_step, walker_area};
 use tp_scene::{FsAssetSource, load_scene};
-use tp_world::VoxelWorld;
+use tp_world::{Command, CommandOutcome, ModifyOp, ModifyShape, UndoMode, VoxelWorld};
 
 struct Columns<'a>(StaticCursor<'a>);
 
@@ -131,5 +131,45 @@ fn a_cracked_ground_is_crossed() {
         }
         println!("{name}: {:.0} % of the way at least", 100.0 * least);
         assert!(least > 0.75, "{name}: held, {least:.2} of the way");
+    }
+}
+
+/// A block of stone made over a walker that stands, higher than its head: left alone it stays on its floor, and it walks out whichever way it goes.
+#[test]
+fn a_walker_in_a_block_of_stone_walks_out() {
+    let mut w = VoxelWorld::from_loaded_scene(&load_scene("test-materials", &FsAssetSource::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"))).unwrap());
+    w.terrain.active_radius_cols = 8;
+    // (flat, and none of the scene's objects about)
+    let (x, z) = (10.3, 10.3);
+    w.terrain.preload_around(DVec3::new(x, 0.0, z), 0, 400);
+    w.refresh_statics();
+    let mut body = WalkerState::new(DVec3::new(x, w.terrain.ground_height_m(x, z) + 0.02, z), 0.22, 1.7, 0.35, 1.1);
+    body.max_slope = 50f64.to_radians().tan();
+    let walk = |w: &VoxelWorld, body: &mut WalkerState, way: [f64; 2], steps: usize| {
+        let mut columns = Columns(w.static_matter.cursor());
+        (body.input.move_xz, body.input.speed) = (way, 2.5);
+        (0..steps).for_each(|_| walk_step(body, &mut columns, 1.0 / 60.0));
+    };
+    walk(&w, &mut body, [0.0; 2], 30);
+    let floor = body.position;
+    assert!(body.grounded && floor.y.abs() < 0.01, "it stands first, at {floor:.2}");
+    // (where it goes with no block)
+    let way = |k: usize| { let (s, c) = (k as f64 * std::f64::consts::FRAC_PI_4).sin_cos(); [c, s] };
+    let free: Vec<WalkerState> = (0..8).map(|k| { let mut b = body.clone(); walk(&w, &mut b, way(k), 90); b }).collect();
+    let stone = w.palette.material_index("limestone").unwrap();
+    let block = ModifyShape::Box { min: [x - 1.0, floor.y, z - 1.0], max: [x + 1.0, floor.y + 2.1, z + 1.0] };
+    let CommandOutcome::Modify(r) = w.apply_command(Command::ModifyVolume { shape: block, op: ModifyOp::Add, material: stone, only_materials: None, undo: UndoMode::None, targets: None }) else {
+        panic!("refused")
+    };
+    assert!(r.cells_changed > 7_000_000, "{} cells of stone", r.cells_changed);
+    w.refresh_statics();
+    walk(&w, &mut body, [0.0; 2], 120);
+    assert!(body.grounded && (body.position - floor).length() < 0.05, "left alone, from {floor:.2} to {:.2}", body.position);
+    for (k, free) in free.iter().enumerate() {
+        let mut out = body.clone();
+        walk(&w, &mut out, way(k), 90);
+        let gone = (out.position - floor).with_y(0.0).length();
+        let apart = (out.position - free.position).length();
+        assert!(gone > 3.5 && apart < 0.05 && out.grounded && free.grounded, "towards {:.1?}: at {:.2} from {floor:.2}, {:.2} without the block", way(k), out.position, free.position);
     }
 }
