@@ -2215,7 +2215,15 @@ impl VoxelRenderer {
         ];
         p.prev_forward = [pc.forward[0], pc.forward[1], pc.forward[2], pc.fov];
         p.prev_right = [pc.right[0], pc.right[1], pc.right[2], pc.aspect];
-        p.prev_up = [pc.up[0], pc.up[1], pc.up[2], 0.0];
+        // (w: which tiles trace their light again at this image, one in two in turns, the others showing what their pixels kept. Told 0 at each image, the same tiles always
+        // traced, the rest never did: a checkerboard of 32 pixels over the shade after a cut)
+        let keeps = p.prev_eye[3] > 1.5;
+        p.prev_up = [pc.up[0], pc.up[1], pc.up[2], if keeps { (self.frame % 2) as f32 } else { 0.0 }];
+        // (the share of what is traced again, + 10 its eight neighbours averaged, + 100 each pixel keeps its own value and not that average, which spread at each image: the
+        // oracle's. At 0, what was traced was thrown away wherever something was kept)
+        if keeps {
+            p.fog_color[3] = 0.35 + 10.0 + 100.0;
+        }
 
         p.image = [1.0, if self.env.indoor { 0.12 } else { 0.03 }, 1.0, 1.0];
         // (y: 1, or over 1.5 the word of the regions' map in the objects' slots + 2: `regionOf`)
