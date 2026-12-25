@@ -29,6 +29,8 @@ const NEAR: i32 = 8;
 const WRITTEN_A_CHECK: usize = 32;
 /// The same, the cells it may look at to find what holds a roof: under a wide one, a check looks at thousands.
 const LOOKED_A_CHECK: u64 = 16;
+/// The cells a check may look at in a game's budget before the search of a roof that comes down is left for the next pass, which goes on with what this one has read.
+const LOOKED_MOST: u64 = 24_000;
 /// Fewer cells than this: no block, crumbled as usual (`RUBBLE_LIMIT`).
 pub const RUBBLE_LIMIT: usize = 512;
 /// Reach of the relaxation around an edit from outside (`ZONE_MARGIN`, cells).
@@ -149,6 +151,15 @@ impl Cells {
         self.at.remove(&k);
     }
 
+    /// A cell just taken out, the first again.
+    fn put_back(&mut self, k: u64) {
+        if let std::collections::hash_map::Entry::Vacant(e) = self.at.entry(k) {
+            e.insert(self.next);
+            self.order.push_front((k, self.next));
+            self.next = self.next.wrapping_add(1);
+        }
+    }
+
     fn pop(&mut self) -> Option<u64> {
         while let Some((k, n)) = self.order.pop_front() {
             if self.at.get(&k) == Some(&n) {
@@ -203,6 +214,8 @@ pub struct RelaxStats {
     pub fell_as_cells: u64,
     /// Cells looked at to find what holds a roof (`held`): what it costs.
     pub looked: u64,
+    /// Passes that left the search of a roof to the next.
+    pub left: u64,
 }
 
 /// The relaxation's state: the cells to check, where they may move, the edits not collected yet.
@@ -217,8 +230,15 @@ pub struct Relaxation {
     marks: Vec<Marks>,
     marked: FxHashMap<IVec3, usize>,
     last: Option<(IVec3, usize)>,
-    /// The cells of a roof this pass has seen stand over nothing.
+    /// The cells of a roof seen to stand over nothing, or too little.
     hollows: Hollows,
+    /// A roof that comes down is being searched: each walk begins by what is known of its line, from its first cell on.
+    searching: bool,
+    /// The count of cells looked at past which a check leaves its search to the next pass (a game's budget), and whether the last one did.
+    looked_most: Option<u64>,
+    left: bool,
+    /// The cell whose search was left, how many columns it had found, and how often in a row it found no more: it may look at twice as many each time, so as to end.
+    slow: Option<(u64, usize, u32)>,
     /// Cells written since the start, for what a check costs.
     written: usize,
     pub calms: Vec<Calm>,
@@ -256,6 +276,11 @@ fn queue(q: &mut Vec<(Space, Cells)>, s: Space) -> &mut Cells {
 }
 
 impl Relaxation {
+    /// Whether this check has looked at all the cells it may.
+    fn looked_enough(&self) -> bool {
+        self.looked_most.is_some_and(|most| self.stats.looked > most)
+    }
+
     /// The cells to check, as the next pass reads them.
     pub fn queued(&self) -> impl Iterator<Item = (Space, IVec3)> + '_ {
         self.queues.iter().flatten().flat_map(|(s, c)| c.iter().map(|k| (*s, cell(k))))
@@ -276,6 +301,7 @@ impl Relaxation {
         self.edits.clear();
         self.edited.clear();
         self.zones.clear();
+        self.hollows.clear();
     }
 
     /// The list of the cells written in a column of the terrain, or in an object (`column` (0, 0)). The lists are collected in the order
@@ -358,6 +384,7 @@ impl Granular {
             .collect();
         for (s, lo, hi) in boxes {
             r.zone(s, lo, hi, ZONE_MARGIN);
+            r.hollows.forget(s, lo, hi);
         }
     }
 
@@ -376,7 +403,8 @@ impl Granular {
 
     /// The pass itself (`relax`), then the zones closed when nothing is left to settle.
     pub fn settle<W: GrainWorld + ?Sized>(&mut self, w: &mut W, tick: u64) {
-        self.relaxation.hollows.begin();
+        let kept = self.relaxation.budget.is_some();
+        self.relaxation.hollows.begin(kept);
         self.relax(w, tick);
         self.relaxation.hollows.end();
         let r = &mut self.relaxation;
@@ -504,6 +532,7 @@ impl Granular {
             return;
         };
 
+        let left_before = self.relaxation.stats.left;
         let run_queue = |me: &mut Self, w: &mut W, q: usize, mut share: usize| -> usize {
             while share > 0 {
                 let Some(s) = me.relaxation.queues[q].first().map(|e| e.0) else { break };
@@ -514,7 +543,15 @@ impl Granular {
                     let cohesive = !me.table.is_granular(m) && me.table.overhang[m as usize] > 0;
                     me.relaxation.stats.checks += 1;
                     let (before, looked) = (me.relaxation.written, me.relaxation.stats.looked);
+                    let slow = me.relaxation.slow.filter(|l| l.0 == k).map_or(0, |l| l.2);
+                    (me.relaxation.looked_most, me.relaxation.left) = (Some(looked + (LOOKED_MOST << slow.min(16))), false);
                     let moved = me.check(w, s, c.x, c.y, c.z, tick);
+                    me.relaxation.looked_most = None;
+                    if me.relaxation.left {
+                        me.relaxation.stats.left += 1;
+                        me.relaxation.queues[q][0].1.put_back(k);
+                        return 0;
+                    }
                     let written = me.relaxation.written - before;
                     if moved {
                         me.relaxation.stats.moved += 1;
@@ -537,7 +574,7 @@ impl Granular {
             let active_share = total_budget - urgent_share;
             let u_rem = run_queue(self, w, URGENT, urgent_share);
             let a_rem = run_queue(self, w, ACTIVE, active_share + u_rem);
-            if a_rem > 0 {
+            if a_rem > 0 && self.relaxation.stats.left == left_before {
                 let _ = run_queue(self, w, URGENT, a_rem);
             }
         } else {
@@ -823,6 +860,15 @@ impl Granular {
         if self.held(w, s, x, y, z, m) {
             return false;
         }
+        self.relaxation.searching = true;
+        let fell = self.come_down(w, s, x, y, z, m, tick);
+        self.relaxation.searching = false;
+        fell
+    }
+
+    /// An unheld cell comes down with those around it; false when their search is left to the next pass.
+    #[allow(clippy::too_many_arguments)]
+    fn come_down<W: GrainWorld + ?Sized>(&mut self, w: &mut W, s: Space, x: i32, y: i32, z: i32, m: u8, tick: u64) -> bool {
         // (the unheld cells around it on its layer fall with it, and with each the cells above it that its fall leaves unheld)
         let mut region = vec![(x, z)];
         let mut seen: FxHashSet<(i32, i32)> = FxHashSet::from_iter([(x, z)]);
@@ -830,8 +876,16 @@ impl Granular {
         self.spread(w, s, y, &mut region, &mut seen, &mut i, CRUMBLE_REGION);
         let piece = self.table.piece[m as usize];
         if piece > 0 && region.len() >= CRUMBLE_REGION && self.collapse(w, s, &mut region, y, tick) {
+            self.relaxation.slow = None;
             return true;
         }
+        if self.relaxation.left {
+            let (k, n) = (key(x, y, z), region.len());
+            let times = self.relaxation.slow.filter(|l| l.0 == k && n <= l.1).map_or(0, |l| l.2 + 1);
+            self.relaxation.slow = Some((k, n, times));
+            return false;
+        }
+        self.relaxation.slow = None;
         // (matter breaking in pieces: blocks of `side`² columns cut every `side` layers, each a piece kept whole)
         let side = if piece > 0 { piece_side(piece, region.len() * piece as usize) } else { 4 };
         let mut blocks = Blocks::default();
@@ -873,6 +927,10 @@ impl Granular {
         most: usize,
     ) {
         while *i < region.len() && region.len() < most {
+            if self.relaxation.looked_enough() {
+                self.relaxation.left = true;
+                return;
+            }
             let (x, z) = region[*i];
             *i += 1;
             for (dx, dz) in DIRS {
@@ -899,9 +957,16 @@ impl Granular {
         let mut seen: FxHashSet<(i32, i32)> = region.iter().copied().collect();
         let mut i = 0;
         self.spread(w, s, y, region, &mut seen, &mut i, COLLAPSE_REGION);
+        if self.relaxation.left {
+            return false;
+        }
         let Some(base) = w.column_base(s, region[0].0, region[0].1) else { return false };
         let mut entries: Vec<(IVec3, u8)> = Vec::new();
         for &(cx, cz) in region.iter() {
+            // (what is above them asks for more than a pass's: those found come down, the others by the next)
+            if self.relaxation.looked_enough() && entries.len() > RUBBLE_LIMIT {
+                break;
+            }
             for k in y..y + COLLAPSE_DEPTH {
                 let c = w.get(s, cx, k, cz);
                 if !self.crumbles(c) || (k > y && (k - y) % 4 == 0 && self.held(w, s, cx, k, cz, c)) {
@@ -983,9 +1048,13 @@ impl Granular {
         let span = i32::from(self.table.span[m as usize]);
         let most = over.max(span);
         let mut dist = [WALKING; 4];
+        let near = if self.relaxation.searching { 1 } else { NEAR };
         // Which cell each looks at next. They are taken the nearest first, the ways in their order at the same one: as the oracle's, which looks at one cell more each way in turn,
         // but for those known to have too little under them, which change nothing.
         let mut next = [1; 4];
+        if near == 1 {
+            next = std::array::from_fn(|d| self.relaxation.hollows.next(&Walk::new(s, [x, y, z], ways[d]), 1, most, over.min(1)));
+        }
         while let Some(d) = (0..4).filter(|&d| dist[d] == WALKING).min_by_key(|&d| next[d]) {
             let (k, o) = (next[d], dist[d ^ 1]);
             let away = far(k);
@@ -1009,7 +1078,7 @@ impl Granular {
                 let (needs, under) = (away.min(over), w.solid_run(s, px, y, pz, away.min(over)));
                 if under < needs {
                     next[d] = k + 1;
-                    if k >= NEAR {
+                    if k >= near {
                         let walk = Walk::new(s, [x, y, z], ways[d]);
                         self.relaxation.hollows.note(&walk, k, under);
                         next[d] = self.relaxation.hollows.next(&walk, k + 1, most, far(k + 1).min(over));

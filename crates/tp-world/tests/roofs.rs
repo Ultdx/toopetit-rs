@@ -20,6 +20,8 @@ fn flat() -> VoxelWorld {
 
 const HIGH: f64 = 1.2;
 const ROOF: f64 = 0.6;
+/// Cells a step may look at to find what holds the roofs, however wide the room: what a step's checks may (8,000), one roof's search more (24,000) and what the last cell of it asks.
+const LOOKED_A_STEP: u64 = 45_000;
 
 /// A block of limestone, `side` m wide, on a flat ground, `rooms` (x and z, m) cut out of it at its foot, its roof left to settle: the cells that fell, those of the roof missing
 /// at `asked`, the most cells a step has looked at to find what holds it, and written; the flow's whole time and its longest step (ms, told alone).
@@ -66,7 +68,9 @@ fn dug([across, hangs]: [bool; 2], side: f64, block: f64, rooms: &[([f64; 4], f6
         most = [0, 1].map(|k| most[k].max(now[k] - before[k]));
         before = now;
     }
-    println!("the flow's {steps} steps {whole:.0} ms, the longest {longest:.1}; at most {} cells looked at in one, {} come down", most[0], most[1]);
+    let left = w.granular.relaxation.stats.left;
+    println!("the flow's {steps} steps {whole:.0} ms, the longest {longest:.1}; at most {} cells looked at in one, {} come down; {left} searches left to the next", most[0], most[1]);
+    assert!(most[0] < LOOKED_A_STEP, "{} cells looked at in one step", most[0]);
     let o = w.terrain.origin;
     let cell = |v: f64, o: f64| ((v - o) * 100.0).floor() as i32;
     let missing = |&[x, z]: &[f64; 2]| {
@@ -95,9 +99,9 @@ fn a_roof_holds_over_the_crossing_of_two_galleries() {
 #[test]
 fn the_middle_of_too_wide_a_room_comes_down() {
     let asked = [[0.0, 0.0], [1.5, 1.0], [4.4, 4.4], [-4.4, 0.0]];
-    for across in [false, true] {
-        let (fell, missing, _) = settled(across, 10.6, &[[-4.6, -4.6, 4.6, 4.6]], &asked);
-        println!("across {across}: {fell} cells fell, {missing:?} of the roof's 60 missing");
+    for rules in [[false, false], [true, false], [true, true]] {
+        let (fell, missing, _) = dug(rules, 10.6, HIGH + ROOF, &[([-4.6, -4.6, 4.6, 4.6], HIGH)], &asked);
+        println!("across and hanging {rules:?}: {fell} cells fell, {missing:?} of the roof's 60 missing");
         assert!(missing[0] >= 20 && missing[1] >= 20, "its middle comes down");
         assert!(missing[2] == 0 && missing[3] == 0, "it stays by its walls");
     }

@@ -3,8 +3,12 @@
 //! A cell of a roof looks for its walls along the layer, past all the others of the roof that are as unheld as it is: hundreds of cells each way, and its neighbours the same
 //! ones again. Those known to have nothing under them hold nobody up at any distance, and those with a little (what stays by the walls of a roof that comes down) nobody that asks
 //! for more: they are passed 64 at a time.
+//!
+//! The oracle's passes each start knowing nothing. A game's keep what the ones before read, for a second: a roof too wide for one pass is searched over several. What the grains
+//! write is told by [`Hollows::wrote`], what is written from outside by [`Hollows::forget`]; a body or an object that comes under a roof is seen once the second is over.
 
-use rustc_hash::FxHashMap;
+use glam::IVec3;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::granular_relax::Space;
 
@@ -13,6 +17,9 @@ const PART: i32 = 512;
 
 /// What a cell may have under it is known by these steps (cells): less than each.
 const STEPS: [i32; 6] = [1, 8, 16, 32, 64, 96];
+/// Passes what was read is kept for, and the parts kept at most (400 B each).
+const KEPT: u32 = 60;
+const MOST_PARTS: usize = 1 << 14;
 
 /// A line of a layer: its space, its axis (x, z, then the two across), its height, where it is beside the others, and its part.
 type Line = (Space, u8, i32, i32, i32);
@@ -57,24 +64,69 @@ struct Part {
     read: u32,
 }
 
+impl Part {
+    fn clear(&mut self, i: usize) {
+        self.less.iter_mut().for_each(|less| less[i >> 6] &= !(1 << (i & 63)));
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Hollows {
     lines: FxHashMap<Line, Part>,
-    /// How often matter came where there was none: a cell up to 96 over it may have more under it than was read.
+    /// The layers they are of.
+    layers: FxHashSet<(Space, i32)>,
+    /// How often matter came within 96 cells under one of these layers: a cell of it may have more under it than was read.
     raised: u32,
-    /// Kept within a pass only: between two, what comes from outside is not told here (an edit, a body that moves under a cell).
+    /// Within a pass.
     on: bool,
+    /// The passes since the oldest was read.
+    passes: u32,
 }
 
 impl Hollows {
-    pub fn begin(&mut self) {
-        self.lines.clear();
+    /// A pass begins, with what those before read if they are `kept`.
+    pub fn begin(&mut self, kept: bool) {
+        self.passes += 1;
+        if !kept || self.passes > KEPT || self.lines.len() > MOST_PARTS {
+            self.clear();
+            self.passes = 0;
+        }
         self.on = true;
     }
 
     pub fn end(&mut self) {
-        self.lines.clear();
         self.on = false;
+    }
+
+    /// Nothing is known any more: what is written is no longer told.
+    pub fn clear(&mut self) {
+        self.lines.clear();
+        self.layers.clear();
+    }
+
+    /// The cells of a box were written from outside: neither they nor those over them are known any more.
+    pub fn forget(&mut self, space: Space, lo: IVec3, hi: IVec3) {
+        let over = hi.y + STEPS[STEPS.len() - 1];
+        if !self.layers.iter().any(|&(s, y)| s == space && (lo.y..=over).contains(&y)) {
+            return;
+        }
+        for (&(s, axis, y, line, part), known) in &mut self.lines {
+            if s != space || !(lo.y..=over).contains(&y) {
+                continue;
+            }
+            // (where the line goes through the box, by the coordinate it is counted along)
+            let (from, to) = match axis {
+                0 if (lo.z..=hi.z).contains(&line) => (lo.x, hi.x),
+                1 if (lo.x..=hi.x).contains(&line) => (lo.z, hi.z),
+                2 => (lo.x.max(lo.z + line), hi.x.min(hi.z + line)),
+                3 => (lo.x.max(line - hi.z), hi.x.min(line - lo.z)),
+                _ => continue,
+            };
+            let first = part * PART;
+            for i in (from - first).max(0)..=(to - first).min(PART - 1) {
+                known.clear(i as usize);
+            }
+        }
     }
 
     /// The `k`-th cell of a walk has `under` cells of matter under it, no more.
@@ -82,7 +134,10 @@ impl Hollows {
         if self.on {
             let p = walk.at(k);
             let i = p.rem_euclid(PART) as usize;
-            let part = self.lines.entry(walk.part(p)).or_default();
+            let part = self.lines.entry(walk.part(p)).or_insert_with(|| {
+                self.layers.insert((walk.space, walk.y));
+                Part::default()
+            });
             if part.read != self.raised {
                 part.read = self.raised;
                 part.less[1..].fill(Default::default());
@@ -117,13 +172,14 @@ impl Hollows {
         if self.lines.is_empty() {
             return;
         }
-        self.raised = self.raised.wrapping_add(u32::from(matter));
-        for y in y..=y + i32::from(matter) {
+        if matter && self.layers.iter().any(|&(s, l)| s == space && (1..=STEPS[STEPS.len() - 1]).contains(&(l - y))) {
+            self.raised = self.raised.wrapping_add(1);
+        }
+        for y in (y..=y + i32::from(matter)).filter(|&y| self.layers.contains(&(space, y))) {
             for way in [(1, 0), (0, 1), (1, 1), (1, -1)] {
                 let walk = Walk::new(space, [x, y, z], way);
                 if let Some(part) = self.lines.get_mut(&walk.part(walk.from)) {
-                    let i = walk.from.rem_euclid(PART) as usize;
-                    part.less.iter_mut().for_each(|less| less[i >> 6] &= !(1 << (i & 63)));
+                    part.clear(walk.from.rem_euclid(PART) as usize);
                 }
             }
         }
@@ -138,7 +194,7 @@ mod tests {
     #[test]
     fn a_walk_passes_what_is_known_and_no_more() {
         let (mut h, mut known) = (Hollows::default(), std::collections::HashMap::new());
-        h.begin();
+        h.begin(false);
         let ways = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)];
         let mut seed = 7u32;
         let mut random = |n: u32| {
@@ -168,16 +224,30 @@ mod tests {
             }
             // (a cell taken away; one written, or the one under it: what was read as a little is read again, what has nothing under it is not)
             let (_, wx, wz) = cell(random(600) as i32);
-            let matter = random(3) == 0;
-            h.wrote(None, wx, 5 - i32::from(matter) * random(2) as i32, wz, matter);
-            if matter {
+            let (matter, under) = (random(3) == 0, random(2) as i32);
+            h.wrote(None, wx, 5 - i32::from(matter) * under, wz, matter);
+            if matter && under == 1 {
                 known.retain(|_, under| *under == 0);
             }
             for a in 0..4 {
                 known.remove(&(a, wx, wz));
             }
+            // (a box written from outside, in the layer or under it; one over it, or in another space, changes nothing)
+            let (_, bx, bz) = cell(random(600) as i32);
+            let (lo, y) = (IVec3::new(bx, 0, bz), [5, -90, -91, 6][random(4) as usize]);
+            h.forget(None, IVec3::new(lo.x, y, lo.z), IVec3::new(lo.x + 30, y, lo.z + 20));
+            if (-91..=5).contains(&y) {
+                known.retain(|&(_, x, z), _| !((lo.x..=lo.x + 30).contains(&x) && (lo.z..=lo.z + 20).contains(&z)));
+            }
+            // (another pass goes on from there)
+            h.end();
+            h.begin(true);
+            if h.lines.is_empty() {
+                known.clear();
+            }
         }
         h.end();
-        assert_eq!(h.next(&Walk::new(None, [0, 5, 0], (1, 0)), 9, 650, 96), 9, "nothing known between two passes");
+        h.begin(false);
+        assert_eq!(h.next(&Walk::new(None, [0, 5, 0], (1, 0)), 9, 650, 96), 9, "nothing known of a pass whose own is not kept");
     }
 }
