@@ -8162,3 +8162,17 @@ differ, and `the_objects_told_by_tile_make_the_same_image` failed at two to five
   the 1 % that was agreed: not taken.
 - The test accepts four pixels at the most, each less than 1 cm too far, and fails over either. Five runs of it as it is now: all pass, one of them with a pixel 5.7 mm too far, the four others with none.
 - What it can no longer see: an object a tile missed that has another less than 1 cm behind it, over four pixels or fewer.
+
+## A brick given back leaves the line for its surface at once
+
+The bricks that wait for their smooth surface are in two lines, in the order they came. Those given back meanwhile stayed in them, and were taken out together once they were more than those that
+waited: every brick of the line gone through in one image. Each holds the one before and the one after it in its line now, by its row in the atlas: one that comes, is taken or is given back touches
+those alone.
+
+- An eye that goes over `mountains` at 0.12 m an image, 3 000 images, two runs of each. The longest this line took in an image: 8.1 and 6.3 ms before; an image lost 4 ms or more to it 7 times in one
+  run, 6 in the other. Now nothing of it is seen: what is left in the same part of the image is the contact shadows' list as it doubles (0.9 to 4.3 ms, three times a run), and the images in which the
+  machine gave our thread less than two thirds of the time. It was compiling meanwhile, for every run told here and below.
+- `no_call_goes_through_all_that_waits`: 200 000 bricks, two given back for each that comes, each call by the shortest of five passes: 5.3 and 4.9 ms for the longest before, 0.013 ms now, two runs of
+  each.
+- `what_waits_is_taken_in_the_order_it_came`: against a plain list over 30 000 calls, the same bricks are taken in the same order.
+- Its memory: 16 bytes a row of the atlas, 3 MB for 96 layers.
