@@ -8002,8 +8002,8 @@ The foam on wet ground had been corrected in the sea's shader alone. A test hold
 ## A low ceiling hangs from the rock over it
 
 What holds a cell over a hollow was looked for in its own layer alone. Where two vaults cross, or a low room meets a higher one, that layer ends at the other's air: the lower ceiling came down, although
-the rock over it held. It is looked for in the layer that goes on over both, up to a ledge's depth (`overhang`: 96 cells for limestone); a thicker mass still falls, and so does the middle of too wide a
-room. A game's rule (`Relaxation::hangs`), as the one that looks across; the oracle's own is off.
+the rock over it held. It is looked for in the layer that goes on over both, up to a ledge's depth (`overhang`: 96 cells for limestone); a thicker mass still falls. The middle
+of too wide a room, which came down whole without this rule, only loses a few hollows with it (*A wide roof comes down over as many steps as it takes*). A game's rule (`Relaxation::hangs`), as the one that looks across; the oracle's own is off.
 Two vaulted galleries that cross (`tests/roofs.rs`), limestone with no fissure in it, cells come down without the rule and with it, one run on a loaded machine:
 
 | Crossing | Without | With |
@@ -8082,8 +8082,10 @@ A room 9.2 m wide each way under 60 cm of limestone, dug at once (`the_middle_of
 | Across too | 5.6 M | 79 s | 14,063 | 12,432 |
 | Across and hanging, a game's | 0.18 M | 48 s | 12,740 | 4,156 |
 
-- With a game's rules it does not come down whole: a hollow some 40 cm high falls out of it, sheet after sheet, and what has that hollow at its side hangs from the rock over it. The two crossed galleries
-  of the same test keep all of theirs.
+- With a game's rules it does not come down whole: hollows 4 to 24 cm high fall out of it, here and there over some 5 m, 181 litres in all, and what has such a hollow at its side hangs from the rock over it.
+  The same under 3 m of rock. The two crossed galleries of the same test keep all of theirs.
+- What comes down is the same as with no bound at all: 181,372 cells and 31 one by one, in the same places, over 2,600 steps where it took 60, the longest of them a second. The engine
+  before this one followed the same order, four falls of 16,384 cells at the most, and was still looking after 14,400 steps (62 litres down): more comes down in the same time now, not more in all.
 - Four times more cells down a step (16,384) make it 9 % shorter: it is the checks of the cells beside those that fell that take the time.
 - Steps of 0.1 to 3.5 s were timed here and there, some with nothing looked at and no cell waiting: the machine's own, other programs running. No step's time is concluded from these runs.
 

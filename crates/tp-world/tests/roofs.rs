@@ -107,7 +107,7 @@ fn the_middle_of_too_wide_a_room_comes_down() {
         let (fell, missing, _) = dug(rules, 10.6, HIGH + ROOF, &[([-4.6, -4.6, 4.6, 4.6], HIGH)], &asked);
         println!("across and hanging {rules:?}: {fell} cells fell, {missing:?} of the roof's 60 missing");
         assert!(missing[2] == 0 && missing[3] == 0, "it stays by its walls");
-        // (a hollow some 40 cm high comes down out of it; what has that hollow at its side hangs from the rock over it)
+        // (a few hollows come down out of it, 24 cm high at the most; what has one at its side hangs from the rock over it)
         if rules[1] {
             assert!((50_000..1_000_000).contains(&fell), "{fell} cells");
         } else {

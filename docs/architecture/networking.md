@@ -206,6 +206,7 @@ the file holds the world of one moment. The last save, as a game closes, is trie
 | Fire | `fire` | `fire` | `fire` (lit again where it burnt) |
 | Weather, hour, time scale | `env` | `env` | `env` |
 | Grains and chunks in the air, dust, steam | `particles`, `effects` | those still flying | landed first when the world closes |
+| Matter that settles: the cells in line, a roof being searched or half down (`Relaxation`, up to two minutes for a room 9 m wide) | nothing: the cells, as they move (`bricks`) | the cells as they are | the cells as they are: what was still to come down stays up, until something is dug or falls beside it |
 | Rules | events | events | `StepRules::save`, `load` |
 | Players | `players`, `player-states` | both | `players` (place, what their game keeps) |
 | Undo journals | the server's | | not kept |
