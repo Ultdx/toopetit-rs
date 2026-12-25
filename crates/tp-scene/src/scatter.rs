@@ -1746,17 +1746,29 @@ impl TerrainChunkJob {
     /// What a ray reads of the relief at a world point: whether it holds it, and the height its column is surely empty down to (none
     /// outside the terrain). Its displacement is counted, its caves are not.
     pub fn relief_probe(&self, x: f64, y: f64, z: f64) -> Option<(bool, f64)> {
+        self.relief_probe_told(x, y, z).0
+    }
+
+    /// The cell of its relief at a world point (1 cm).
+    pub fn relief_cell(&self, x: f64, y: f64, z: f64) -> [i32; 3] {
+        let o = self.spec.origin;
+        [((x - o[0]) * 100.0).floor() as i32, ((y - o[1]) * 100.0).floor() as i32, ((z - o[2]) * 100.0).floor() as i32]
+    }
+
+    /// The same, and whether the relief is displaced there: the answer is then its whole cell's ([`Self::relief_cell`]).
+    pub fn relief_probe_told(&self, x: f64, y: f64, z: f64) -> (Option<(bool, f64)>, bool) {
         let o = self.spec.origin;
         let (wx, wz) = (((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor());
-        let probe = self.probe.as_ref()?;
+        let Some(probe) = self.probe.as_ref() else { return (None, false) };
         if !probe.displaced_at(wx, wz) {
-            return self.height_at_world(x, z).map(|h| (y < h, h));
+            return (self.height_at_world(x, z).map(|h| (y < h, h)), false);
         }
         let (cx, cz) = self.chunk_of(x, z);
-        self.in_extent(cx, cz).then(|| {
+        let told = self.in_extent(cx, cz).then(|| {
             let (full, down) = probe.displaced_probe(wx, ((y - o[1]) * 100.0).floor(), wz);
             (full, o[1] + down * VOXEL)
-        })
+        });
+        (told, true)
     }
 
     /// Whether its relief has caves or hollows its heights do not tell ([`Self::warm_probe`]).

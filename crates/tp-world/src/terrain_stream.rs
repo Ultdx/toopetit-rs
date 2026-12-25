@@ -3382,6 +3382,7 @@ impl TerrainStream {
             columns: cols,
             job: self.job_ro.as_ref().map(Arc::clone),
             relief_normals: true,
+            relief: Default::default(),
         }
     }
 

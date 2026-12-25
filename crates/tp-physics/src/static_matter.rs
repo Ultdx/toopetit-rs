@@ -17,7 +17,7 @@
 //! - Thread-safe (`Sync`) read snapshots via per-query [`StaticCursor`] so `rayon` threads query
 //!   static matter concurrently with zero mutex contention.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use glam::{DQuat, DVec3};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -100,6 +100,7 @@ pub struct StaticTerrainView {
     pub job: Option<Arc<TerrainChunkJob>>,
     /// Enable relief-gradient normals on intact terrain slopes (default `true`).
     pub relief_normals: bool,
+    pub relief: ReliefRead,
 }
 
 impl Default for StaticTerrainView {
@@ -109,7 +110,39 @@ impl Default for StaticTerrainView {
             columns: FxHashMap::default(),
             job: None,
             relief_normals: true,
+            relief: ReliefRead::default(),
         }
+    }
+}
+
+/// What a displaced relief holds where its columns are not loaded, by cells, as it was read: microseconds each, and a body lying there asks for the same ones at each step until
+/// its columns come. In parts, for threads that ask at once not to wait for each other.
+#[derive(Default)]
+pub struct ReliefRead([Mutex<FxHashMap<[i32; 3], Option<(bool, f64)>>>; ReliefRead::PARTS]);
+
+impl ReliefRead {
+    const PARTS: usize = 32;
+    /// The cells kept in a part at most.
+    const MOST: usize = 8192;
+
+    /// Whether the relief holds a point, and the height down to which its column is empty ([`TerrainChunkJob::relief_probe`]).
+    fn probe(&self, job: &TerrainChunkJob, p: DVec3) -> Option<(bool, f64)> {
+        let c = job.relief_cell(p.x, p.y, p.z);
+        // (blocks of 8 cells a side: what one contact asks for is in one or two parts)
+        let part = &self.0[((c[0] >> 3) + 5 * (c[1] >> 3) + 11 * (c[2] >> 3)).rem_euclid(Self::PARTS as i32) as usize];
+        let kept = |part: &Mutex<FxHashMap<_, _>>| part.lock().unwrap_or_else(|e| e.into_inner()).get(&c).copied();
+        if let Some(known) = kept(part) {
+            return known;
+        }
+        let (told, whole_cell) = job.relief_probe_told(p.x, p.y, p.z);
+        if whole_cell {
+            let mut part = part.lock().unwrap_or_else(|e| e.into_inner());
+            if part.len() >= Self::MOST {
+                part.clear();
+            }
+            part.insert(c, told);
+        }
+        told
     }
 }
 
@@ -879,7 +912,7 @@ impl<'a> StaticCursor<'a> {
         }
         if let Some(ref job) = tv.job {
             if job.in_extent(cx, cz) {
-                if let Some((full, h)) = job.relief_probe(x, y, z) {
+                if let Some((full, h)) = tv.relief.probe(job, DVec3::new(x, y, z)) {
                     self.last_relief = h;
                     if full {
                         self.hit_object = None;
