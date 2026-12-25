@@ -8304,3 +8304,39 @@ An eye that goes over a land, 0.12 m an image, for 2 700 images, then stands; tw
   by how far the eye had to go to be on it (looked at again in time, but all the looks of an image, 512, went to the bricks left behind it: nothing was made as it went).
 - The renderer's own tests pass, two at a time: 151, and this one, run by itself since its limit was set on the average and no longer on the worst image. So do the game's and three that draw cut
   plants, craters and palettes. `tp-render` does not check for a browser, before as now: 47 errors, the first ones for want of `rayon` there.
+
+## Gusts that come and fall
+
+Two waves along the wind made its gusts: from half its speed to one and a half, the lull as deep as the gust was strong, at the pace of a pendulum. Four waves are laid over one another now
+(`tp_scene::weather::gusting`), two slow ones and two quicker that go with them: at a gustiness of 0.5 the wind goes from 0.61 to 1.90 times its mean, which is what it was, and its heading turns by up to
+14 degrees with them.
+
+- The same law is in the world (what drives a fire), in the cloth's wind and in the eight shaders that have it (`gustsAt`: grass, tufts, fronds, small waves). `gusts_shared.rs` holds them to one text. The trees and bushes have
+  gusts of their own (`leaning_tiles.wgsl`) and move as before.
+- The oracle's gusts are the old ones: its tests compare the state of the weather and no wind any more. The fire's goldens are made again without gusts, and are the same to the brick (`dump_fire.mjs`; made
+  with them it gives the files of before, byte for byte).
+- A fire goes with the wind as fast as it did: over 60 000 moments, 2.265 times its pace in still air before and 2.267 now at 6 m/s, 2.334 and 2.339 at 10, 2.307 and 2.367 at 20 in the strongest gusts.
+
+## Where a plant stands on displaced rock, in half the time
+
+The places of a region of plants are found by going down the displaced rock (`stand_at`), each time through the cells of its blocks made again. A search keeps those it has met now (`Cells`, 16 of them). In
+microseconds a place, before and after, the same answer at every place compared: 107 and 52, 160 and 50, 136 and 96, 165 and 54 at four places of `test-cliffs`. One run of each, on a busy machine.
+
+- Left: at the foot of a high cliff the search begins up to 9 m over the ground, the bounds of its height being that far apart, and a plant that leans with its slope asks five places more.
+
+## A large cut is shared with the threads that are free
+
+A cut over many columns was made by rayon's threads while the step waited for them: on a machine that does something else, a step waited 0.3 s for one the system had left aside. The step's thread takes the
+columns itself now, one after the other, and rayon's take those left while it works (`shared_work.rs`). One that comes once all are taken finds the door closed and is not waited for.
+
+- Tested: with every other thread asleep the work is made all the same, without them; a piece that panics panics in the step; the ground carved is the same (`broad_cuts.rs`).
+- Not measured in a game yet.
+
+## A figure of the game's own is drawn by its skin
+
+Someone in a menu, a character being made: no actor of the world, and drawn by its parts it shows a line at each joint. The game gives such figures at each image now (`Game::draw_skins`,
+`tp_game::DisplaySkin`: `characters.md`) and they are drawn as the actors are, by the skin and the cloth of their model.
+
+- The same model in the same pose as an actor of `test-cloth`: not one pixel apart by more than 24 of 255 once its light has settled; 1 150 of 172 800 two images after its surface is there.
+- Its model must be one its world knows (`add_model`): with another its matters have the wrong colours, which is what the first test did.
+- Repainted, of another shape at every image, a part of it gone: never drawn by its parts meanwhile, nor anything of it left (`skins_drawn.rs`). Not used by a game yet.
