@@ -8276,3 +8276,31 @@ of those chosen still being made), `queue` (none left), `other` (none of these).
   11 `looks`, 178 `queue`, none `other`.
 - On `mountains` from cold, `designs` was the reason of 28 of the 35 images that fell short in the first second, in each of two runs.
 - Not seen in a game yet: the reasons above are those of the engine's own scenes.
+Run for this entry and the two before: the renderer, the game's host (242 tests), the physics, the game SDK and what walks in the world and over the network (196 tests). None fails.
+
+## The contact shadow of the ground is made where one is first
+
+The bricks of the ground that wait for their contact shadow (`treeAo`) were a list, 32 taken an image off its front. Those given back meanwhile stayed in it and took their turn, for nothing: once an
+eye had gone 70 m into a land, all that came to it was gone again before its turn, and no ground had a contact shadow any more. The list was moved whole at each image. A brick gone leaves at once now,
+and those that wait do so by cube of the land, 1.28 m a side (`contact_queue.rs`): the nearest cube is made first, about a place 2 m before the eye. A brick keeps its cube, so that nothing that waits
+is gone through as the eye moves; the cubes are looked at again from the nearest when the eye is in another. The lines by row are those of the surface queue, shared (`row_lines.rs`).
+
+An eye that goes over a land, 0.12 m an image, for 2 700 images, then stands; two runs over `mountains` now, one of each other:
+
+| | `mountains` before | now | `test-landscape` before | now |
+|---|---|---|---|---|
+| Bricks that wait after 2 700 images | 504 600 | 48 800, 49 100 | 486 400 | 49 700 |
+| Of the ground under 2 m of the eye as it goes, without (three counts) | 466 to 510 | 23 to 92 | 444 to 485 | 12 to 77 |
+| Standing: all the ground under 5 m has it after | not one brick of 7 887 more in 9 000 images | 591 images, twice | not one of 12 119 | 787 images |
+| To choose an image's 32: mean, longest (ms) | 0.63, 2.2 | 0.012 and 0.011, 1.05 and 0.25 | 0.53, 3.8 | 0.012, 0.07 |
+
+- The land itself comes for 130 to 240 images after the eye has stopped, in both. As fast as this eye goes, 7 m/s at 60 images a second, 32 bricks an image are not enough for all it passes: 5 500 to 7
+  300 of those under 5 m wait as it goes, and where plants are dense some of those at its feet.
+- Seen in a picture it is little. `test-rocks`, a second after an eye that walked 900 images stands, looking down at the heads of the columns: 15 739 of 921 600 pixels are darker by more than 6 of
+  255, up to 47, along the foot of each step. At the foot of a trunk of `test-landscape`, some 4 m away, a dark line a pixel or two thick; next to nothing in a meadow.
+- `the_ground_at_the_feet_of_an_eye_that_walks_has_its_contact_shadow`, 600 images over `mountains`, two runs of each, the same: of the ground under 2 m of the eye 100 % is without on the average
+  before, 30 % now (65 % in the worst image); 158 600 bricks wait at the most, then 47 500, of 99 500 there.
+- Tried first, and left: lines by how far each brick was when it came (what came from afar never had its turn while the eye went, and the ground under 5 m waited for 1 870 images once it stood), then
+  by how far the eye had to go to be on it (looked at again in time, but all the looks of an image, 512, went to the bricks left behind it: nothing was made as it went).
+- The renderer's own tests pass, two at a time: 151, and this one, run by itself since its limit was set on the average and no longer on the worst image. So do the game's and three that draw cut
+  plants, craters and palettes. `tp-render` does not check for a browser, before as now: 47 errors, the first ones for want of `rayon` there.

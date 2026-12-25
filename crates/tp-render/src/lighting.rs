@@ -2314,12 +2314,8 @@ impl LightingSystem {
 
         // 3. Contact occlusion (`treeAo`) for terrain nodes of levels 0 & 1.
         let ao_cap = ao_budget.min(AO_JOBS_MAX);
-        if ao_cap > 0 && !tree_lod.ao_jobs.is_empty() {
-            let jobs: Vec<BrickGpuJob> = tree_lod
-                .ao_jobs
-                .drain(..tree_lod.ao_jobs.len().min(ao_cap))
-                .filter(|j| tree_lod.tree_rows.get(&j.node_id) == Some(&j.row))
-                .collect();
+        if ao_cap > 0 && !tree_lod.contact.is_empty() {
+            let jobs = tree_lod.contact_jobs(ao_cap);
             if !jobs.is_empty() {
                 let mut buf = vec![0i32; 4 + jobs.len() * 8];
                 buf[0] = jobs.len() as i32;

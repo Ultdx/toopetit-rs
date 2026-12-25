@@ -1138,6 +1138,8 @@ pub struct RenderTreeLod {
     pub most_parents: usize,
     /// What the selection reads of the last frame: the eye (voxels), the detail and its reach (voxels).
     sight: ([f64; 3], f64, f64),
+    /// And where it looks.
+    forward: [f64; 3],
 
     /// Oracle `TreeLod::press` atlas headroom pressure (`0..=2`): `0..=1` tightens pruning
     /// hysteresis (`merge` `0.6 -> 0.92`) to drop nodes left behind the camera first; `1..=2`
@@ -1220,7 +1222,7 @@ pub struct RenderTreeLod {
     roots_dirty: bool,
 
     pub normal_jobs: Vec<BrickGpuJob>,
-    pub ao_jobs: Vec<BrickGpuJob>,
+    pub contact: crate::contact_queue::ContactQueue,
     pub surface_rows: crate::surface_queue::SurfaceQueue,
     pub pending_normals: FxHashMap<usize, Vec<u8>>,
     /// World-space AABBs `[min_x, min_y, min_z, max_x, max_y, max_z]` (metres) of newly refined
@@ -1351,6 +1353,7 @@ impl RenderTreeLod {
             fine_parents: usize::MAX,
             most_parents: usize::MAX,
             sight: ([0.0; 3], 1.0, 0.0),
+            forward: [0.0; 3],
             pressure: 0.0,
             memory_scale: 1.0,
             over_target: false,
@@ -1395,7 +1398,7 @@ impl RenderTreeLod {
             dirty_masks: FxHashSet::default(),
             roots_dirty: true,
             normal_jobs: Vec::new(),
-            ao_jobs: Vec::new(),
+            contact: Default::default(),
             surface_rows: Default::default(),
             pending_normals: FxHashMap::default(),
             sun_dirty_boxes: Vec::new(),
@@ -1475,7 +1478,7 @@ impl RenderTreeLod {
         self.dirty_nodes.clear();
         self.dirty_masks.clear();
         self.normal_jobs.clear();
-        self.ao_jobs.clear();
+        self.contact.clear();
         self.surface_rows.clear();
         self.pending_normals.clear();
         self.sun_dirty_boxes.clear();
@@ -1857,8 +1860,6 @@ impl RenderTreeLod {
             return 0;
         }
         let list = std::mem::take(&mut rt.snow_fine);
-        let corner = rt.corner.unwrap_or([0; 3]);
-        let root_size = rt.root_size_voxels();
         let mut queued = 0usize;
         for id in list {
             let Some(&row) = self.tree_rows.get(&id) else {
@@ -1867,17 +1868,7 @@ impl RenderTreeLod {
             let Some(&(k, bx, by, bz)) = rt.node_coords.get(&id) else {
                 continue;
             };
-            let side = 16i32 << k;
-            self.ao_jobs.push(BrickGpuJob {
-                row,
-                level: k as i32,
-                origin: [
-                    bx * side - corner[0] * root_size,
-                    by * side - corner[1] * root_size,
-                    bz * side - corner[2] * root_size,
-                ],
-                node_id: id,
-            });
+            self.contact.insert(row, id, [bx, by, bz].map(|c| f64::from((2 * c + 1) << (k + 3))));
             queued += 1;
         }
         queued
@@ -2204,6 +2195,7 @@ impl RenderTreeLod {
         ];
         rt.eye_v_now = eye_v;
         self.sight = (eye_v, detail, detail_reach_voxels);
+        self.forward = forward;
 
         // Determine if eye is above or below terrain surface (`outside`).
         // (a given relief's ground asked of the background threads before the eye is over it: told as before until it is there)
@@ -3025,6 +3017,7 @@ impl RenderTreeLod {
             if let Some(row) = self.tree_rows.remove(&id) {
                 atlas.release_row(row);
                 self.surface_rows.remove(row);
+                self.contact.remove(row);
             }
             // (its number may be another node's by now, freed and given again in the rounds of a warm-up: that one's normals wait here. Freed, it
             // left `modified`; there again, it has arrived)
@@ -3153,15 +3146,7 @@ impl RenderTreeLod {
                                 z0 + side_m as f32,
                             ]);
                             if k <= 1 {
-                                let ox = bx * side - corner[0] * root_size;
-                                let oy = by * side - corner[1] * root_size;
-                                let oz = bz * side - corner[2] * root_size;
-                                self.ao_jobs.push(BrickGpuJob {
-                                    row,
-                                    level: k as i32,
-                                    origin: [ox, oy, oz],
-                                    node_id: id,
-                                });
+                                self.contact.insert(row, id, [bx, by, bz].map(|c| f64::from((2 * c + 1) << (k + 3))));
                             }
                         }
                     }
@@ -3170,6 +3155,7 @@ impl RenderTreeLod {
                 self.normal_groups.remove(&id);
                 atlas.release_row(row);
                 self.surface_rows.remove(row);
+                self.contact.remove(row);
                 self.pending_normals.remove(&id);
             }
         }
@@ -3428,6 +3414,38 @@ impl RenderTreeLod {
         }
     }
 
+    /// The bricks of levels 0 and 1 less than `cells` from the eye: how many wait for their contact shadow, and how many there are.
+    #[cfg(test)]
+    pub(crate) fn contact_within(&self, cells: f64) -> (usize, usize) {
+        let places = &self.terrain.as_ref().unwrap().node_coords;
+        let near = |id: &usize| places.get(id).is_some_and(|&(k, x, y, z)| k <= 1 && away(self.sight.0, k, [x, y, z]) < cells);
+        let rows: Vec<u32> = self.tree_rows.iter().filter(|(id, _)| near(id)).map(|(_, &row)| row).collect();
+        (rows.iter().filter(|&&row| self.contact.waits(row)).count(), rows.len())
+    }
+
+    /// How many bricks of the ground wait for their contact shadow.
+    pub fn contact_waits(&self) -> usize {
+        self.contact.len()
+    }
+
+    /// The bricks whose contact shadow this image makes, `most` at the most: each where it is now in the window of the roots, which may have moved since it came.
+    pub(crate) fn contact_jobs(&mut self, most: usize) -> Vec<BrickGpuJob> {
+        let Some(rt) = self.terrain.as_ref() else { return Vec::new() };
+        let (corner, root_size) = (rt.corner.unwrap_or([0; 3]), rt.root_size_voxels());
+        // (on the screen first: those about a place before the eye)
+        let from = std::array::from_fn(|a| self.sight.0[a] + self.forward[a] * CONTACT_BEFORE);
+        let taken = self.contact.take(most, from);
+        taken
+            .into_iter()
+            .filter(|(row, id)| self.tree_rows.get(id) == Some(row))
+            .filter_map(|(row, node_id)| {
+                let &(k, x, y, z) = rt.node_coords.get(&node_id)?;
+                let b = [x, y, z];
+                Some(BrickGpuJob { row, level: k as i32, origin: [0, 1, 2].map(|a| b[a] * (16 << k) - corner[a] * root_size), node_id })
+            })
+            .collect()
+    }
+
     /// The tables made larger since the last call, all they held moved in one image, and what each holds now: the tree's nodes, their places, their packed cells, their rows, the
     /// atlas's layers and the megabytes of its cells. For a game's record of its frames (`TP_FRAMES`).
     pub fn take_grown(&mut self) -> Vec<(&'static str, usize)> {
@@ -3616,6 +3634,16 @@ fn apply_generated_node(
     if !is_root {
         store.arrived.insert(id);
     }
+}
+
+/// How far before the eye the contact shadows are made first (cells of 1 cm).
+const CONTACT_BEFORE: f64 = 200.0;
+
+/// How far node `b` of level `k` is from the eye (cells of 1 cm).
+#[cfg(test)]
+fn away(eye: [f64; 3], k: u8, b: [i32; 3]) -> f64 {
+    let size = f64::from(16i32 << k);
+    (0..3).map(|a| (f64::from(b[a]) * size - eye[a]).max(eye[a] - f64::from(b[a] + 1) * size).max(0.0).powi(2)).sum::<f64>().sqrt()
 }
 
 /// The atlas's rows the tables of the tree are made for at a scene's load ([`RenderTreeLod::reserve`]): 96 layers, 74 MB of tables; 192 where the atlas may hold as many, 147 MB.

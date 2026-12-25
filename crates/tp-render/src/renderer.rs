@@ -3546,6 +3546,41 @@ mod tests {
         assert!(whole > 0 && !told.is_empty(), "{whole} {told:?}");
     }
 
+    /// An eye that walks into a land has the contact shadow of the ground at its feet, all along: the bricks gone behind it took the turn of those it came to, none of which had its own
+    /// after some 70 m.
+    #[test]
+    fn the_ground_at_the_feet_of_an_eye_that_walks_has_its_contact_shadow() {
+        let scenes = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
+        if !scenes.is_dir() {
+            return;
+        }
+        let Some(ctx) = GpuContext::for_tests() else { return };
+        let scene = load_scene("mountains", &FsAssetSource::new(scenes)).expect("load scene");
+        let target = OffscreenTarget::new(&ctx.device, 640, 360);
+        let mut r = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
+        let mut eye = glam::DVec3::from_array(r.load_scene(&ctx, &scene).expect("load_scene").eye);
+        let way = glam::DVec3::new(0.8, 0.0, 0.6);
+        let look = |eye: glam::DVec3| Camera::look_at(eye.to_array(), (eye + way * 4.0 - glam::DVec3::Y * 1.4).to_array(), 60.0);
+        r.warm_up(&ctx, &look(eye), 640, 360, 4).expect("warm_up");
+        let (mut without, mut seen, mut most, mut waits) = (0, 0, 0.0f64, 0);
+        for i in 0..900 {
+            eye += way * 0.12;
+            eye.y = r.tree_lod.terrain.as_ref().unwrap().surface_at(eye.x, eye.z).expect("its ground") + 1.7;
+            r.render_frame(&ctx, &look(eye), &target.view, 640, 360, i as f32 / 60.0).expect("render_frame");
+            let _ = ctx.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+            // (all the ground a scene opens on waits at first)
+            if i >= 300 {
+                let near = r.tree_lod.contact_within(200.0);
+                (without, seen) = (without + near.0, seen + near.1);
+                (most, waits) = (most.max(near.0 as f64 / near.1.max(1) as f64), waits.max(r.tree_lod.contact_waits()));
+            }
+        }
+        let (rows, share) = (r.tree_lod.tree_rows.len(), without as f64 / seen.max(1) as f64);
+        println!("under 2 m of the eye {} bricks an image, {:.0} % of them without, {:.0} at the most; {waits} wait at the most, {rows} are there at the end", seen / 600, share * 100.0, most * 100.0);
+        assert!(seen > 600 * 100, "too little ground at its feet to tell");
+        assert!(share < 0.5 && waits < rows, "{:.0} % of the ground at its feet waits for its contact shadow, {waits} bricks in all of {rows}", share * 100.0);
+    }
+
     /// As an eye goes into a land, the tables of the tree stay where the scene's load made them, whatever it holds more: made again twice as large, and all they held moved, each took
     /// 5 to 13 ms of one image.
     #[test]

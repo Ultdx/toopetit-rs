@@ -1,83 +1,32 @@
 //! The bricks whose smooth surface waits to be fitted to their cells (`surface_fit.wgsl`), a few an image: until then their cells are drawn square.
 
-use crate::atlas::ATLAS_HEIGHT;
-
-/// The rows of a layer of the atlas, whose places are made together.
-const LAYER: usize = ATLAS_HEIGHT as usize;
-/// No row.
-const NONE: u32 = u32::MAX;
-
-/// Where a row waits: the rows before and after it in its line, the objects' or the land's (none: it does not wait).
-#[derive(Clone, Copy)]
-struct Place {
-    before: u32,
-    after: u32,
-    object: Option<bool>,
-}
-
-const NOWHERE: Place = Place { before: NONE, after: NONE, object: None };
+use crate::row_lines::RowLines;
 
 /// The atlas's rows that wait, in two lines: the land's and the objects'. They were a set, taken in no order: while the land sent more an image than are fitted, a
 /// brick of a small object waited for seconds, another of it not.
 ///
-/// Each row holds those next to it in its line: one that comes, is taken or is given back touches those alone. Those given back were once left in the line, and taken out of it all
-/// together when they were more than what waited: every row gone through in one image, 4 to 8 ms of it.
+/// Those given back were once left in the line, and taken out of it all together when they were more than what waited: every row gone through in one image, 4 to 8 ms of it.
 pub struct SurfaceQueue {
-    /// Each row's place, by layer of the atlas: a new layer moves none of the others.
-    places: Vec<Box<[Place; LAYER]>>,
-    /// The first and the last of each line.
-    ends: [[u32; 2]; 2],
-    /// How many wait in each.
-    counts: [usize; 2],
+    lines: RowLines,
 }
 
 impl Default for SurfaceQueue {
     fn default() -> Self {
-        Self { places: Vec::new(), ends: [[NONE; 2]; 2], counts: [0; 2] }
+        Self { lines: RowLines::new(2) }
     }
 }
 
 impl SurfaceQueue {
-    fn place(&self, row: u32) -> Place {
-        self.places.get(row as usize / LAYER).map_or(NOWHERE, |l| l[row as usize % LAYER])
-    }
-
-    fn place_mut(&mut self, row: u32) -> &mut Place {
-        &mut self.places[row as usize / LAYER][row as usize % LAYER]
-    }
-
     /// The brick of `row`, an object's or the land's, has new cells. One that waits keeps its turn.
     pub fn insert(&mut self, row: u32, object: bool) {
-        while self.places.len() <= row as usize / LAYER {
-            self.places.push(Box::new([NOWHERE; LAYER]));
+        if !self.waits(row) {
+            self.lines.push(row, usize::from(object), 0);
         }
-        if self.waits(row) {
-            return;
-        }
-        let k = usize::from(object);
-        let last = std::mem::replace(&mut self.ends[k][1], row);
-        match last {
-            NONE => self.ends[k][0] = row,
-            _ => self.place_mut(last).after = row,
-        }
-        *self.place_mut(row) = Place { before: last, after: NONE, object: Some(object) };
-        self.counts[k] += 1;
     }
 
     /// `row` was given back.
     pub fn remove(&mut self, row: u32) {
-        let Place { before, after, object: Some(object) } = self.place(row) else { return };
-        let k = usize::from(object);
-        match before {
-            NONE => self.ends[k][0] = after,
-            _ => self.place_mut(before).after = after,
-        }
-        match after {
-            NONE => self.ends[k][1] = before,
-            _ => self.place_mut(after).before = before,
-        }
-        *self.place_mut(row) = NOWHERE;
-        self.counts[k] -= 1;
+        self.lines.remove(row);
     }
 
     pub fn clear(&mut self) {
@@ -89,25 +38,21 @@ impl SurfaceQueue {
     }
 
     pub fn len(&self) -> usize {
-        self.counts[0] + self.counts[1]
+        self.lines.len()
     }
 
     pub fn waits(&self, row: u32) -> bool {
-        self.place(row).object.is_some()
+        self.lines.told(row).is_some()
     }
 
     /// The next `most` at most, no longer waiting: in the order they came, half of them objects' and half the land's while both have as many, so that neither holds the other. What
     /// waits is not gone through: 44 000 do as one flies into a land.
     pub fn take(&mut self, most: usize) -> Vec<u32> {
-        let [land, objects] = self.counts;
+        let [land, objects] = [0, 1].map(|k| self.lines.count(k));
         let from_objects = objects.min((most / 2).max(most.saturating_sub(land)));
         let mut rows = Vec::with_capacity(most.min(land + objects));
         for (k, n) in [land.min(most - from_objects), from_objects].into_iter().enumerate() {
-            for _ in 0..n {
-                let row = self.ends[k][0];
-                self.remove(row);
-                rows.push(row);
-            }
+            rows.extend((0..n).filter_map(|_| self.lines.pop(k)).map(|(row, _)| row));
         }
         rows
     }
@@ -116,6 +61,7 @@ impl SurfaceQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::atlas::ATLAS_HEIGHT;
 
     /// Rows that come, are given back and are taken in any order, against a plain list of those that wait: the same are taken, in the same order.
     #[test]

@@ -1215,6 +1215,7 @@ impl Running {
             self.frames.tell("queue", self.renderer.tree_lod.coarse_left() as f64);
             // (the bricks still square, whose smooth surface is to be fitted)
             self.frames.tell("square", self.renderer.tree_lod.surface_rows.len() as f64);
+            self.frames.tell("contact", self.renderer.tree_lod.contact_waits() as f64);
             // (what the card's allocator holds and has asked for, MB, once a second: a report walks its blocks)
             if self.frames.on() && stats.frame % 60 == 0 {
                 if let Some(r) = self.gpu.ctx.device.generate_allocator_report() {
