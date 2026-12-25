@@ -132,6 +132,9 @@ pub struct BudgetState {
     /// The frame of the last measure.
     at: Option<u32>,
     gpu: Mean,
+    /// The same with all of its making of nodes, and the passes alone.
+    card: Mean,
+    passes: Mean,
     frame: Mean,
     tree: Mean,
     /// The tree's time before a step taken for the CPU, until the next measure judges it.
@@ -158,10 +161,12 @@ impl BudgetState {
         }
         self.fine(b, load);
         self.gpu.add(load.gpu_ms - (load.making_ms - MAKING_KEPT).max(0.0));
+        self.card.add(load.gpu_ms);
+        self.passes.add(load.gpu_ms - load.making_ms);
         self.frame.add(load.frame_ms);
         self.tree.add(load.tree_ms);
         let at = *self.at.get_or_insert(frame);
-        let (gpu, between, tree) = (self.gpu.get(), self.frame.get(), self.tree.get());
+        let (gpu, card, passes, between, tree) = (self.gpu.get(), self.card.get(), self.passes.get(), self.frame.get(), self.tree.get());
         let least_ms = 1000.0 / b.target_fps.max(1.0) as f64;
         // (under the least frame rate wanted: three times as often)
         let every = if gpu > least_ms { 10 } else { 30 };
@@ -169,14 +174,14 @@ impl BudgetState {
             return;
         }
         self.at = Some(frame);
-        (self.gpu, self.frame, self.tree) = Default::default();
+        (self.gpu, self.card, self.passes, self.frame, self.tree) = Default::default();
         self.hold = self.hold.saturating_sub(1);
         if !resolution_adapts {
             self.resolution_steps = 0;
         }
         let budget = b.budget_ms();
-        // (the GPU within its budget and the frames under the least rate: the CPU holds them)
-        let cpu_over = between > least_ms * 1.05 && gpu <= budget;
+        // (the GPU within its budget, its making of nodes counted, and the frames under the least rate: the CPU holds them)
+        let cpu_over = between > least_ms * 1.05 && card <= budget;
         if let Some(before) = self.cpu_try.take() {
             if cpu_over && tree.is_finite() && tree > before * CPU_GAIN {
                 self.detail_steps = self.detail_steps.saturating_sub(1);
@@ -348,6 +353,15 @@ mod tests {
         }
         assert_eq!(steps[59], 1, "95 % of the resolution, 12.7 ms of 14.3: {steps:?}");
         assert!(steps.windows(2).all(|w| w[1] <= w[0]), "without going to and fro: {steps:?}");
+    }
+
+    /// The making of nodes given more than the budget: frames late by it are not the processor's.
+    #[test]
+    fn frames_the_making_of_nodes_holds_do_not_lighten_the_tree() {
+        let b = FrameBudget::app();
+        let (mut s, mut f) = (BudgetState::default(), 0u32);
+        run(&mut s, &b, &mut f, 900, FrameLoad { gpu_ms: 16.2, making_ms: 4.0, made: 400, frame_ms: 18.8, tree_ms: 5.0 }, 1.0);
+        assert_eq!(s.detail_steps, 0);
     }
 
     #[test]
