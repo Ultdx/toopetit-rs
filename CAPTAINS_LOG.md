@@ -8197,6 +8197,9 @@ What the nodes that arrive and their upload take in an image, the images where o
 - "Before" is without the correction just above either. With it alone, over `mountains`: 16.1 and 17.0 ms, 5 images and 5.
 - Every image counted, those the machine took from us too, nothing can be told between them: 17 and 18 images over in `mountains` before, 9 and 19 now.
 - What is left: a layer more of the atlas (8 to 11 ms) while the eye moves, the edits' own nodes for the slab.
+- Measured again with nothing else running, this and the correction just above together against neither, `mountains` as in the table, in turn, two runs each. The nodes' upload (`u.nodes`), its longest
+  image: 10.1 and 10.1 ms before, 6.4 and 5.2 now; over 4 ms: 14 and 12 images before, 4 and 3 now; over 8 ms: 3 and 3 before, none now. The whole image on the processor, its longest: 19.3 and 18.9
+  ms before, 16.2 and 16.5 now. Its median is no better: 10.5 and 10.7 before, 11.0 and 10.9 now, about what two runs of the same code differ by.
 - The land at the end is the same: with and without the reserve, none of the nodes both trees hold has other cells or another matter. 448 to 792 of 304 000, at the edge of what is fine, are in one of
   the two alone; between two runs without it, 576.
 - `the_tables_of_the_tree_are_made_once`: 11 made again without the reserve, none with it. `reserved_tree`: a tree made for so many nodes moves nothing until it holds them.
@@ -8220,6 +8223,7 @@ From one place of a game's landscape, standing still, a cliff about 200 m away, 
 | With all but the line for blocks | in big blocks, twice | in big blocks once, not once |
 | Now | in big blocks, twice | its rock has its relief and its plants are small, twice |
 
+- With nothing else running the gain is less: the same cliff is out of its blocks at 29 to 30 s, in two runs of two, against one of two before; at 10 s in none of the four.
 - **What is not solved: the first ten seconds.** The regions that wait went from 3 000 to 26 000 in the first 30 s of a run and were still growing.
 - The price: a nearer slope, coarse by a step, had less relief at 30 s than before in one run of the two.
 - It is all of it together that was seen to gain. Three more changes were in those runs, to the budget: the resolution given back as soon as its pixels fit, a step of the detail kept only where the
