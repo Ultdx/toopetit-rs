@@ -45,8 +45,9 @@ struct Told {
     lit_at: usize,
 }
 
-/// `craters` blasts of `radius` m in a row from 5 m ahead of the eye, one step after the other, in scene `name`.
-fn blown(name: &str, craters: usize, radius: f64) -> Option<Told> {
+/// `craters` blasts of `radius` m in a row from 5 m ahead of the eye, one step after the other, in scene `name`; the first at the foot of a bush among others: `name/bushes`.
+fn blown(place: &str, craters: usize, radius: f64) -> Option<Told> {
+    let name = place.split('/').next().unwrap();
     let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     let ctx = GpuContext::for_tests()?;
     let scene = load_scene(name, &Scenes(FsAssetSource::new(dir))).expect("load scene");
@@ -69,9 +70,19 @@ fn blown(name: &str, craters: usize, radius: f64) -> Option<Told> {
         }
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
+    let way = DVec3::new(0.6, 0.0, 0.8);
+    let (x, z) = if name == place {
+        (x, z)
+    } else {
+        let mid = |o: &tp_world::VoxelObject| (0.5 * (o.world_aabb().0 + o.world_aabb().1)).with_y(0.0);
+        let bushes: Vec<DVec3> = w.objects.values().filter(|o| o.scatter.is_some() && (60..250).contains(&o.volume.dims.y)).map(mid).collect();
+        let near = |p: &DVec3| bushes.iter().filter(|q| q.distance(*p) < radius).count();
+        let first = *bushes.iter().filter(|p| p.distance(w.focus.with_y(0.0)) < 25.0).max_by_key(|p| near(p)).expect("bushes near its camera's target") - way * 5.0;
+        (first.x, first.z)
+    };
     let eye = DVec3::new(x, w.terrain.ground_height_m(x, z) + 1.7, z);
     let at = |k: usize, w: &tp_world::VoxelWorld| {
-        let p = eye + DVec3::new(0.6, 0.0, 0.8) * (5.0 + 1.6 * radius * k as f64);
+        let p = eye + way * (5.0 + 1.6 * radius * k as f64);
         DVec3::new(p.x, w.terrain.ground_height_m(p.x, p.z), p.z)
     };
     let first = at(0, &w);
@@ -176,7 +187,7 @@ fn blown(name: &str, craters: usize, radius: f64) -> Option<Told> {
     let end = seen[seen.len() - 1].1;
     let last = |bad: &dyn Fn(&(bool, f64)) -> bool| seen.iter().rposition(bad).map_or(0, |f| f + 1);
     let told = Told { open_at: last(&|s| !s.0), fine_at: last(&|s| s.1 > end + 0.1), rough: seen.iter().filter(|s| s.0 && s.1 > end + 0.1).count(), bare_at, emptied: blades.len(), lit_at };
-    println!("{name}, {craters} craters of {radius} m: {told:?}");
+    println!("{place}, {craters} craters of {radius} m: {told:?}");
     Some(told)
 }
 
@@ -184,7 +195,7 @@ fn blown(name: &str, craters: usize, radius: f64) -> Option<Told> {
 #[test]
 fn a_crater_is_drawn_fine_at_once() {
     let mut all = Vec::new();
-    for (name, craters, radius) in [("mountains", 1, 2.5), ("mountains", 6, 2.0), ("test-plants", 6, 2.0), ("meadow", 1, 2.0)] {
+    for (name, craters, radius) in [("mountains", 1, 2.5), ("mountains", 6, 2.0), ("test-plants", 6, 2.0), ("test-plants/bushes", 2, 2.0), ("meadow", 1, 2.0)] {
         let Some(told) = blown(name, craters, radius) else { return };
         all.push((name, craters, told));
     }

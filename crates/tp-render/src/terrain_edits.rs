@@ -440,14 +440,16 @@ impl RenderTreeLod {
 
     /// The scattered objects still drawn with the terrain keep their matter in the air of an edited brick: the world's columns never held
     /// them (departs from the oracle, whose edited bricks lose it: a plant beside a crater was cut flat at the brick's border, its top in
-    /// the air). Taken out since, an object leaves these cells too (`pump_unstamps`).
+    /// the air). Taken out since, an object leaves these cells too (`pump_unstamps`); told to leave, it has not yet.
     pub(crate) fn keep_stamped(&mut self, b: [i32; 3], cells: &mut Cells) {
         let Some(rt) = self.terrain.as_mut() else { return };
         if rt.spec.scatter.as_ref().is_none_or(|s| s.is_empty()) || !cells.contains(&0) {
             return;
         }
         let o = b.map(|v| v * 16);
-        for inst in rt.job.instances_in(o.map(f64::from), o.map(|v| f64::from(v + 16))) {
+        let (lo, hi) = (o.map(f64::from), o.map(|v| f64::from(v + 16)));
+        let standing = rt.standing_within(crate::unstamp::STANDS * self.together_s, lo, hi);
+        for inst in rt.job.instances_in(lo, hi).into_iter().chain(standing) {
             let Ok(v) = rt.job.variant_volume(inst.rule_index, inst.seed, false) else { continue };
             let lo = |a: usize| 0.max(inst.lo[a].floor() as i32 - 1 - o[a]);
             let hi = |a: usize| 16.min(inst.hi[a].ceil() as i32 + 1 - o[a]);

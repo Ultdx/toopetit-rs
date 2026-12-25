@@ -3606,8 +3606,9 @@ impl RenderTreeLod {
             return Ok(());
         }
         let keys: Vec<(u8, i32, i32, i32)> = asked.iter().map(|&(k, b)| (k, b[0], b[1], b[2])).collect();
+        let stands = crate::unstamp::STANDS * self.together_s;
         // (those whose trees or regions are still being made: asked again a moment later)
-        let found = rt.instances_for_batch(ctx, &keys, !self.detach_scatter);
+        let found = rt.with_standing(stands, |rt| rt.instances_for_batch(ctx, &keys, !self.detach_scatter));
         let mut sent: Vec<(u8, [i32; 3])> = Vec::with_capacity(asked.len());
         let mut insts: Vec<Vec<GpuNodeInstance>> = Vec::with_capacity(asked.len());
         let mut late: Vec<(u8, [i32; 3])> = Vec::new();
@@ -3635,6 +3636,7 @@ impl RenderTreeLod {
         rt.gpu_gen.submit_nodes(ctx, &coords, Some(&inst_refs), carve_refs.as_deref(), rt.outside, None)?;
         self.trace.batches += 1;
         self.batches_sent += 1;
+        rt.leave_after(self.batches_sent, stands, &keys);
         self.pending_gen.push_back(PendingTerrainGen::EditParents(sent));
         Ok(())
     }
@@ -3684,8 +3686,9 @@ impl RenderTreeLod {
         }
         let keys: Vec<(u8, i32, i32, i32)> =
             chosen.iter().flat_map(|&(_, _, k, x, y, z)| OCT.iter().map(move |d| (k - 1, 2 * x + d[0], 2 * y + d[1], 2 * z + d[2]))).collect();
+        let stands = crate::unstamp::STANDS * self.together_s;
         // (those whose trees or regions are still being made: asked again a moment later, with those under them)
-        let found = rt.instances_for_batch(ctx, &keys, !self.detach_scatter);
+        let found = rt.with_standing(stands, |rt| rt.instances_for_batch(ctx, &keys, !self.detach_scatter));
         let mut found = found.into_iter();
         let mut insts: Vec<Vec<GpuNodeInstance>> = Vec::with_capacity(keys.len());
         let mut kept: Vec<(u8, i32, i32, i32)> = Vec::with_capacity(keys.len());
@@ -3716,6 +3719,7 @@ impl RenderTreeLod {
         self.trace.batches += 1;
         self.trace.parents_sent += parents.len() as u64;
         self.batches_sent += 1;
+        rt.leave_after(self.batches_sent, stands, &kept);
         rt.refreshed_last = false;
         self.pending_gen.push_back(PendingTerrainGen::Children { parents, inst_empty: insts.iter().map(Vec::is_empty).collect() });
         Ok(())

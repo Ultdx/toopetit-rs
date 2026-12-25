@@ -46,6 +46,10 @@ pub(crate) struct Unstamping {
     nth: usize,
     /// The batches sent when it began: those still in flight may hold it.
     since: u64,
+    /// The last batch made with it since, for an edit under it: it leaves once that one is back.
+    with: u64,
+    /// It leaves as soon as it is: no more is made with it.
+    due: bool,
     /// The edited nodes its matter reaches, the finest first, still to make again; `None` until the tree is walked.
     edited: Option<VecDeque<(u8, [i32; 3])>>,
     /// Those asked of the generator, the finest first; and those made again.
@@ -72,6 +76,39 @@ impl TerrainRuntime {
     /// The scattered objects told to leave that the image still has in these nodes alone, `most` seconds each.
     pub(crate) fn standing(&self, most: f32) -> Vec<RegionInstance> {
         self.unstamping.iter().filter(|u| u.alone_there(most)).map(|u| u.inst.clone()).collect()
+    }
+
+    /// Those of them with matter in this box.
+    pub(crate) fn standing_within(&mut self, most: f32, lo: [f64; 3], hi: [f64; 3]) -> Vec<RegionInstance> {
+        let there = |u: &&Unstamping| u.alone_there(most) && (0..3).all(|a| u.inst.lo[a] < hi[a] && u.inst.hi[a] > lo[a]);
+        let near: Vec<RegionInstance> = self.unstamping.iter().filter(there).map(|u| u.inst.clone()).collect();
+        near.into_iter().filter(|s| self.job.instance_touches(s, lo, hi)).collect()
+    }
+
+    /// What `f` finds of the scattered objects, those still standing among them: a batch an edit asks for is made with them. Made without, it took them out of the
+    /// image before what is drawn in their place; and an edit does not wait for them, the ground would stay closed. [`Self::leave_after`] once it is sent. Not those
+    /// that only wait for such batches.
+    pub(crate) fn with_standing<T>(&mut self, most: f32, f: impl FnOnce(&mut Self) -> T) -> T {
+        let ids: Vec<String> = self.unstamping.iter().filter(|u| u.alone_there(most) && !u.due).map(|u| u.inst.id.clone()).collect();
+        ids.iter().for_each(|id| {
+            self.job.unstamped.remove(id);
+        });
+        let found = f(self);
+        ids.into_iter().for_each(|id| {
+            self.job.unstamped.insert(id);
+        });
+        found
+    }
+
+    /// Those standing in one of `nodes` leave once batch `n`, made with them, is back.
+    pub(crate) fn leave_after(&mut self, n: u64, most: f32, nodes: &[(u8, i32, i32, i32)]) {
+        let meets = |s: &RegionInstance, &(k, x, y, z): &(u8, i32, i32, i32)| {
+            let cell = (1i64 << k) as f64;
+            [x, y, z].iter().enumerate().all(|(a, &b)| s.lo[a] < (f64::from(b) * 16.0 + 17.0) * cell && s.hi[a] > (f64::from(b) * 16.0 - 1.0) * cell)
+        };
+        for u in self.unstamping.iter_mut().filter(|u| u.alone_there(most) && !u.due && nodes.iter().any(|b| meets(&u.inst, b))) {
+            u.with = n;
+        }
     }
 
     /// Whether one of `standing` has matter in the children of node `(k, b)`.
@@ -158,6 +195,8 @@ impl RenderTreeLod {
             replaced,
             told: Instant::now(),
             since: self.batches_sent,
+            with: 0,
+            due: false,
             edited: None,
             asked: Vec::new(),
             made: FxHashSet::default(),
@@ -231,12 +270,19 @@ impl RenderTreeLod {
             // (one that waits for what it needs: those that share nodes with it wait too, for a while)
             let waits = group.iter().any(|&i| {
                 let u = &list[i];
-                !self.may_leave(u) || (!u.replaced && list.iter().any(|o| o.replaced && o.edited.is_none() && meet(&u.inst, &o.inst) && !self.may_leave(o)))
+                !self.may_leave(u) || (!u.replaced && list.iter().any(|o| o.replaced && o.edited.is_none() && meet(&u.inst, &o.inst) && !(self.may_leave(o) && self.batches_done >= o.with)))
             });
             if start.elapsed().as_secs_f64() * 1e3 > ms {
                 break;
             }
-            let going: Vec<usize> = group.into_iter().filter(|&i| self.may_leave(&list[i]) && (!waits || list[i].told.elapsed().as_secs_f32() > self.together_s)).collect();
+            let may = |i: usize| self.may_leave(&list[i]) && (!waits || list[i].told.elapsed().as_secs_f32() > self.together_s);
+            let (going, others): (Vec<usize>, Vec<usize>) = group.into_iter().partition(|&i| may(i));
+            // (once what was made with them meanwhile is back, in none sent from now on: under a ground that goes on being dug there is always one more)
+            others.into_iter().for_each(|i| list[i].due = false);
+            going.iter().for_each(|&i| list[i].due = true);
+            if going.iter().any(|&i| self.batches_done < list[i].with) {
+                continue;
+            }
             // (those they touch that stay a while: in no node made from now on, they are not to lose the ones they are in)
             let stays = |(i, o): &(usize, &Unstamping)| o.alone_there(STANDS * self.together_s) && !going.contains(i) && going.iter().any(|&g| meet(&o.inst, &list[g].inst));
             let staying: Vec<RegionInstance> = list.iter().enumerate().filter(stays).map(|(_, o)| o.inst.clone()).collect();
@@ -727,5 +773,67 @@ mod tests {
         });
         assert!(least > 0.99, "{:.0} % of it in the image", 100.0 * least);
         assert!(!g.stands(i) && g.shown(i) < 0.5, "{:.0} % of its cells still have matter", 100.0 * g.shown(i));
+    }
+
+    /// The same in a crater dug under it, the land there still coarse: the finer nodes the crater asks for, those over them, and its own bricks, were made without the plant.
+    #[test]
+    fn a_plant_that_waits_to_leave_stays_in_the_crater_dug_under_it() {
+        // (as one nobody cut: the finer nodes have fewer of the cells the coarse ones showed, a leaf a cell thin is in none of 2 cm)
+        let Some(uncut) = over_a_crater(false) else { return };
+        let Some(least) = over_a_crater(true) else { return };
+        assert!(uncut > 0.5 && least > uncut - 0.01, "{:.0} % of it in the image, {:.0} % of one nobody cut", 100.0 * least, 100.0 * uncut);
+    }
+
+    /// What is left of a plant in the image at the least over 90 images, a crater 1 m across dug at its foot; `cut`: told to leave, and waiting all that time.
+    fn over_a_crater(cut: bool) -> Option<f64> {
+        let mut g = Among::new(3)?;
+        let i = (0..g.plants.len()).max_by_key(|&i| g.cells[i].len()).expect("a plant");
+        let s = &g.plants[i];
+        let foot = [0.5 * (s.lo[0] + s.hi[0]), s.lo[1], 0.5 * (s.lo[2] + s.hi[2])].map(|v| v.round() as i32);
+        let mut w = tp_world::VoxelWorld::from_loaded_scene(&g.scene);
+        w.focus = glam::DVec3::from_array(g.cam.eye);
+        for _ in 0..3000 {
+            w.step(tp_world::FIXED_DT);
+            if [-60, 60].iter().all(|d| w.terrain.terrain_cell(foot[0] + d, foot[1], foot[2] + d).is_some()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        const R: i32 = 50;
+        let deep = |x: i32, y: i32, z: i32| (x - foot[0]).pow(2) + (y - foot[1]).pow(2) + (z - foot[2]).pow(2) < R * R;
+        let truth = |x: i32, y: i32, z: i32| w.terrain.terrain_cell(x, y, z).map(|m| if deep(x, y, z) { 0 } else { m });
+        let mut edits = Vec::new();
+        let [x, y, z] = foot.map(|v| (v - R).div_euclid(16)..=(v + R).div_euclid(16));
+        for b in z.flat_map(|z| y.clone().map(move |y| (z, y))).flat_map(|(z, y)| x.clone().map(move |x| [x, y, z])) {
+            let of = |n: i32| [b[0] * 16 + (n & 15), b[1] * 16 + (n >> 4 & 15), b[2] * 16 + (n >> 8)];
+            if (0..4096).map(of).any(|[x, y, z]| deep(x, y, z) && w.terrain.terrain_cell(x, y, z).is_some_and(|m| m != 0)) {
+                let mut cells = Box::new([0u8; BRICK_CELLS]);
+                (0..4096).for_each(|n| cells[n as usize] = { let [x, y, z] = of(n); truth(x, y, z).unwrap_or(0) });
+                edits.push((b, NodeContent::Detailed(cells)));
+            }
+        }
+        assert!(edits.len() > 20, "{} bricks dug", edits.len());
+
+        if cut {
+            g.r.tree_lod.together_s = 60.0;
+            g.leave(i);
+            g.ready_from(i, u64::MAX);
+        }
+        g.r.tree_lod.queue_terrain_edits(edits);
+        let from = g.images;
+        let least = g.until(i, 90, &truth, |g| g.images == from + 90);
+        let under = [0, 1, 2].map(|a| g.r.tree_lod.terrain.as_ref().unwrap().origin[a] + (f64::from(foot[a] - [0, 30, 0][a]) + 0.5) * 0.01);
+        println!("{:.0} % of {} in the image at the least over its crater, cut: {cut}; under it {:?}", 100.0 * least, g.plants[i].id, g.r.tree_lod.shown_at(under));
+        assert!(g.r.tree_lod.shown_at(under).is_some_and(|c| c.1 == 0), "the crater open: {:?}", g.r.tree_lod.shown_at(under));
+        if !cut {
+            return Some(least);
+        }
+
+        // (once it has left, the crater alone)
+        g.ready_from(i, 0);
+        g.until(i, 1500, &truth, |g| g.r.tree_lod.unstamps_waiting() == 0 && g.r.tree_lod.edit_queue.settled());
+        assert!(g.r.tree_lod.shown_at(under).is_some_and(|c| c.1 == 0), "the crater open: {:?}", g.r.tree_lod.shown_at(under));
+        assert!(!g.stands(i) && g.shown(i) < 0.5, "{:.0} % of its cells still have matter", 100.0 * g.shown(i));
+        Some(least)
     }
 }

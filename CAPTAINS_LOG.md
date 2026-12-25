@@ -8124,3 +8124,16 @@ such. With the sun behind the eye, grains and drops looked in the shade. The fac
 A body over displaced ground whose columns are not there reads the relief they would be made from, microseconds a cell, and asks for the same cells at each step. In a game's save with trees cut far away, 88
 to 247 ms a step went there for the first 22. Each cell is kept once read (`ReliefRead`). Making the columns as the world loads (`load_ground_under_bodies`) was tried in that game: 6.5 to 7 s more of
 loading, and the steps nearly as long.
+
+## A crater under a plant told to leave does not take it out of the image
+
+Under a plant that waits to leave, a crater took it out of the image before what is drawn in its place was there, by three ways: the crater's own bricks, which keep the plants still drawn with the
+terrain (`keep_stamped`) but not that one; the nodes asked over an edit where there are none, far from the eye and near it where the land is still coarse (`submit_edit_parents`); and the finer ones under
+it (`submit_edit_children`). None of them waits for the plant, the ground would stay closed: they are made with it, and it leaves once they are back (`with_standing`, `leave_after`), for `STANDS` at the
+most. Once those batches alone keep it, it is in none sent from then on: put in each as long as it stood, a beech cut over a ground that went on being dug stood 56 images.
+
+- `a_plant_that_waits_to_leave_stays_in_the_crater_dug_under_it`: a crater 1 m across at the foot of a bush, the land there still coarse. What is left of the bush in the image at the least over 90 images,
+  told to leave and waiting: 6 % before, 76 % now; the same bush over the same crater, uncut: 75 %. (The finer nodes that come do not show the leaves a cell thin, cut or not.) Without the part for the
+  bricks 74 %, for the nodes over them 64 %, for the finer ones 8 %. Two runs of each, the same. The crater is open under it meanwhile, and alone once it has left.
+- `crater_drawn_fine`, two craters of 2 m among bushes, three runs of each: the ground is as fine as it stays from the 21st image after the blast, before and now.
+- `cut_object_drawn_once`, two runs: the trees cut over a dug ground leave the image after 7 to 14 images (fewer than 30 asked).
