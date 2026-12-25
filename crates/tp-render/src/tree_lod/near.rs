@@ -401,7 +401,7 @@ mod tests {
         let b = FrameBudget::app();
         let mut state = BudgetState::default();
         for f in 0..600 {
-            state.frame(&b, f, FrameLoad::gpu(30.0 - f64::from(state.detail_steps)), 1.0, true);
+            state.frame(&b, f, FrameLoad::gpu(30.0), 1.0, true);
             if [9, 29, 59, 119, 299, 599].contains(&f) {
                 println!("frame={} detail={} steps={}", f + 1, state.effective_detail_scale(&b, 0.5), state.detail_steps);
             }

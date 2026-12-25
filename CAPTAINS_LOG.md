@@ -8211,8 +8211,6 @@ regions of plants waited in one line. What is asked for and why, now:
   hardly seen; what is asked ahead. The nearest first in each, a quarter of a lot kept for those behind. A region moves up when something more pressing waits for it.
 - **What is hardly seen takes no more than its own share** of the nodes of an image, where it took up to half of them.
 - **More nodes an image while blocks are seen**, up to the least frame rate's time.
-- **The resolution and the detail come back** as soon as the budget holds them, and a step of the detail is kept only if the passes tell that it saves the card something.
-- **The processor's late images** are told from those the making of nodes makes late.
 
 From one place of a game's landscape, standing still, a cliff about 200 m away, on a machine that was compiling, two runs each:
 
@@ -8224,8 +8222,10 @@ From one place of a game's landscape, standing still, a cliff about 200 m away, 
 
 - **What is not solved: the first ten seconds.** The regions that wait went from 3 000 to 26 000 in the first 30 s of a run and were still growing.
 - The price: a nearer slope, coarse by a step, had less relief at 30 s than before in one run of the two.
-- It is all of it together that was seen to gain. The steps of the detail and the return of the resolution were played by calculation and by their tests; in these runs they showed no gain: the detail
-  stayed between 0.5 and 0.94 while the land came, and the image, 1 216 points wide at first, was 1 024 wide at 30 s in one run of the two.
+- It is all of it together that was seen to gain. Three more changes were in those runs, to the budget: the resolution given back as soon as its pixels fit, a step of the detail kept only where the
+  passes tell that it saves the card something, late images of the processor told from the making of nodes. **They are taken out again.** On a machine with nothing else to do, a landing of 54 s, one run
+  each: the detail went from 1 to 0.56 and back four times in 25 s, looking each time whether less of it saves the card anything (it does not, at 16 ms an image), where the budget as it was stays at 1 from
+  15 s on. Each turn asked for the regions of plants of the other detail too. In the same landing the points seen in big blocks (`square`, mean from 5 to 10 s) went from 12 834 to 923.
 - None of the tree's tables had to grow in these 30 s (`grew.nodes`, `grew.places`, `grew.packed`, `grew.rows`: none). The atlas's layers did, once.
 
 ## A buried walker stays on its floor

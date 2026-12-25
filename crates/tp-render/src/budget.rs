@@ -1,6 +1,5 @@
 //! The frame budget (the oracle's `VoxelRenderer.budget`, `options.frameBudget`, `minScale`, `degraded`): about twice a second the
-//! GPU time of a frame is measured; over the budget the image is lightened a step, and a step comes back by what it costs: the resolution when its pixels fit, the detail
-//! tried, and taken again if the budget does not hold it. The steps of the detail that save the GPU nothing are given back: eight of them had saved 0.2 ms, for good.
+//! GPU time of a frame is measured; over the budget the image is lightened a step, under 70 % of it a step comes back.
 //!
 //! The oracle lowers the rays' share of the canvas (`resolutionScale`, by 5 % down to `minScale`), then its presentation
 //! (`degraded`, two levels). Here the steps past the least resolution are the terrain tree's detail: its LOD scale toward the
@@ -70,17 +69,6 @@ const TREE_SHARE: f64 = 0.2;
 const CPU_GAIN: f64 = 0.95;
 /// Measures without a step for the CPU after one that did not help, and before the detail comes back after one that did.
 const CPU_HOLD: u32 = 20;
-/// What each step of the detail taken for the GPU must save of the passes (ms), those of a try judged together; what the passes' mean moves by itself, from a measure to the next.
-const DETAIL_PAYS: f64 = 0.1;
-const PASSES_MOVE: f64 = 0.3;
-/// The longest wait between two tries of the detail (measures), and how much the passes change for a view to be another one, that waits for nothing.
-const LONGEST_WAIT: u32 = 320;
-const ANOTHER_VIEW: f64 = 0.15;
-/// The share of the budget what comes back has to fit in, and the one under which it does without a doubt.
-const FITS: f64 = 0.95;
-const ROOMY: f64 = 0.7;
-/// Measures a step of the detail that came back is judged for.
-const JUDGED: u32 = 4;
 /// The parents a frame refines at most whose cells are hardly seen, and at least; how many frames they are judged over.
 pub const FINE_MOST: f64 = 96.0;
 const FINE_LEAST: f64 = 4.0;
@@ -144,23 +132,10 @@ pub struct BudgetState {
     /// The frame of the last measure.
     at: Option<u32>,
     gpu: Mean,
-    /// The same with all of its making of nodes, and the passes alone.
-    card: Mean,
-    passes: Mean,
     frame: Mean,
     tree: Mean,
     /// The tree's time before a step taken for the CPU, until the next measure judges it.
     cpu_try: Option<f64>,
-    /// The steps of the detail being tried for the GPU: taken (true) or given back, how many so far, and the passes' time before them.
-    card_try: Option<(bool, u32, f64)>,
-    /// The passes' time at the last try's end (0: none).
-    tried_at: f64,
-    /// Measures left before another such try, and before the detail comes back; how long the next wait is.
-    card_hold: u32,
-    back_hold: u32,
-    wait: u32,
-    /// Measures since the detail last came back a step.
-    back: Option<u32>,
     /// Measures left before another such step, or before the detail comes back.
     hold: u32,
     /// The refining of what is hardly seen given up ([`FINE_MOST`] less these), and its own quick measures: the first thing a frame over its budget
@@ -174,7 +149,7 @@ pub struct BudgetState {
 
 impl BudgetState {
     /// A frame's times at frame `frame`; the steps taken as the oracle's `budget()`: over the budget, the resolution 5 % lower down to
-    /// its least, then the detail a step coarser where that saves something; where there is room, the detail a step back, then the resolution 5 % higher, never over
+    /// its least, then the detail a step coarser; under 70 % of it, the detail a step back, then the resolution 5 % higher, never over
     /// `best`, the player's. `resolution_adapts`: the image is rebuilt at the window's size (the TAA), else only the detail follows.
     pub fn frame(&mut self, b: &FrameBudget, frame: u32, load: FrameLoad, best: f32, resolution_adapts: bool) {
         if !b.enabled {
@@ -183,12 +158,10 @@ impl BudgetState {
         }
         self.fine(b, load);
         self.gpu.add(load.gpu_ms - (load.making_ms - MAKING_KEPT).max(0.0));
-        self.card.add(load.gpu_ms);
-        self.passes.add(load.gpu_ms - load.making_ms);
         self.frame.add(load.frame_ms);
         self.tree.add(load.tree_ms);
         let at = *self.at.get_or_insert(frame);
-        let (gpu, card, passes, between, tree) = (self.gpu.get(), self.card.get(), self.passes.get(), self.frame.get(), self.tree.get());
+        let (gpu, between, tree) = (self.gpu.get(), self.frame.get(), self.tree.get());
         let least_ms = 1000.0 / b.target_fps.max(1.0) as f64;
         // (under the least frame rate wanted: three times as often)
         let every = if gpu > least_ms { 10 } else { 30 };
@@ -196,17 +169,14 @@ impl BudgetState {
             return;
         }
         self.at = Some(frame);
-        (self.gpu, self.card, self.passes, self.frame, self.tree) = Default::default();
-        for hold in [&mut self.hold, &mut self.card_hold, &mut self.back_hold] {
-            *hold = hold.saturating_sub(1);
-        }
-        self.back = self.back.map(|n| n + 1).filter(|&n| n <= JUDGED);
+        (self.gpu, self.frame, self.tree) = Default::default();
+        self.hold = self.hold.saturating_sub(1);
         if !resolution_adapts {
             self.resolution_steps = 0;
         }
         let budget = b.budget_ms();
-        // (the GPU within its budget, its making of nodes counted, and the frames under the least rate: the CPU holds them)
-        let cpu_over = between > least_ms * 1.05 && card <= budget;
+        // (the GPU within its budget and the frames under the least rate: the CPU holds them)
+        let cpu_over = between > least_ms * 1.05 && gpu <= budget;
         if let Some(before) = self.cpu_try.take() {
             if cpu_over && tree.is_finite() && tree > before * CPU_GAIN {
                 self.detail_steps = self.detail_steps.saturating_sub(1);
@@ -215,74 +185,32 @@ impl BudgetState {
                 return;
             }
         }
-        if let Some((taking, n, before)) = self.card_try.take() {
-            // (a step at a time, judged together: one alone saves less than the passes move by themselves)
-            let (all, worth) = (if taking { before - passes } else { passes - before }, DETAIL_PAYS * f64::from(n));
-            let goes_on = if taking { gpu > budget && self.detail_steps < DETAIL_STEPS } else { self.detail_steps > self.for_cpu };
-            let back = if taking { all < worth - PASSES_MOVE || !goes_on && all < worth } else { all > worth + PASSES_MOVE };
-            if goes_on && !back {
-                self.card_try = Some((taking, n + 1, before));
-                self.detail_steps = if taking { self.detail_steps + 1 } else { self.detail_steps - 1 };
-                return;
-            }
-            self.card_hold = self.waits();
-            self.tried_at = passes;
-            if back {
-                self.detail_steps = if taking { self.detail_steps.saturating_sub(n).max(self.for_cpu) } else { (self.detail_steps + n).min(DETAIL_STEPS) };
-                return;
-            }
-        }
-        if self.tried_at > 0.0 && (passes / self.tried_at - 1.0).abs() > ANOTHER_VIEW {
-            (self.tried_at, self.card_hold, self.back_hold, self.wait) = (0.0, 0, 0, 0);
-        }
-        // (what the tree's detail costs the processor is little: nothing to spare it)
-        let light = !(tree >= least_ms * TREE_SHARE);
         if gpu > budget {
             if resolution_adapts && self.resolution(b, best) > Self::least(b, best) + 1e-4 {
                 self.resolution_steps += 1;
-            } else if self.card_hold == 0 {
-                if self.detail_steps < DETAIL_STEPS {
-                    if self.back.take().is_some() {
-                        (self.back_hold, self.tried_at) = (self.waits(), passes);
-                    }
-                    self.card_try = Some((true, 1, passes));
-                    self.detail_steps += 1;
-                } else if self.detail_steps > self.for_cpu {
-                    self.card_try = Some((false, 1, passes));
-                    self.detail_steps -= 1;
-                }
+            } else if self.detail_steps < DETAIL_STEPS {
+                self.detail_steps += 1;
             }
         } else if cpu_over {
             if self.hold == 0 && tree >= least_ms * TREE_SHARE && self.detail_steps < DETAIL_STEPS {
                 self.cpu_try = Some(tree);
                 (self.detail_steps, self.for_cpu) = (self.detail_steps + 1, self.for_cpu + 1);
             }
-        } else if self.detail_steps > 0 && self.hold == 0 && self.back_hold == 0 && (gpu < budget * ROOMY || gpu < budget * FITS && (self.detail_steps > self.for_cpu || light)) {
-            self.detail_steps -= 1;
-            self.back = Some(0);
-            // (a step taken for the CPU comes back slowly: the frames may need it again at once. One taken for the GPU does not, though the tree works
-            // more for a moment as it comes back, its finer nodes asked for)
-            if self.detail_steps < self.for_cpu {
-                self.for_cpu = self.detail_steps;
-                if !light {
-                    self.hold = CPU_HOLD;
+        } else if gpu < budget * 0.7 {
+            if self.detail_steps > 0 && self.hold == 0 {
+                self.detail_steps -= 1;
+                // (a step taken for the CPU comes back slowly: the frames may need it again at once. One taken for the GPU does not, though the tree works
+                // more for a moment as it comes back, its finer nodes asked for)
+                if self.detail_steps < self.for_cpu {
+                    self.for_cpu = self.detail_steps;
+                    if tree >= least_ms * TREE_SHARE {
+                        self.hold = CPU_HOLD;
+                    }
                 }
-            }
-        } else if self.resolution_steps > 0 {
-            // (a step of the resolution costs no more than its pixels: back as soon as they fit, where 70 % of the budget held a card at rest under it for good)
-            let now = self.resolution(b, best);
-            let next = BudgetState { resolution_steps: self.resolution_steps - 1, ..Self::default() }.resolution(b, best);
-            if gpu < budget * ROOMY || gpu * f64::from(next / now).powi(2) < budget * FITS {
-                self.resolution_steps -= 1;
+            } else {
+                self.resolution_steps = self.resolution_steps.saturating_sub(1);
             }
         }
-    }
-
-    /// How long the next try waits: twice as long each time one came to nothing.
-    fn waits(&mut self) -> u32 {
-        let now = self.wait.max(CPU_HOLD);
-        self.wait = (2 * now).min(LONGEST_WAIT);
-        now
     }
 
     /// How much of what is hardly seen the tree refines, followed every few frames: a third less over the budget (the card's time, its making of nodes
@@ -371,82 +299,18 @@ mod tests {
         }
     }
 
-    /// A card whose passes take `full` ms at the player's best: they follow the pixels, each step of the detail saves `step`, and they move by up to `noise` from a measure to the
-    /// next.
-    struct Card {
-        full: f64,
-        step: f64,
-        noise: f64,
-        seed: u32,
-    }
-
-    impl Card {
-        fn new(full: f64, step: f64) -> Self {
-            Self { full, step, noise: 0.0, seed: 0 }
-        }
-
-        fn run(&self, s: &mut BudgetState, b: &FrameBudget, f: &mut u32, n: u32, mut each: impl FnMut(&BudgetState)) {
-            for _ in 0..n {
-                let random = ((*f / 30).wrapping_add(self.seed * 7_919).wrapping_mul(2_654_435_761) >> 12) % 2_001;
-                let gpu = self.full * f64::from(s.resolution(b, 1.0)).powi(2) - self.step * f64::from(s.detail_steps) + self.noise * (f64::from(random) / 1_000.0 - 1.0);
-                s.frame(b, *f, FrameLoad { gpu_ms: gpu, making_ms: 0.0, made: 0, frame_ms: f64::NAN, tree_ms: 2.5 }, 1.0, true);
-                *f += 1;
-                each(s);
-            }
-        }
-    }
-
-    /// At rest, a card at 71 % of its budget, or over it with all the detail given up for nothing: the image is the best it can hold, and does not go to and fro, though the
-    /// passes' time moves by itself.
-    #[test]
-    fn at_rest_the_image_is_the_best_the_card_can_hold() {
-        let b = FrameBudget::app();
-        for noise in [0.0, 0.35] {
-            let (mut coarser, mut held) = (Vec::new(), Vec::new());
-            for seed in 0..15 {
-                // (10.2 ms at 85 %, four steps of the detail taken while the land was made)
-                let (mut s, mut f) = (BudgetState { resolution_steps: 3, detail_steps: 4, for_cpu: 4, ..Default::default() }, 0u32);
-                let card = Card { noise, seed, ..Card::new(14.2, 0.025) };
-                card.run(&mut s, &b, &mut f, 1_800, |_| ());
-                card.run(&mut s, &b, &mut f, 3_600, |s| assert_eq!((s.resolution_steps, s.detail_steps), (1, 0), "after 30 s, by {noise}"));
-                // (14.75 ms at the least resolution, 0.2 saved by the eight steps)
-                let mut s = BudgetState { resolution_steps: 7, detail_steps: DETAIL_STEPS, ..Default::default() };
-                let (card, mut n) = (Card { noise, seed, ..Card::new(14.95 / 0.4449, 0.025) }, 0);
-                card.run(&mut s, &b, &mut f, 1_800, |_| ());
-                card.run(&mut s, &b, &mut f, 7_200, |s| n += u32::from(s.detail_steps > 0));
-                coarser.push(n);
-                // (the same with 2 ms to save, 0.25 a step: they stay)
-                let (mut s, card, mut n) = (BudgetState { resolution_steps: 7, ..Default::default() }, Card { noise, seed, ..Card::new(17.0 / 0.4449, 0.25) }, 0);
-                card.run(&mut s, &b, &mut f, 900, |_| ());
-                card.run(&mut s, &b, &mut f, 7_200, |s| n += s.detail_steps);
-                held.push(n / 7_200);
-            }
-            coarser.sort_unstable();
-            held.sort_unstable();
-            println!("passes that move by {noise}: coarser for {coarser:?} frames of 7 200; steps held {held:?}");
-            assert!(coarser[7] <= 7_200 / 12 && held[7] + 1 >= DETAIL_STEPS);
-        }
-        // (a step worth 0.9 ms between fitting and not: tried less and less often)
-        let (mut s, mut f, mut was, mut turns) = (BudgetState { resolution_steps: 7, ..Default::default() }, 0, 0, 0);
-        Card::new(15.3 / 0.4449, 0.9).run(&mut s, &b, &mut f, 7_200, |s| {
-            turns += u32::from(s.detail_steps != was);
-            was = s.detail_steps;
-        });
-        assert!((1..=2).contains(&was) && turns <= 12, "{was} steps, changed {turns} times in two minutes");
-    }
-
     #[test]
     fn the_budget_lowers_the_resolution_then_the_detail_and_raises_them_back() {
         let b = FrameBudget::app();
         let mut s = BudgetState::default();
         let mut f = 0u32;
-        // (slow frames: 18.7 ms at the least, under 60 a second, a step every 10 frames)
-        Card::new(60.0, 1.0).run(&mut s, &b, &mut f, 400, |_| ());
+        // (slow frames: 20 ms, under 60 a second, a step every 10 frames)
+        run(&mut s, &b, &mut f, 400, FrameLoad::gpu(20.0), 1.0);
         assert!((s.resolution(&b, 1.0) - 0.667).abs() < 1e-4, "{}", s.resolution(&b, 1.0));
         assert_eq!(s.detail_steps, DETAIL_STEPS);
         assert!((s.effective_detail_scale(&b, 0.5) - 1.0).abs() < 1e-9);
         assert!((s.effective_reach_m(&b, 12.0) - 3.0).abs() < 1e-9);
-        // (fast frames: 8 ms; the detail first, then the resolution)
+        // (fast frames: 8 ms, under 70 % of 14.3; the detail first, then the resolution)
         run(&mut s, &b, &mut f, 30 * (DETAIL_STEPS + 2), FrameLoad::gpu(8.0), 1.0);
         assert_eq!(s.detail_steps, 0);
         let r = s.resolution(&b, 1.0);
@@ -461,15 +325,6 @@ mod tests {
         // (off: as set)
         s.frame(&FrameBudget::default(), f, FrameLoad::gpu(30.0), 0.8, true);
         assert_eq!((s.resolution(&FrameBudget::default(), 0.8), s.detail_steps), (0.8, 0));
-    }
-
-    /// The making of nodes given more than the budget: frames late by it are not the processor's.
-    #[test]
-    fn frames_the_making_of_nodes_holds_do_not_lighten_the_tree() {
-        let b = FrameBudget::app();
-        let (mut s, mut f) = (BudgetState::default(), 0u32);
-        run(&mut s, &b, &mut f, 900, FrameLoad { gpu_ms: 16.2, making_ms: 4.0, made: 400, frame_ms: 18.8, tree_ms: 5.0 }, 1.0);
-        assert_eq!(s.detail_steps, 0);
     }
 
     #[test]
@@ -511,7 +366,7 @@ mod tests {
     fn what_a_heavy_passage_took_comes_back_soon() {
         let b = FrameBudget { target_fps: 27.0, comfort_fps: 33.0, ..FrameBudget::app() };
         let (mut s, mut f) = (BudgetState::default(), 0u32);
-        Card::new(150.0, 2.0).run(&mut s, &b, &mut f, 600, |_| ());
+        run(&mut s, &b, &mut f, 600, FrameLoad::gpu(60.0), 1.0);
         assert_eq!((s.resolution_steps, s.detail_steps), (7, DETAIL_STEPS));
         let (start, mut stepped, mut was) = (f, f, s.detail_steps);
         while (s.resolution_steps, s.detail_steps) != (0, 0) && f - start < 30 * 300 {
@@ -540,7 +395,7 @@ mod tests {
         let kept = s.detail_steps;
         assert!(kept >= 2, "{kept}");
         // (then the GPU, over its budget, takes all there is)
-        Card::new(60.0, 1.0).run(&mut s, &b, &mut f, 600, |_| ());
+        run(&mut s, &b, &mut f, 600, FrameLoad::gpu(20.0), 1.0);
         assert_eq!((s.resolution_steps, s.detail_steps), (7, DETAIL_STEPS));
         // (room again: what it took comes back a step a measure, then one for the CPU; the resolution while the next waits)
         let fast = FrameLoad { gpu_ms: 6.0, making_ms: 0.0, made: 0, frame_ms: 14.0, tree_ms: 6.0 };
