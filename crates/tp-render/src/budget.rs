@@ -9,7 +9,8 @@
 //!
 //! A frame the CPU holds is followed too (not the oracle's): where the GPU is within its budget and the frames still come under the
 //! least rate, the tree's detail is lightened a step, and the step taken back when the tree's own CPU time did not fall with it
-//! (the world's step or another program: a coarser tree would not help). A step taken for the CPU comes back slowly, after those taken
+//! (the world's step or another program: a coarser tree would not help). While what the eye sees too coarse waits to be made ([`BudgetState::coarse_left`]), the making of nodes may
+//! take what the least frame rate leaves. A step taken for the CPU comes back slowly, after those taken
 //! for the GPU, which come back as soon as it has room; the resolution does not wait for them. The time between frames alone, tried in Session 14, drove
 //! the detail to its coarsest for nothing. The resolution follows the GPU alone: the CPU's time does not depend on it.
 
@@ -74,6 +75,8 @@ const FINE_LEAST: f64 = 4.0;
 const FINE_EVERY: u32 = 6;
 /// The parents a frame may always refine, however late it is: what comes into view has to be made.
 const PARENTS_LEAST: f64 = 24.0;
+/// The wants seen too coarse over which the world is late: some always come and go as one walks.
+const COARSE_FEW: usize = 20;
 /// The making of nodes the resolution and the detail leave room for (ms): what there is over it is for [`BudgetState::fine`] to let go.
 const MAKING_KEPT: f64 = 2.0;
 
@@ -124,6 +127,8 @@ pub struct BudgetState {
     pub detail_steps: u32,
     /// Those of them taken for the CPU: the last to come back.
     for_cpu: u32,
+    /// What the eye sees too coarse and is not made yet, told before each frame (`TreeLod::coarse_left`).
+    pub coarse_left: usize,
     /// The frame of the last measure.
     at: Option<u32>,
     gpu: Mean,
@@ -234,12 +239,13 @@ impl BudgetState {
     }
 
     /// The parents a frame refines at most: those whose cells are hardly seen, and all of them, as many as its budget leaves room for (a walk into new
-    /// ground asked for batches that alone took a frame past the screen's next image).
+    /// ground asked for batches that alone took a frame past the screen's next image). Up to the least frame rate's time while what is seen too coarse waits.
     pub fn parents(&self, b: &FrameBudget) -> (usize, usize) {
         if !b.enabled {
             return (usize::MAX, usize::MAX);
         }
-        let room = if self.node_ms > 0.0 { (b.budget_ms() - self.passes_ms) / (8.0 * self.node_ms) } else { FINE_MOST };
+        let most_ms = if self.coarse_left > COARSE_FEW { b.budget_ms().max(1000.0 / f64::from(b.target_fps.max(1.0))) } else { b.budget_ms() };
+        let room = if self.node_ms > 0.0 { (most_ms - self.passes_ms) / (8.0 * self.node_ms) } else { FINE_MOST };
         ((FINE_MOST - self.fine_less).round() as usize, room.max(PARENTS_LEAST) as usize)
     }
 
@@ -319,6 +325,20 @@ mod tests {
         // (off: as set)
         s.frame(&FrameBudget::default(), f, FrameLoad::gpu(30.0), 0.8, true);
         assert_eq!((s.resolution(&FrameBudget::default(), 0.8), s.detail_steps), (0.8, 0));
+    }
+
+    #[test]
+    fn a_world_seen_coarse_is_made_faster() {
+        let b = FrameBudget::app();
+        let load = FrameLoad { gpu_ms: 14.2, making_ms: 2.1, made: 230, frame_ms: 15.4, tree_ms: 2.0 };
+        let (mut at_rest, mut late, mut f) = (BudgetState::default(), BudgetState { coarse_left: 5_000, ..Default::default() }, 0u32);
+        run(&mut at_rest, &b, &mut f, 200, load, 1.0);
+        run(&mut late, &b, &mut f, 200, load, 1.0);
+        let (rest, more) = (at_rest.parents(&b).1, late.parents(&b).1);
+        assert!(rest >= 24 && more > rest * 3 / 2, "{rest} parents an image, {more} while the world is late");
+        // (no room left even so: the least there is)
+        run(&mut late, &b, &mut f, 200, FrameLoad { gpu_ms: 21.0, ..load }, 1.0);
+        assert_eq!(late.parents(&b).1, 24);
     }
 
     #[test]

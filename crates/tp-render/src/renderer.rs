@@ -1928,6 +1928,7 @@ impl VoxelRenderer {
         // (the frame budget, `VoxelRenderer.budget`: the GPU time of the last frames; the resolution follows it only where the TAA
         // rebuilds the image at the canvas's size, the tree's detail in every mode)
         let best = self.options.post.reconstruct_scale;
+        self.budget.coarse_left = self.tree_lod.coarse_left();
         self.budget.frame(&self.options.budget, self.frame, self.last_load, best, reconstructed);
         (self.tree_lod.fine_parents, self.tree_lod.most_parents) = self.budget.parents(&self.options.budget);
         let scale = if reconstructed {
