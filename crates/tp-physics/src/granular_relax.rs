@@ -320,6 +320,11 @@ impl Relaxation {
         self.edits[i].cells.push(c);
     }
 
+    /// Another cell written in the list [`track`](Self::track) gave.
+    pub fn edit_in(&mut self, list: usize, c: IVec3) {
+        self.edits[list].cells.push(c);
+    }
+
     /// The 16³ cells of a space where grains may move: the box `lo`..`hi` and `margin` around it (`zone`).
     pub fn zone(&mut self, s: Space, lo: IVec3, hi: IVec3, margin: i32) {
         let set = self.zones.entry(s).or_default();

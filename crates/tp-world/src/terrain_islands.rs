@@ -939,7 +939,18 @@ impl crate::world::VoxelWorld {
             return;
         }
         if self.granular_flow {
-            wake_surface(&taken, |c| self.granular.relaxation.edit(None, c));
+            // (its list looked up once a run of cells in a column)
+            let relaxation = &mut self.granular.relaxation;
+            let mut last = None;
+            wake_surface(&taken, |c| {
+                let column = (c.x >> 6, c.z >> 6);
+                let list = match last {
+                    Some((at, list)) if at == column => list,
+                    _ => relaxation.track(None, column),
+                };
+                last = Some((column, list));
+                relaxation.edit_in(list, c);
+            });
         }
         let t0 = web_time::Instant::now();
         if beside || !self.islands_beside.is_quiet() {
