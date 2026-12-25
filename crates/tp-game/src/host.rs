@@ -1240,6 +1240,10 @@ impl Running {
             for (n, v) in [("wait.places", places), ("wait.designs", designs + others), ("wait.tiles", tiles), ("regions", regions as u64), ("regions.cleared", cleared)] {
                 self.frames.tell(n, v as f64);
             }
+            // (why it made fewer than it may, and how many fewer)
+            if let Some((why, fewer)) = self.renderer.tree_lod.take_short() {
+                self.frames.tell(&format!("short.{why}"), fewer as f64);
+            }
             self.frames.tell("room", self.renderer.tree_lod.rows_room.min(999_999) as f64);
             // (the tables made again to grow, those of the loading in the first image)
             for (name, holds) in self.renderer.tree_lod.take_grown() {

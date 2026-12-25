@@ -1119,6 +1119,8 @@ pub struct RenderTreeLod {
     /// many are done as were sent then.
     pub(crate) batches_sent: u64,
     pub(crate) batches_done: u64,
+    /// Why the last image had fewer parents made than it may, and how many fewer (`take_short`).
+    short: Option<(&'static str, usize)>,
     /// The parents whose scattered objects were still being built, and when: asked again `DEFER_MS` later.
     deferred: FxHashMap<usize, Instant>,
     /// The parents whose plants' places were asked for, and when.
@@ -1340,6 +1342,7 @@ impl RenderTreeLod {
             in_flight: FxHashSet::default(),
             batches_sent: 0,
             batches_done: 0,
+            short: None,
             deferred: FxHashMap::default(),
             places_asked: FxHashMap::default(),
             edit_parents_at: None,
@@ -2093,6 +2096,14 @@ impl RenderTreeLod {
         Ok(integrated)
     }
 
+    /// Why the last image had fewer parents made than its budget lets it, and how many fewer: `card`, the batches sent before still being made; `room`, the atlas has no more;
+    /// `looks`, the time to look at them spent; `late`, `LATE_MOST` of them put off; `read`, `WANT_SCAN` of them read; `snow`, the snow's first; `fine`, those left are hardly seen,
+    /// over their share; `queue`, none left; `designs`, the plants of those chosen still being made; `other`,
+    /// none of these.
+    pub fn take_short(&mut self) -> Option<(&'static str, usize)> {
+        self.short.take()
+    }
+
     /// What nodes were put off for since the last call: their plants' places, then their plants' designs (two ways), their tiles of a given relief; then the regions
     /// of plants still to be placed, and how many times those held were too many and half of them let go. For a game's record of its frames (`TP_FRAMES`): what a land that stays coarse waits for.
     pub fn take_waits(&mut self) -> ([u64; 4], usize, u64) {
@@ -2558,6 +2569,14 @@ impl RenderTreeLod {
         let leaf_budget = max_gen_nodes.min(rt.gpu_gen.batch_most());
         let room_parents = near::admission(self.rows_room, self.cell_room, self.store.modified.len(), self.in_flight.len());
         let max_parents = (leaf_budget / 8).max(1).min(room_parents).min(if warm_up_mode { usize::MAX } else { self.most_parents });
+        let allowed = if warm_up_mode { 0 } else { (leaf_budget / 8).min(self.most_parents) };
+        let mut why = if !rt.gpu_gen.can_submit() {
+            "card"
+        } else if room_parents < allowed {
+            "room"
+        } else {
+            "other"
+        };
         let mut wants: Vec<(f64, usize, u8, i32, i32, i32)> = Vec::new();
         let snow_waiting = !warm_up_mode && !rt.snow_queue.is_empty();
         if leaf_budget >= 8 && max_parents >= 1 && (warm_up_mode || rt.gpu_gen.can_submit()) {
@@ -2677,12 +2696,29 @@ impl RenderTreeLod {
             for (asks, need) in asks.iter().zip([Need::Now, Need::Next, Need::Soon]).filter(|(asks, _)| !asks.is_empty()) {
                 let _ = rt.ask_regions(asks, need);
             }
+            if wants.len() < max_parents {
+                let next = self.want_queue.get(self.want_next);
+                why = if t_prelude.elapsed() > LOOK_FOR && late.len() >= LATE_MOST {
+                    "looks"
+                } else if late.len() >= LATE_MOST {
+                    "late"
+                } else if scanned >= WANT_SCAN {
+                    "read"
+                } else if snow_waiting && next.is_some_and(|w| !w.7) {
+                    "snow"
+                } else if next.is_some() || !self.asked_queue.is_empty() {
+                    if fine >= fine_most { "fine" } else { "other" }
+                } else {
+                    "queue"
+                };
+            }
             self.trace.deferred += late.len() as u64;
             self.deferred.extend(late.into_iter().map(|id| (id, now)));
             if self.places_asked.len() > 1 << 16 {
                 self.places_asked.retain(|_, (t, _)| now.duration_since(*t).as_millis() < ASK_AGAIN_MS);
             }
         }
+        self.short = (wants.len() < allowed).then_some((why, allowed.saturating_sub(wants.len())));
         if !wants.is_empty() {
             let mut node_keys: Vec<(u8, i32, i32, i32)> = Vec::with_capacity(wants.len() * 8);
             for &(_, _, k, bx, by, bz) in &wants {
@@ -2713,6 +2749,11 @@ impl RenderTreeLod {
             let node_keys = kept;
             let coords: Vec<[i32; 4]> = node_keys.iter().map(|&(k, x, y, z)| [k as i32, x, y, z]).collect();
             let take_parents = chosen.len();
+            if take_parents < wants.len() && allowed > 0 {
+                // (told for what lacks most)
+                let (dropped, before) = (wants.len() - take_parents, allowed.saturating_sub(wants.len()));
+                self.short = Some((if dropped >= before { "designs" } else { why }, dropped + before));
+            }
             if take_parents == 0 {
                 return Ok(generated);
             }

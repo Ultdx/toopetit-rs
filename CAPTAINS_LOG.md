@@ -8262,3 +8262,17 @@ machine shared:
 - Left: the first step, all of it read for the first time. A body whose ground is not there should wait for it rather than read what nobody made yet.
 - Two causes that were not: threads that wait for shared ones (tried, no gain), and ordinary heights read again (kept first, no gain in a game).
 - `VoxelContactStats` tells the longest body's ms and how long a thread waited (`longest_ms`, `waited_ms`).
+
+## A game's record tells why an image makes fewer nodes than it may
+
+The record of a game's frames (`TP_FRAMES`) told what an image made and what its budget let it make, not what stopped it. In three records of a game's walk, 34 s each, 988, 1,327 and 1,463 images made
+fewer nodes than they might while coarse ones were left. The time to look at the nodes was spent in 65, 62 and 79 % of them; for 10 to 24 % no reason could be read.
+
+Such an image tells one reason now, `short.<reason>`, and how many parents fewer than its budget lets it: `card` (the batches sent before still being made), `room` (none left in the atlas), `looks` (the
+time to look spent), `late` (`LATE_MOST` nodes put off), `read` (`WANT_SCAN` of them read), `snow` (the snow's nodes first), `fine` (those left are hardly seen, over their share), `designs` (the plants
+of those chosen still being made), `queue` (none left), `other` (none of these).
+
+- `an_image_that_makes_fewer_nodes_than_it_may_tells_why`: 300 images of `test-landscape` hardly begun. What each sent and what it tells add up to what it may. 9 made all they may, 102 told `designs`,
+  11 `looks`, 178 `queue`, none `other`.
+- On `mountains` from cold, `designs` was the reason of 28 of the 35 images that fell short in the first second, in each of two runs.
+- Not seen in a game yet: the reasons above are those of the engine's own scenes.

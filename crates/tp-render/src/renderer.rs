@@ -3503,6 +3503,49 @@ mod tests {
     use crate::context::OffscreenTarget;
     use tp_scene::{FsAssetSource, load_scene};
 
+    /// `test-landscape` from where its walk begins, to be warmed up for a tenth of a second alone: most of it is still to be made then.
+    fn land_to_be_made(ctx: &GpuContext) -> Option<(VoxelRenderer, Camera, OffscreenTarget)> {
+        let scenes = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
+        if !scenes.is_dir() {
+            return None;
+        }
+        let scene = load_scene("test-landscape", &FsAssetSource::new(scenes)).expect("load scene");
+        let target = OffscreenTarget::new(&ctx.device, 640, 360);
+        let mut r = VoxelRenderer::new(ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
+        (r.options.detail_scale, r.options.warm_ms, r.tree_lod.coarse_ahead, r.tree_lod.follow_asks) = (0.5, 100.0, 4.0, true);
+        let _ = r.load_scene(ctx, &scene).expect("load_scene");
+        let eye = scene.description.walk.as_ref().expect("a walk").eye;
+        Some((r, Camera::look_at(eye, [eye[0] + 10.0, eye[1], eye[2] + 4.0], 70.0), target))
+    }
+
+    /// Each image that makes fewer nodes than its budget lets it tells one reason, and how many fewer; the others tell none.
+    #[test]
+    fn an_image_that_makes_fewer_nodes_than_it_may_tells_why() {
+        let Some(ctx) = GpuContext::for_tests() else { return };
+        let Some((mut r, cam, target)) = land_to_be_made(&ctx) else { return };
+        r.warm_up(&ctx, &cam, 640, 360, 1).expect("warm_up");
+        let (mut told, mut whole) = (std::collections::BTreeMap::<&str, usize>::new(), 0);
+        for i in 0..300 {
+            let before = r.tree_lod.trace.parents_sent;
+            r.render_frame(&ctx, &cam, &target.view, 640, 360, i as f32 / 60.0).expect("render_frame");
+            let _ = ctx.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+            let sent = (r.tree_lod.trace.parents_sent - before) as usize;
+            let may = (r.options.max_gen_nodes_per_frame / 8).min(r.tree_lod.most_parents);
+            match r.tree_lod.take_short() {
+                Some((why, fewer)) => {
+                    assert_eq!(sent + fewer, may, "image {i}, {why}");
+                    *told.entry(why).or_default() += 1;
+                }
+                None => {
+                    assert!(sent >= may, "image {i}: {sent} parents of {may}, and nothing told");
+                    whole += 1;
+                }
+            }
+        }
+        println!("{whole} images made all they may, the others: {told:?}");
+        assert!(whole > 0 && !told.is_empty(), "{whole} {told:?}");
+    }
+
     /// As an eye goes into a land, the tables of the tree stay where the scene's load made them, whatever it holds more: made again twice as large, and all they held moved, each took
     /// 5 to 13 ms of one image.
     #[test]
