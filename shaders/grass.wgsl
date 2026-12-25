@@ -87,11 +87,17 @@ struct Grass { eye: vec4f, shape: vec4f, breeze: vec4f };
 @group(0) @binding(2) var heights: texture_2d<f32>;
 @group(0) @binding(3) var ground: texture_2d<f32>;
 
+// What the gusts make of the wind at p, `gust` its gustiness: how many times its speed (x), and how far its heading turns (y, radians), as `tp_scene::weather::gusting` has it.
+fn gustsAt(p: vec2f, gust: f32) -> vec2f {
+  let a = dot(p, vec2f(-0.0487174, -0.0232669)) + P.windPhase.x; let b = dot(p, vec2f(-0.0335107, -0.0077273)) + P.windPhase.y;
+  let c = dot(p, vec2f(0.0190941, -0.0290014)) + P.windPhase.z; let e = dot(p, vec2f(-0.0431115, -0.0414326)) + P.windPhase.w;
+  let n = 0.45 * sin(a) + 0.35 * sin(b) + 0.3 * sin(3.0 * a + c) + 0.2 * sin(5.0 * b - e);
+  return vec2f(max(1.0 + gust * (n + 0.35 * (n * n - 0.22)), 0.1), 0.25 * gust * (sin(c) + sin(e)));
+}
 fn windAt(p: vec2f) -> vec2f {
   let m = P.wind.xy;
-  let along = 1.0 + P.wind.z * 0.5 * (sin(-0.0487174 * p.x + -0.0232669 * p.y + P.windPhase.x) + sin(-0.0335107 * p.x + -0.0077273 * p.y + P.windPhase.y));
-  let across = P.wind.z * 0.25 * (sin(0.0190941 * p.x + -0.0290014 * p.y + P.windPhase.z) + sin(-0.0431115 * p.x + -0.0414326 * p.y + P.windPhase.w));
-  return vec2f(m.x * along - m.y * across, m.y * along + m.x * across);
+  let g = gustsAt(p, P.wind.z); let c = cos(g.y); let s = sin(g.y);
+  return g.x * vec2f(m.x * c - m.y * s, m.y * c + m.x * s);
 }
 struct Blade { @builtin(position) position: vec4f, @location(0) tint: vec3f, @location(1) dist: f32 };
 fn hash(x: i32, z: i32) -> vec3f {

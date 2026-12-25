@@ -417,6 +417,14 @@ pub fn cloud_field(px: f64, py: f64, octaves: f64) -> f64 {
     sum / total
 }
 
+/// What the gusts make of a wind, `gust` its gustiness (0 to 1) and `[a, b, c, e]` where the four waves stand at the place and time asked for (radians): how many times its
+/// speed it blows, and how far its heading turns (radians). Fronts of 40 to 200 m over one another: they come and fall, never twice the same, and rise higher than the lulls
+/// between them are deep, its speed the same over time. The shaders have the same (`gustsAt`).
+pub fn gusting(gust: f64, [a, b, c, e]: [f64; 4]) -> [f64; 2] {
+    let n = 0.45 * js_sin(a) + 0.35 * js_sin(b) + 0.3 * js_sin(3.0 * a + c) + 0.2 * js_sin(5.0 * b - e);
+    [(1.0 + gust * (n + 0.35 * (n * n - 0.22))).max(0.1), 0.25 * gust * (js_sin(c) + js_sin(e))]
+}
+
 /// The 4 gust waves: x, z of their wave vector, pace, phase (`weather.ts:GUSTS`).
 pub fn gusts() -> [[f64; 4]; 4] {
     let mut seed: i64 = 20261108;
@@ -968,18 +976,15 @@ impl Weather {
         out
     }
 
-    /// The wind (x, z, m/s) at a point and time, the fronts over it (`weather.ts:wind`): its prevailing speed and direction there, the
-    /// gusts' waves along and across it.
+    /// The wind (x, z, m/s) at a point and time, the fronts over it: its prevailing speed and direction there, and its gusts ([`gusting`]).
     pub fn wind(&mut self, x: f64, z: f64, t: f64) -> [f64; 2] {
         // (the phases first: their table reads other times)
         let p = self.gust_phases(t);
         let s = self.state_at(x, z, t);
         let g = self.gusts;
-        let along = 1.0 + s.gust * 0.5 * (js_sin(g[0][0] * x + g[0][1] * z + p[0]) + js_sin(g[1][0] * x + g[1][1] * z + p[1]));
-        let across = s.gust * 0.25 * (js_sin(g[2][0] * x + g[2][1] * z + p[2]) + js_sin(g[3][0] * x + g[3][1] * z + p[3]));
-        let c = js_cos(s.wind_dir) * s.wind;
-        let n = js_sin(s.wind_dir) * s.wind;
-        [c * along - n * across, n * along + c * across]
+        let [along, turn] = gusting(s.gust, std::array::from_fn(|k| g[k][0] * x + g[k][1] * z + p[k]));
+        let speed = s.wind * along;
+        [js_cos(s.wind_dir + turn) * speed, js_sin(s.wind_dir + turn) * speed]
     }
 }
 
@@ -1132,6 +1137,33 @@ pub fn bolt_path(s: &Strike, top: f64, bottom: f64, out: &mut Vec<f64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The gusts leave the wind its mean speed and heading, rise higher over it than they fall under it, never stop it, and are none where it has none.
+    #[test]
+    fn gusts_rise_higher_than_the_lulls_are_deep() {
+        let wind = |gust: f64| Weather::new(&serde_json::from_value::<WeatherDoc>(serde_json::json!({"wind": 10, "windDir": 0.7, "gust": gust})).unwrap(), 5);
+        let to = [0.7f64.cos(), 0.7f64.sin()];
+        let (mut sum, mut least, mut most, mut across) = (0.0, f64::INFINITY, 0.0f64, 0.0);
+        let (mut w, n) = (wind(0.5), 40_000);
+        for k in 0..n {
+            let at = f64::from(k);
+            let [x, z] = w.wind(37.0 * (at % 83.0) - 1500.0, 0.73 * at, 0.31 * at);
+            let speed = x.hypot(z);
+            (sum, least, most) = (sum + speed, least.min(speed), most.max(speed));
+            across += (z * to[0] - x * to[1]) / speed;
+        }
+        let mean = sum / f64::from(n);
+        assert!((mean - 10.0).abs() < 0.2 && (across / f64::from(n)).abs() < 0.02, "{mean} m/s, {} aside", across / f64::from(n));
+        assert!(most - mean > 1.4 * (mean - least) && least > 5.0 && most < 20.0, "from {least} to {most} m/s about {mean}");
+        // (the strongest: it never stops, nor turns back)
+        let mut w = wind(1.0);
+        for k in 0..n {
+            let [x, z] = w.wind(11.0 * f64::from(k % 97), 0.0, 0.31 * f64::from(k));
+            assert!(x * to[0] + z * to[1] > 0.8, "{x} {z}");
+        }
+        let still = wind(0.0).wind(120.0, -40.0, 33.0);
+        assert!((still[0] - 10.0 * to[0]).abs() < 1e-12 && (still[1] - 10.0 * to[1]).abs() < 1e-12);
+    }
 
     #[test]
     fn swell_heading_is_independent_of_air_and_front_motion() {

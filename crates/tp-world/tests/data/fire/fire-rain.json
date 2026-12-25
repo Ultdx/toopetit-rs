@@ -152,6 +152,7 @@
   "weather": {
    "wind": 2,
    "windDir": 2.4,
+   "gust": 0,
    "rain": 0.6,
    "clouds": 0.8
   }

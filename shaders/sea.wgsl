@@ -241,6 +241,13 @@ fn flowRipple(p: vec2f, foot: f32, flow: vec2f) -> vec3f {
   if (carried >= 1.0) { return run; }
   return mix(ripple(p, foot, true), run, carried);
 }
+// What the gusts make of the wind at p, `gust` its gustiness: how many times its speed (x), and how far its heading turns (y, radians), as `tp_scene::weather::gusting` has it.
+fn gustsAt(p: vec2f, gust: f32) -> vec2f {
+  let a = dot(p, vec2f(-0.0487174, -0.0232669)) + P.windPhase.x; let b = dot(p, vec2f(-0.0335107, -0.0077273)) + P.windPhase.y;
+  let c = dot(p, vec2f(0.0190941, -0.0290014)) + P.windPhase.z; let e = dot(p, vec2f(-0.0431115, -0.0414326)) + P.windPhase.w;
+  let n = 0.45 * sin(a) + 0.35 * sin(b) + 0.3 * sin(3.0 * a + c) + 0.2 * sin(5.0 * b - e);
+  return vec2f(max(1.0 + gust * (n + 0.35 * (n * n - 0.22)), 0.1), 0.25 * gust * (sin(c) + sin(e)));
+}
 // The same world-space gust fronts as vegetation. The wind scale comes from the
 // weather at this time, independent of which side of a front the camera is on.
 fn rippleStrength(p: vec2f, speed: f32, exposure: f32) -> f32 {
@@ -249,9 +256,8 @@ fn rippleStrength(p: vec2f, speed: f32, exposure: f32) -> f32 {
   let wind = mix(V.current.y, clamp(P.frontExtra.y, 0.0, 2.5), front);
   var gust = 1.0;
   if (V.current.z > 0.0) {
-    let a = dot(p, vec2f(-0.0487174, -0.0232669)) + P.windPhase.x;
-    let b = dot(p, vec2f(-0.0335107, -0.0077273)) + P.windPhase.y;
-    gust += 0.26 * V.current.z * (sin(a) + sin(b));
+    // (half of what the wind does: ripples do not follow it at once)
+    gust = 0.48 + 0.52 * gustsAt(p, V.current.z).x;
   }
   let open = 0.75 * swell + 0.45 * wind;
   let still = 0.24 * swell + 0.46 * wind;

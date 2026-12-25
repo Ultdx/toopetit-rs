@@ -4,8 +4,8 @@
 //!   its own `at`, fronts dropped, lightning without a front, a wind turning, events refused): every 30 ticks the state, the state at
 //!   four points, their rain into the water, wind and sea, the snow lying, the clouds' drift and offsets, the gusts' phases, the sea,
 //!   the front's numbers, the flashes, the revision; each to the bit;
-//! - a burning tree under the storm preset set at a step: the bricks on fire in their order every 20 steps, as the oracle's, out by
-//!   the rain; the same tree without it still burning then.
+//! - a burning tree under the storm preset set at a step: the bricks on fire in their order every 20 steps, as the oracle's (without the
+//!   storm's gusts, which are the engine's own), out by the rain; the same tree without it still burning then.
 //!
 //! And the world's own paths: the rain into the water once a second (counted in what was poured), a flash on the ground the oracle's
 //! explosion there (the same flash the page draws), the presets as events.
@@ -77,9 +77,11 @@ fn the_weather_follows_its_events_as_in_the_oracle() {
         for (p, gp) in points.iter().zip(g["points"].as_array().unwrap()) {
             let mut mine = fields(wt.state_at(p[0], p[1], t));
             mine.push(wt.rain_into(p[0], p[1], t));
-            mine.extend(wt.wind(p[0], p[1], t));
             mine.push(wt.sea_at_point(p[0], p[1], t).gain);
-            same(&mine, &row(gp), &format!("at ({}, {}), {t} s: state, rain into the water, wind, sea", p[0], p[1]));
+            // (without its wind: its gusts are no longer the oracle's, `tp_scene::weather::gusting`; the state has its speed and heading)
+            let mut theirs = row(gp);
+            theirs.drain(11..13);
+            same(&mine, &theirs, &format!("at ({}, {}), {t} s: state, rain into the water, sea", p[0], p[1]));
         }
         same(&[wt.snow_depth(t)], &[g["snow"].as_f64().unwrap()], &format!("snow lying at {t} s"));
         same(&wt.drift(t), &row(&g["drift"]), &format!("drift at {t} s"));
@@ -131,7 +133,10 @@ fn a_storm_douses_a_burning_tree_as_in_the_oracle() {
         for s in 1..=last {
             w.tick += 1;
             if storm && s == storm_step {
-                assert!(matches!(w.apply_command(Command::Weather(WeatherPreset::Storm.command())), CommandOutcome::Ok));
+                // (without its gusts, which are no longer the oracle's: `tp_scene::weather::gusting`)
+                let mut storm = WeatherPreset::Storm.command();
+                storm.event.as_mut().unwrap().fields.gust = Some(0.0);
+                assert!(matches!(w.apply_command(Command::Weather(storm)), CommandOutcome::Ok));
             }
             w.step_fire();
             if s % 20 != 0 {

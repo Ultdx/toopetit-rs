@@ -6,9 +6,9 @@
 //   refused or not). Every 30 ticks: the state, the state at four points (their rain into the water, their wind, their sea), the snow
 //   lying, the clouds' drift and offsets, the gusts' phases, the sea, the front's 29 numbers, the flashes since the last sample, the
 //   revision and the number of events.
-// - `fire-storm`: a burning tree; at a step the storm preset as the panel sends it; every 20 steps the bricks on fire in their order,
-//   the stats and the steam (as `dump_fire.mjs`); the same without the storm (control).
-//   node tools/oracle/dump_weather.mjs
+// - `fire-storm`: a burning tree; at a step the storm preset as the panel sends it, but without gusts (the engine has its own); every
+//   20 steps the bricks on fire in their order, the stats and the steam (as `dump_fire.mjs`); the same without the storm (control).
+//   node tools/oracle/dump_weather.mjs [folder]
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 
@@ -16,7 +16,7 @@ const oracle = 'C:/Development/Projects/test-voxel-engine/';
 const imp = (p) => import(pathToFileURL(oracle + p).href);
 const { loadScene, buildWorld } = await imp('src/engine/world/scene.js');
 const { WEATHER_PRESETS } = await imp('src/engine/world/weather.js');
-const dir = fileURLToPath(new URL('../../crates/tp-world/tests/data/weather/', import.meta.url));
+const dir = (process.argv[2] ?? fileURLToPath(new URL('../../crates/tp-world/tests/data/weather', import.meta.url))).replaceAll('\\', '/') + '/';
 mkdirSync(dir, { recursive: true });
 
 const solid = (id, material, dims, position) => ({ id, mode: 'STATIC', generator: { type: 'solid' }, material, dims, position });
@@ -134,7 +134,7 @@ const TREE_SCENE = {
   format: 'voxel-scene/1',
   name: 'Weather fire golden',
   seed: 7,
-  environment: { weather: { wind: 2, windDir: 0.6 } },
+  environment: { weather: { wind: 2, windDir: 0.6, gust: 0 } },
   objects: [solid('floor', 'stone', [400, 10, 400], [-2, -0.1, -2]), { id: 'tree', mode: 'STATIC', generator: { type: 'tree', params: { depth: 2, trunkShare: 0.4 } }, material: 'wood', dims: [160, 240, 160], position: [-0.8, 0, -0.8] }],
 };
 const fnv = (cells) => {
@@ -160,7 +160,7 @@ const FIRE = { point: [0, 1.4, 0], radius: 0.6, storm: 600, steps: 2400 };
     const frames = [];
     for (let s = 1; s <= FIRE.steps; s++) {
       w.tick++;
-      if (storm && s === FIRE.storm) w.applyCommand({ type: 'weather/v1', event: preset('storm'), clear: true });
+      if (storm && s === FIRE.storm) w.applyCommand({ type: 'weather/v1', event: { ...preset('storm'), gust: 0 }, clear: true });
       w.stepFire();
       if (s % 20) continue;
       const f = w.fire;

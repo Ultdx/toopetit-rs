@@ -5,7 +5,8 @@
  "environment": {
   "weather": {
    "wind": 2,
-   "windDir": 0.6
+   "windDir": 0.6,
+   "gust": 0
   }
  },
  "objects": [

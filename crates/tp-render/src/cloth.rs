@@ -313,9 +313,10 @@ pub fn wind_at(p: &crate::params::GpuParams, x: f64, z: f64, time: f64, indoor: 
         let a = 0.11 * time;
         return if indoor { DVec3::ZERO } else { DVec3::new(a.cos(), 0.0, a.sin()) * (0.9 + 0.5 * (0.7 * time).sin()) };
     }
-    let along = 1.0 + w[2] * 0.5 * ((-0.0487174 * x - 0.0232669 * z + f[0]).sin() + (-0.0335107 * x - 0.0077273 * z + f[1]).sin());
-    let across = w[2] * 0.25 * ((0.0190941 * x - 0.0290014 * z + f[2]).sin() + (-0.0431115 * x - 0.0414326 * z + f[3]).sin());
-    DVec3::new(w[0] * along - w[1] * across, 0.0, w[1] * along + w[0] * across)
+    let g = tp_scene::weather::gusts();
+    let [along, turn] = tp_scene::weather::gusting(w[2], std::array::from_fn(|k| g[k][0] * x + g[k][1] * z + f[k]));
+    let (s, c) = turn.sin_cos();
+    DVec3::new(w[0] * c - w[1] * s, 0.0, w[1] * c + w[0] * s) * along
 }
 
 #[cfg(test)]

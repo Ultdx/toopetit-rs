@@ -1,16 +1,17 @@
 // The oracle's fire (`physics/fire.ts`) stepped alone in a small world, the golden of the port's: a wooden table, two wooden crates
-// side by side (the fire goes from one object to the next), a cloth block, a stone floor, a wind (and a second case with rain). Each case:
+// side by side (the fire goes from one object to the next), a cloth block, a stone floor, a wind (and a second case with rain), its gusts
+// left out: the engine has its own. Each case:
 // the ignite command's count, then every 20 steps the bricks on fire in their order (object, key, lit, burnt), the stats, the steam
 // left; at the end each object's bricks (FNV-1a 64 of their 4 096 cells, keys in order).
 // Writes its scenes (`fire-<case>.json`) and the golden (`fire.json`) to the port's `crates/tp-world/tests/data/fire/`.
-//   node tools/oracle/dump_fire.mjs
+//   node tools/oracle/dump_fire.mjs [folder]
 import { writeFileSync, readFileSync, mkdirSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const oracle = 'C:/Development/Projects/test-voxel-engine/';
 const imp = (p) => import(pathToFileURL(oracle + p).href);
 const { loadScene, buildWorld } = await imp('src/engine/world/scene.js');
-const dir = 'C:/Development/Projects/toopetit-rs/crates/tp-world/tests/data/fire/';
+const dir = (process.argv[2] ?? fileURLToPath(new URL('../../crates/tp-world/tests/data/fire', import.meta.url))).replaceAll('\\', '/') + '/';
 mkdirSync(dir, { recursive: true });
 const furniture = JSON.parse(readFileSync(oracle + 'scenes/prefabs/furniture.json', 'utf8')).prefabs;
 
@@ -35,8 +36,8 @@ export const SCENE = (weather) => ({
   ],
 });
 const CASES = [
-  { name: 'wind', weather: { wind: 4, windDir: 0.6 }, point: [0.5, 0.2, 0.2], radius: 0.25, steps: 1800 },
-  { name: 'rain', weather: { wind: 2, windDir: 2.4, rain: 0.6, clouds: 0.8 }, point: [-0.3, 0.7, -0.1], radius: 0.4, steps: 1200 },
+  { name: 'wind', weather: { wind: 4, windDir: 0.6, gust: 0 }, point: [0.5, 0.2, 0.2], radius: 0.25, steps: 1800 },
+  { name: 'rain', weather: { wind: 2, windDir: 2.4, gust: 0, rain: 0.6, clouds: 0.8 }, point: [-0.3, 0.7, -0.1], radius: 0.4, steps: 1200 },
 ];
 const out = { cases: [] };
 for (const c of CASES) {
