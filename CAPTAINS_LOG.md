@@ -8232,13 +8232,4 @@ From one place of a game's landscape, standing still, a cliff about 200 m away, 
   15 s on. Each turn asked for the regions of plants of the other detail too. In the same landing the points seen in big blocks (`square`, mean from 5 to 10 s) went from 12 834 to 923.
 - None of the tree's tables had to grow in these 30 s (`grew.nodes`, `grew.places`, `grew.packed`, `grew.rows`: none). The atlas's layers did, once.
 
-## A buried walker stays on its floor
-
-Sand or rock put on a walker higher than a step made it fall through its floor, for good: all nine rays that look for the ground began within the matter. With a corner of its footprint free it sank
-too. Its middle within the matter, it now stays at its height, can walk out, and walks on once the matter is gone.
-
-`it_stays_on_its_floor_when_buried`: covered whole, over its head, but for a corner, but for a side; it fails without the correction. Matter
-that runs down on it by itself comes bit by bit and lifts it: sand, gravel and soil from an open roof, five seconds each, one run. What buried it was put there at once; a slab of roof higher than a
-step would do the same, which was not seen.
-
-Run for both entries and the two before: the renderer, the game's host (242 tests), the physics, the game SDK and what walks in the world and over the network (196 tests). None fails.
+Run for this entry and the two before: the renderer, the game's host (242 tests), the physics, the game SDK and what walks in the world and over the network (196 tests). None fails.
