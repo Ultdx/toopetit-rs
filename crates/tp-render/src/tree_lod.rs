@@ -155,11 +155,16 @@ pub fn want_key(apparent: f64, d: f64, detail: f64, behind: bool, unseen: bool) 
 /// key of these.
 const SEEN_COARSE: f64 = 100.0;
 
+/// The least key of the wants the eye sees in blocks, cells over four times the detail asked ([`want_key`]).
+const SEEN_BLOCKS: f64 = 4.0 * 1024.0;
+
 /// What waits for a region of plants to be placed, the most pressing first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Need {
-    /// A node the eye sees too coarse, or an edit under way.
+    /// A node the eye sees in blocks, or an edit under way.
     Now,
+    /// One it sees too coarse, by a step or two.
+    Next,
     /// A node hardly seen.
     Soon,
     /// Nothing yet: asked ahead.
@@ -2586,7 +2591,7 @@ impl RenderTreeLod {
             // (those whose plants are not placed yet, or whose tiles are not made, left for later and the next one looked at: the first of the queue are the
             // same from a frame to the next, and a batch of them alone was put off whole, those behind them ready)
             let mut late: Vec<usize> = Vec::new();
-            let mut asks: [Vec<PlantsAsked>; 2] = Default::default();
+            let mut asks: [Vec<PlantsAsked>; 3] = Default::default();
             let places_asked = &mut self.places_asked;
             // (nor the nodes an object told to leave still stands in, finer once it has left: theirs would be made without it)
             let standing = if warm_up_mode { Vec::new() } else { rt.standing(crate::unstamp::STANDS * self.together_s) };
@@ -2613,7 +2618,7 @@ impl RenderTreeLod {
                 let Err(missing) = rt.children_ready(node) else { return true };
                 late.push(id);
                 if !missing.is_empty() {
-                    asks[usize::from(key < SEEN_COARSE)].extend(missing.iter().copied());
+                    asks[usize::from(key < SEEN_BLOCKS) + usize::from(key < SEEN_COARSE)].extend(missing.iter().copied());
                     places_asked.insert(id, (now, missing));
                 }
                 false
@@ -2669,7 +2674,7 @@ impl RenderTreeLod {
                     fine += usize::from(key < SEEN_COARSE);
                 }
             }
-            for (asks, need) in asks.iter().zip([Need::Now, Need::Soon]).filter(|(asks, _)| !asks.is_empty()) {
+            for (asks, need) in asks.iter().zip([Need::Now, Need::Next, Need::Soon]).filter(|(asks, _)| !asks.is_empty()) {
                 let _ = rt.ask_regions(asks, need);
             }
             self.trace.deferred += late.len() as u64;

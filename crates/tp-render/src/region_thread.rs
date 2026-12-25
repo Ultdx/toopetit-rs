@@ -48,10 +48,11 @@ struct Asked {
 }
 
 /// The regions that wait for their turn, a line for each [`Need`]. In one line, the nearest first, those a far land seen in blocks waited for came after all that was asked ahead
-/// about the eye: its last nodes stayed coarse for 17 s, the card free.
+/// about the eye: its last nodes stayed coarse for 17 s, the card free. With one line for all that is seen too coarse, those of a cliff 200 m away seen in blocks came after the ground
+/// before it that was coarse by a step: in blocks for 30 s and more.
 #[derive(Default)]
 struct Waiting {
-    lines: [Vec<Region>; 3],
+    lines: [Vec<Region>; 4],
     eye: [i32; 2],
 }
 
@@ -80,13 +81,14 @@ impl Waiting {
     /// The next `n`, taken out: the most pressing first and the nearest to the eye of each line, a quarter kept for the lines behind (else the ground about the eye waits for all
     /// of a far land).
     fn next(&mut self, n: usize) -> RegionAsks {
-        let behind = self.lines[1].len() + self.lines[2].len();
-        let first = self.lines[0].len().min(n - behind.min(n / 4));
-        let second = self.lines[1].len().min(n - first);
-        let third = self.lines[2].len().min(n - first - second);
         let mut lot = RegionAsks::default();
-        for (line, n) in [first, second, third].into_iter().enumerate() {
-            self.nearest(line, n, &mut lot);
+        let (mut left, mut first) = (n, true);
+        for line in 0..self.lines.len() {
+            let (there, behind) = (self.lines[line].len(), self.lines[line + 1..].iter().map(Vec::len).sum::<usize>());
+            let most = if first && there > 0 { left - behind.min(left / 4) } else { left };
+            first &= there == 0;
+            left -= there.min(most);
+            self.nearest(line, there.min(most), &mut lot);
         }
         lot
     }
@@ -266,13 +268,20 @@ mod tests {
         waiting.add(Asked { pressed, ..asked(0..0, Need::Now) });
         let lot = waiting.next(64).full;
         assert_eq!((lot.iter().filter(|r| r.0 >= 9_000).count(), lot.iter().filter(|r| r.0 < 32).count()), (48, 16), "{lot:?}");
+        // (what is seen in blocks far away, before what is a step too coarse close by)
+        waiting.add(asked(20_000..20_100, Need::Next));
+        waiting.add(asked(30_000..30_010, Need::Now));
+        waiting.add(asked(20_100..20_110, Need::Soon));
+        let next = waiting.next(200).full;
+        let from = |a: i32, b: i32| next.iter().filter(|r| (a..b).contains(&r.0)).count();
+        assert_eq!((from(30_000, 30_010), from(9_000, 9_100), from(20_000, 20_100), from(20_100, 20_110)), (10, 52, 100, 10), "{next:?}");
         // (nothing lost nor placed twice)
-        let mut all: Vec<i32> = lot.iter().map(|r| r.0).collect();
+        let mut all: Vec<i32> = lot.iter().chain(&next).map(|r| r.0).collect();
         while !waiting.is_empty() {
             all.extend(waiting.next(500).full.iter().map(|r| r.0));
         }
         all.sort_unstable();
-        assert_eq!(all, (16..5_000).chain(9_000..9_100).collect::<Vec<_>>());
+        assert_eq!(all, (16..5_000).chain(9_000..9_100).chain(20_000..20_110).chain(30_000..30_010).collect::<Vec<_>>());
     }
 
     /// The eye gone elsewhere while hundreds of regions wait: those about it are not behind them.
