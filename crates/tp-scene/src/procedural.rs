@@ -6499,14 +6499,15 @@ impl TerrainGenerator {
                 y -= 4;
             }
         }
-        let full = |y: i32| rules.solid(&relief, [at[0], y, at[1]], &weights);
+        let mut cells = rules.cells(&relief, at, &weights);
+        let mut full = |y: i32| cells.solid(y);
         while y < top && full(y + 1) {
             y += 1;
         }
         (y + 1).max(0) as f64
     }
 
-    /// Where a plant stands on a column: its highest matter at least 8 voxels thick. `top_at` but for a flake, some five times as fast.
+    /// Where a plant stands on a column: its highest matter at least 8 voxels thick. `top_at` but for a flake, several times as fast.
     pub fn stand_at(&self, wx: f64, wz: f64) -> f64 {
         let sh = &self.shared;
         let Some((rules, weights)) = sh.displacement.as_ref().and_then(|d| Some((d, d.weights(wx as i32, wz as i32)?))) else {
@@ -6514,7 +6515,8 @@ impl TerrainGenerator {
         };
         let relief = DisplacedRelief::alone(sh);
         let at = [wx as i32, wz as i32];
-        let full = |y: i32| rules.solid(&relief, [at[0], y, at[1]], &weights);
+        let mut cells = rules.cells(&relief, at, &weights);
+        let mut full = |y: i32| cells.solid(y);
         let [lo, hi] = rules.bounds(&relief, at, &weights);
         const BY: i32 = 8;
         let (mut y, floor) = (hi.ceil() as i32 + 1, (lo.floor() as i32).max(0));
@@ -6590,7 +6592,8 @@ impl TerrainGenerator {
         };
         let relief = DisplacedRelief::alone(sh);
         let at = [wx as i32, wz as i32];
-        let full = |y: i32| rules.solid(&relief, [at[0], y, at[1]], &weights);
+        let mut cells = rules.cells(&relief, at, &weights);
+        let mut full = |y: i32| cells.solid(y);
         let mut out = Vec::new();
         let [least, most] = rules.bounds(&relief, at, &weights);
         // (down from over the span, eight voxels at a time, as thick as what it may be stood on is, then to the voxel; all air over what it may

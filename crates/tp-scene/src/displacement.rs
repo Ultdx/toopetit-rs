@@ -1481,6 +1481,40 @@ impl Recipe {
     }
 }
 
+/// The cells one over the other that are worked out together ([`Displacements::cells`]).
+const CELLS: usize = 16;
+
+/// The cells of a column asked one after the other ([`Displacements::cells`]).
+pub struct Cells<'a, R: ?Sized> {
+    rules: &'a Displacements,
+    relief: &'a R,
+    at: [i32; 2],
+    weights: &'a Weights,
+    /// Two runs of cells and where each begins, the one used last.
+    first: [i32; 2],
+    moves: [[Moves; CELLS]; 2],
+    last: usize,
+}
+
+impl<R: ReliefSource + ?Sized> Cells<'_, R> {
+    /// Whether cell `y` of the column is matter.
+    pub fn solid(&mut self, y: i32) -> bool {
+        if y < 0 {
+            return true;
+        }
+        let first = y & !(CELLS as i32 - 1);
+        if self.first[self.last] != first {
+            self.last ^= 1;
+            if self.first[self.last] != first {
+                self.first[self.last] = first;
+                self.moves[self.last] = self.rules.row(self.weights, first);
+            }
+        }
+        let [x, z] = self.rules.read_at(self.at[0], self.at[1], self.weights, &self.moves[self.last][(y - first) as usize]);
+        self.relief.under(x, f64::from(y) + self.weights.down(), z)
+    }
+}
+
 /// The slabs kept about a column, by recipe and rule.
 struct Grounds(Vec<[Slabs; GROUND_RULES]>);
 
@@ -1657,6 +1691,35 @@ impl Displacements {
             let y = y + k as i32 * by;
             y < 0 || r.under(qx, y as f64 + w.down(), qz)
         })
+    }
+
+    /// [`Self::solid`] cell after cell about a height of column `at`, for one that looks up and down a few voxels: what sixteen cells one over the other share is worked out once.
+    pub fn cells<'a, R: ReliefSource + ?Sized>(&'a self, relief: &'a R, at: [i32; 2], weights: &'a Weights) -> Cells<'a, R> {
+        Cells { rules: self, relief, at, weights, first: [i32::MIN; 2], moves: [[[[0; 2]; SIDES]; CELLS]; 2], last: 0 }
+    }
+
+    /// What the rules make of column `w` at [`CELLS`] heights one over the other from `y` up: [`Self::depths`] of each.
+    fn row(&self, w: &Weights, y: i32) -> [Moves; CELLS] {
+        let mut out = [[[0; 2]; SIDES]; CELLS];
+        for (n, side) in w.sides().iter().enumerate() {
+            let rules = &self.recipes[side.recipe as usize];
+            let row = y + side.up;
+            for f in 0..2 {
+                if side.share[f] == 0 {
+                    continue;
+                }
+                let (lane, from) = (side.at[f], row >> 1);
+                // (the places told every second voxel, along the wall and up it)
+                let one: [i32; CELLS / 2 + 1] = rules.run(f, 2 * (lane >> 1), 2 * from, 2, 1);
+                let other = if lane & 1 == 0 { one } else { rules.run(f, 2 * ((lane + 1) >> 1), 2 * from, 2, 1) };
+                for (k, out) in out.iter_mut().enumerate() {
+                    let r = row + k as i32;
+                    let (a, b) = (((r >> 1) - from) as usize, (((r + 1) >> 1) - from) as usize);
+                    out[n][f] = (one[a] + other[a] + one[b] + other[b] + 2) >> 2;
+                }
+            }
+        }
+        out
     }
 
     /// [`Self::solids`] to a voxel or two: each height read at its own place, not between those told about it. Some twice as fast.
@@ -2447,6 +2510,12 @@ mod tests {
                 let y = 3 * at[0] + at[1] - 32 + k;
                 let told: [bool; 16] = all.solids(&Slope, at, &w, y, 4);
                 assert_eq!(told, std::array::from_fn(|n| all.solid(&Slope, [at[0], y + 4 * n as i32, at[1]], &w)));
+                // (and one after the other, up and down past the ends of a run)
+                let mut cells = all.cells(&Slope, at, &w);
+                for n in (0..40).chain((-24..56).rev()).chain([-60, 70, 3]) {
+                    assert_eq!(cells.solid(y + n), all.solid(&Slope, [at[0], y + n, at[1]], &w), "{at:?}, {n} over {y}");
+                }
+                assert!(cells.solid(-1), "all matter under the terrain's floor");
                 let [lo, hi] = all.bounds(&Slope, at, &w);
                 assert!(all.solid(&Slope, [at[0], lo as i32 - 1, at[1]], &w) && !all.solid(&Slope, [at[0], hi as i32 + 1, at[1]], &w));
             }
