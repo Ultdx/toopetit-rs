@@ -107,10 +107,11 @@ fn meet(a: &RegionInstance, b: &RegionInstance) -> bool {
 /// The objects of `list` still in the nodes, by groups whose boxes meet, in the order of the list: they leave in one image. No node is made with an object told to
 /// leave: the bushes gone first, their nodes made again took with them what a pine that still waited had there, and the image had it nowhere.
 /// One with nothing to draw in its place is alone in its own: it waits for those it touches, nothing waits for it. In one group, the grass a blast tore off
-/// held the whole meadow back.
+/// held the whole meadow back. They come after the others, to leave in the same image as those they touch, not in the next.
 fn together(list: &[Unstamping]) -> Vec<Vec<usize>> {
     let still = |i: &usize| list[*i].edited.is_none();
-    let mut out: Vec<Vec<usize>> = (0..list.len()).filter(|&i| !list[i].replaced).filter(still).map(|i| vec![i]).collect();
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    let alone = (0..list.len()).filter(|&i| !list[i].replaced).filter(still).map(|i| vec![i]);
     let mut rest: Vec<usize> = (0..list.len()).filter(|&i| list[i].replaced).filter(still).collect();
     while !rest.is_empty() {
         let mut group = vec![rest.remove(0)];
@@ -124,6 +125,7 @@ fn together(list: &[Unstamping]) -> Vec<Vec<usize>> {
         }
         out.push(group);
     }
+    out.extend(alone);
     out
 }
 

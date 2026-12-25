@@ -8035,3 +8035,9 @@ the most (`STANDS`): neither made again, nor finer.
 - What is held back there, the eye still, two runs: 67 plants standing at the most, for 0.43 s; 28 nodes not made again meanwhile, one not refined; 12 µs an image to ask.
 
 Not covered: the finer nodes asked under a fresh crater (`submit_edit_children`), those of the edits far from the eye and those the snow makes again are still made without a plant that stands there.
+
+## The plants drawn as objects leave before the torn grass they touch
+
+What a blast tears off with nothing to draw in its place waits for the plants it touches that are to be drawn as objects (`together`). Looked at before them, it left in the image after theirs: it comes
+after them now, and leaves in the same one. In `crater_drawn_fine`, the image at which none of the meadow's 81 torn plants is drawn any more, four runs of each: 32 to 35 before, 27 to 31 now (30 to 32
+before plants were held in their nodes, just above). The ground opens and is fine as soon as before.
