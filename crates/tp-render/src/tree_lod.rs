@@ -2612,10 +2612,11 @@ impl RenderTreeLod {
                 }
                 false
             };
-            // (half of what a frame makes to those whose cells are hardly seen, the nearest first, while there are coarser ones too: behind all of a wide land's, the
-            // trees 40 m away kept their blocks for ten seconds and more)
+            // (up to half of what a frame makes to those whose cells are hardly seen, the nearest first, while there are coarser ones too: behind all of a wide land's, the
+            // trees 40 m away kept their blocks for ten seconds and more. Never over what the budget gives them: with few parents a frame, half of these was more than that, taken from
+            // what the eye sees in blocks)
             let asked_fine = self.asked_queue.partition_point(|w| w.0 < SEEN_COARSE);
-            let share = if warm_up_mode || asked_fine == self.asked_queue.len() && self.want_next >= self.want_queue.partition_point(|w| w.0 >= SEEN_COARSE) { 0 } else { max_parents / 2 };
+            let share = if warm_up_mode || asked_fine == self.asked_queue.len() && self.want_next >= self.want_queue.partition_point(|w| w.0 >= SEEN_COARSE) { 0 } else { (max_parents / 2).min(fine_most) };
             let mut from = asked_fine;
             while from > 0 && wants.len() < share && late.len() < LATE_MOST / 2 && scanned < WANT_SCAN / 2 {
                 from -= 1;
