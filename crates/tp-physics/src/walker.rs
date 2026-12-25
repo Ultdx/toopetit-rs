@@ -335,7 +335,12 @@ fn look_for_a_way(w: &mut WalkerState, q: &mut impl WalkerQueries) {
 /// The ground its 3 by 3 rays give it: the highest, without the places higher than its feet where the ground goes on rising too steeply
 /// beyond them (a wall's foot, not a step: a step is flat past its edge); none lower than `least`. With nothing under its middle nor on
 /// two sides of it, such a place does not hold it either way: it is the face of the wall it falls along, or the lip of a ledge beside it.
+/// Buried by what fell on it or was put there, it stays at the height it is at.
 fn footing(w: &WalkerState, q: &mut impl WalkerQueries, under: &[f64; 9], top: f64, least: f64) -> f64 {
+    // (its middle within the matter, higher than a step: no wall it falls along goes that far into it. Its rays tell nothing of the ground, and it fell through it for good)
+    if under[4] >= w.position.y + top - WITHIN {
+        return w.position.y;
+    }
     // (a ray that started within the rock tells a wall there, not a place to stand)
     let ground = |c: usize| under[c] >= least && under[c] < w.position.y + top - WITHIN;
     let mut order: Vec<usize> = (0..9).filter(|&c| ground(c)).collect();
