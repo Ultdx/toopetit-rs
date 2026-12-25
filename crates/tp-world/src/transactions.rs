@@ -377,7 +377,12 @@ pub fn shape_changes_volume(
 ) -> bool {
     let Some(([x0, y0, z0], [x1, y1, z1])) = voxels_under(vol.dims, origin, rotation, shape) else { return false };
     let raster = ShapeRaster::new(shape, origin, rotation);
-    let hit = |cur: u8| modified(op, cur, material) != cur && only_materials.is_none_or(|f| f.contains(&cur));
+    // (asked once a matter, not once a cell)
+    let changes: [bool; 256] = std::array::from_fn(|m| {
+        let cur = m as u8;
+        modified(op, cur, material) != cur && only_materials.is_none_or(|f| f.contains(&cur))
+    });
+    let hit = |cur: u8| changes[usize::from(cur)];
     for by in y0 >> 4..=y1 >> 4 {
         for bz in z0 >> 4..=z1 >> 4 {
             let Some((bx0, bx1)) = raster.bricks(x0 >> 4, x1 >> 4, by, bz) else { continue };
