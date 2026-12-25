@@ -8053,3 +8053,11 @@ its root, shrinks or takes another palette is still made again whole, and may be
   comes finer as any does. Once settled, against one made of that size from the first: the same boxes and entries, no pixel of another object, level, normal, distance or light.
 - In `cut_grove` a piece of a bush was made again so at each run; it no longer is. Cells eight times too large were seen there once, on a machine that did much else, and not since: that this was their
   cause is what the code says, not what a run showed.
+
+## The snow does not take a plant told to leave out of the image
+
+The nodes the snow lies in are made again as it comes, and were made without the plants told to leave that still stood in them, as those of *A plant told to leave stays in the image* were. Those a plant
+stands in wait now until it has left, apart from the others (`snow_held`): in their queue, they would have held back the nodes that are only wanted finer.
+
+- `a_plant_that_waits_to_leave_stays_as_the_snow_comes`: 14 cm of snow come where a plant waits to leave. What is left of it in the image at the least: 13 % before, 100 % now, two runs of each, the same.
+  Once it has left, nothing waits any more.

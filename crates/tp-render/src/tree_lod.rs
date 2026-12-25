@@ -296,6 +296,8 @@ pub struct TerrainRuntime {
     pub snow_depth: i32,
     /// Surface parents waiting for progressive snow refresh, sorted furthest-first so `pop()` gets nearest-first.
     pub(crate) snow_queue: Vec<(usize, u32, u8, [i32; 3], f64)>,
+    /// Those of them a plant told to leave still stands in, until it has left.
+    pub(crate) snow_held: Vec<(usize, u32, u8, [i32; 3], f64)>,
     /// Fine (`k <= 1`) nodes rewritten by snow, awaiting a contact-AO pass once the snow queue empties (`TreeLod.snowFine`).
     pub(crate) snow_fine: Vec<usize>,
     /// Last eye position in terrain voxels (`TreeLod.eyeNow`), used if `set_snow` is called without an eye.
@@ -379,6 +381,7 @@ impl TerrainRuntime {
             remade: FxHashMap::default(),
             snow_depth: 0,
             snow_queue: Vec::new(),
+            snow_held: Vec::new(),
             snow_fine: Vec::new(),
             eye_v_now: [0.0; 3],
         })
@@ -1739,6 +1742,7 @@ impl RenderTreeLod {
         rt.gpu_gen
             .set_snow(depth as f32, rt.job.snow_floor() as f32);
         rt.snow_queue.clear();
+        rt.snow_held.clear();
 
         let eye_v = match eye_m {
             Some(em) => [
@@ -2767,6 +2771,13 @@ impl RenderTreeLod {
         // 5. Progressive snow refresh (`tree-lod.ts:snowStep`): at most 24 parents per batch once
         //    normal root/leaf generation is idle, nearest to the eye first.
         let max_snow_parents = 24usize.min(room_parents);
+        // (those a plant told to leave still stands in apart until it has left, made without it: in the queue, they held back what is only wanted finer)
+        let standing = if warm_up_mode { Vec::new() } else { rt.standing(crate::unstamp::STANDS * self.together_s) };
+        if !rt.snow_held.is_empty() {
+            for p in std::mem::take(&mut rt.snow_held) {
+                if rt.stands_in(&standing, p.2, p.3) { rt.snow_held.push(p) } else { rt.snow_queue.push(p) }
+            }
+        }
         if !rt.snow_queue.is_empty()
             && max_snow_parents >= 1
             && (warm_up_mode || self.pending_gen.is_empty())
@@ -2782,6 +2793,10 @@ impl RenderTreeLod {
                     || self.store.level[pid] != k as i32
                     || self.store.child[pid] <= 0
                 {
+                    continue;
+                }
+                if rt.stands_in(&standing, k, [bx, by, bz]) {
+                    rt.snow_held.push((pid, stamp, k, [bx, by, bz], 0.0));
                     continue;
                 }
                 chosen.push((pid, stamp, k, bx, by, bz));
