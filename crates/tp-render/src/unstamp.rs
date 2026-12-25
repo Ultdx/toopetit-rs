@@ -10,7 +10,7 @@
 //!   objects there, as they were generated, their normals and coverage too;
 //! - where an edit is stored (the edits waiting there applied first), its cells are what the world's column holds there (the column never held the object,
 //!   and a crater dug in it is in it, not in the generator), and the edited nodes over it are made again from the generator and from
-//!   their edited children: by the GPU's, a level after the other (`EditQueue::ask_anew`), once for all the objects that left them. Made on the CPU in the
+//!   their edited children: by the GPU's, all the levels at once (`EditQueue::ask_anew`), once for all the objects that left them. Made on the CPU in the
 //!   frame, with all their plants, one of 160 m took 10 s where the ground was dug far from the eye.
 //!
 //! The oracle makes every level-0 brick under the object again on its GPU generator and stores each as an edit. Done on the CPU, a forest's
@@ -48,7 +48,7 @@ pub(crate) struct Unstamping {
     since: u64,
     /// The edited nodes its matter reaches, the finest first, still to make again; `None` until the tree is walked.
     edited: Option<VecDeque<(u8, [i32; 3])>>,
-    /// Those asked of the generator, all of one level; and those made again.
+    /// Those asked of the generator, the finest first; and those made again.
     asked: Vec<(u8, [i32; 3])>,
     made: FxHashSet<(u8, [i32; 3])>,
     /// Edits waited in its box as it left: the nodes over them, reduced since, may hold it again.
