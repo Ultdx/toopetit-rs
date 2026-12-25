@@ -7971,8 +7971,8 @@ machine, two runs: 100 columns made higher over displaced rock took 638 and 547 
 
 `SurfaceQueue::take` went through all that wait, at each image, to find the first 128: 44 000 of them as an eye flies into a land at 12 m/s. Two lines in the order they came, the land's and the objects',
 their first taken; those given back meanwhile are passed over there, and taken out of a line once they are more than what waits, a scene not drawn smooth never taking any.
-In one program, both ways side by side over 200 takes, the same rows at each: 604 µs an image with 44 000 waiting and 12 now, 154 and 8 with 10 000, 8.5 and 1.8 with 1 000 (medians of one run, other
-programs beside it).
+In one program, both ways side by side over 200 takes, the same rows at each, the medians of three runs with nothing else running: with 44 000 waiting 348 to 598 µs an image before and 9 to 10 now, with
+10 000 56 to 132 and 3.5 to 5, with 1 000 8.2 and 1.7.
 
 ## A roof gives way within its step
 
