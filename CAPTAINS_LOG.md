@@ -8218,20 +8218,22 @@ From one place of a game's landscape, standing still, a cliff about 200 m away, 
 
 | | 10 s after the start | 30 s |
 |---|---|---|
-| Before | in blocks, twice | in blocks, twice |
-| With all but the line for blocks | in blocks, twice | in blocks once, fine once |
-| Now | in blocks, twice | fine, twice |
+| Before | in big blocks, twice | in big blocks, twice |
+| With all but the line for blocks | in big blocks, twice | in big blocks once, not once |
+| Now | in big blocks, twice | its rock has its relief and its plants are small, twice |
 
 - **What is not solved: the first ten seconds.** The regions that wait went from 3 000 to 26 000 in the first 30 s of a run and were still growing.
 - The price: a nearer slope, coarse by a step, had less relief at 30 s than before in one run of the two.
-- The steps of the detail and the return of the resolution were played by calculation and by their tests, not measured in a game.
+- It is all of it together that was seen to gain. The steps of the detail and the return of the resolution were played by calculation and by their tests; in these runs they showed no gain: the detail
+  stayed between 0.5 and 0.94 while the land came, and the image, 1 216 points wide at first, was 1 024 wide at 30 s in one run of the two.
+- None of the tree's tables had to grow in these 30 s (`grew.nodes`, `grew.places`, `grew.packed`, `grew.rows`: none). The atlas's layers did, once.
 
 ## A buried walker stays on its floor
 
 Sand or rock put on a walker higher than a step made it fall through its floor, for good: all nine rays that look for the ground began within the matter. With a corner of its footprint free it sank
 too. Its middle within the matter, it now stays at its height, can walk out, and walks on once the matter is gone.
 
-`it_stays_on_its_floor_when_buried`: covered whole, over its head, but for a corner, but for a side. Matter
+`it_stays_on_its_floor_when_buried`: covered whole, over its head, but for a corner, but for a side; it fails without the correction. Matter
 that runs down on it by itself comes bit by bit and lifts it: sand, gravel and soil from an open roof, five seconds each, one run. What buried it was put there at once; a slab of roof higher than a
 step would do the same, which was not seen.
 
