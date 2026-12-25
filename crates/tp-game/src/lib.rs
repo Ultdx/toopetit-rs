@@ -16,7 +16,7 @@ pub mod video;
 
 pub use appearance::CellAppearance;
 pub use display::DisplaySkin;
-pub use host::{Game, GameContext, HostOptions, HostSettings, Keys, NetLine, NetMode, Notice, Opening, OpeningStage, Session, SteamFriend, run, steam_language};
+pub use host::{Game, GameContext, HostOptions, HostSettings, Keys, NetLine, NetMode, Notice, Opening, OpeningStage, Session, Start, SteamFriend, run, steam_language};
 pub use sync::{WorldSync, shake_camera};
 pub use tp_physics::DustParticle;
 pub use tp_render::{AaMode, ClearPlants};
