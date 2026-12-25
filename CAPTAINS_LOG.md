@@ -8201,3 +8201,38 @@ What the nodes that arrive and their upload take in an image, the images where o
   the two alone; between two runs without it, 576.
 - `the_tables_of_the_tree_are_made_once`: 11 made again without the reserve, none with it. `reserved_tree`: a tree made for so many nodes moves nothing until it holds them.
 - The renderer's own tests pass (149, two at a time), those of `tp-voxel` and `tp-game`, and five that draw cut plants, craters and water.
+
+## What the eye sees in blocks is made first
+
+A land seen for the first time stayed in blocks for tens of seconds in a game with many kinds of plants, its rock and its trees together: a node waits for the places of all its plants, and the
+regions of plants waited in one line. What is asked for and why, now:
+
+- **Four lines of regions** (`region_thread.rs`, `Need`): what the eye sees in blocks (cells over four times what it wants) and an edit under way; what it sees too coarse by a step or two; what is
+  hardly seen; what is asked ahead. The nearest first in each, a quarter of a lot kept for those behind. A region moves up when something more pressing waits for it.
+- **What is hardly seen takes no more than its own share** of the nodes of an image, where it took up to half of them.
+- **More nodes an image while blocks are seen**, up to the least frame rate's time.
+- **The resolution and the detail come back** as soon as the budget holds them, and a step of the detail is kept only if the passes tell that it saves the card something.
+- **The processor's late images** are told from those the making of nodes makes late.
+
+From one place of a game's landscape, standing still, a cliff about 200 m away, on a machine that was compiling, two runs each:
+
+| | 10 s after the start | 30 s |
+|---|---|---|
+| Before | in blocks, twice | in blocks, twice |
+| With all but the line for blocks | in blocks, twice | in blocks once, fine once |
+| Now | in blocks, twice | fine, twice |
+
+- **What is not solved: the first ten seconds.** The regions that wait went from 3 000 to 26 000 in the first 30 s of a run and were still growing.
+- The price: a nearer slope, coarse by a step, had less relief at 30 s than before in one run of the two.
+- The steps of the detail and the return of the resolution were played by calculation and by their tests, not measured in a game.
+
+## A buried walker stays on its floor
+
+Sand or rock put on a walker higher than a step made it fall through its floor, for good: all nine rays that look for the ground began within the matter. With a corner of its footprint free it sank
+too. Its middle within the matter, it now stays at its height, can walk out, and walks on once the matter is gone.
+
+`it_stays_on_its_floor_when_buried`: covered whole, over its head, but for a corner, but for a side. Matter
+that runs down on it by itself comes bit by bit and lifts it: sand, gravel and soil from an open roof, five seconds each, one run. What buried it was put there at once; a slab of roof higher than a
+step would do the same, which was not seen.
+
+Run for both entries and the two before: the renderer, the game's host (242 tests), the physics, the game SDK and what walks in the world and over the network (196 tests). None fails.
