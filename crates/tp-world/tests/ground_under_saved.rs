@@ -65,9 +65,9 @@ fn what_is_read_of_a_ground_not_there_is_kept() {
     w.refresh_statics();
     let job = w.terrain.job_ro.clone().expect("a generated terrain");
     let kept = |x: f64, z: f64| w.terrain.columns_under(DVec3::new(x, 0.0, z), DVec3::new(x, 0.0, z), 0.0).iter().any(|k| w.terrain.columns.contains_key(k));
-    // (half a metre about the ground of places far from where one stands, two cells apart)
+    // (half a metre about the ground of the cliffs, along the sea and far from where one stands, two cells apart)
     let mut points = Vec::new();
-    for (x, z) in (0..60).map(|i| (40.0 + f64::from(i % 10) * 0.7, -36.0 + f64::from(i / 10) * 0.9)).filter(|&(x, z)| !kept(x, z)) {
+    for (x, z) in (0..60).map(|i| (8.0 + f64::from(i % 10) * 1.3, 36.0 + f64::from(i / 10) * 0.9)).filter(|&(x, z)| !kept(x, z)) {
         let y = w.terrain.ground_height_m(x, z);
         points.extend((0..512).map(|i| DVec3::new(x + f64::from(i % 8) * 0.02, y - 0.5 + f64::from(i / 64) * 0.13, z + f64::from(i / 8 % 8) * 0.02)));
     }

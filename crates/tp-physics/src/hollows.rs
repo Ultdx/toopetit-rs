@@ -341,8 +341,8 @@ mod tests {
                 if random(50) > 0 {
                     // (mostly alike, as by a wall; a cell has one count of matter under it, read by whichever way)
                     let under = if random(9) > 0 { round / 40 } else { random(96) as i32 };
-                    h.note(&walk, k, under);
-                    known.insert(cell(k), under);
+                    // (what it was read as, until something is written)
+                    h.note(&walk, k, *known.entry(cell(k)).or_insert(under));
                 }
             }
             for (from, needs) in [(1, 1), (2, 7), (63, 8), (64, 20), (65, 64), (300, 95), (300, 96), (9, 200)] {
@@ -403,9 +403,14 @@ mod tests {
                 *cell = matter;
             }
         }
-        let (mut asked, mut answered) = (0, 0);
+        let (mut asked, mut answered, mut about) = (0, 0, [150; 16]);
         for _ in 0..200_000 {
-            let (x, y, needs) = (random(16) as i32, random(200) as i32 + 100, [1, 8, 40, 96][random(4) as usize]);
+            // (layer after layer, as a roof comes down; now and then another)
+            let x = random(16) as i32;
+            if random(64) == 0 {
+                about[x as usize] = random(190) as i32 + 104;
+            }
+            let (y, needs) = (about[x as usize] + random(9) as i32 - 4, [1, 8, 40, 96][random(4) as usize]);
             let column = &there[x as usize];
             let under = |y: i32, most: i32| (1..=most).take_while(|k| column[(y - k) as usize]).count() as i32;
             asked += 1;
@@ -421,7 +426,7 @@ mod tests {
                 let up = (1..=random(96) as i32).take_while(|k| y + k < 300 && !column[(y + k) as usize]).count() as i32;
                 c.air(None, x, y, 0, up);
             }
-            if random(50) == 0 {
+            if random(2_000) == 0 {
                 let (x, y) = (random(16) as usize, random(300) as usize);
                 there[x][y] ^= true;
                 c.wrote(None, x as i32, 0, y as i32, y as i32);

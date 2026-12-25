@@ -21,9 +21,11 @@ fn changed(w: &VoxelWorld) -> BTreeMap<String, (u64, bool)> {
     all.map(|o| (o.name.clone(), (o.volume.solid_count, o.lets_through()))).collect()
 }
 
-/// Steps until the plants about the first client are there for it and for the server (their columns made by threads of their own).
+/// Steps until the plants about the first client are there for it and for the server (their columns made by threads of their own, for as long as those take: on a busy machine
+/// 2,400 steps went by before half of them were there).
 fn come(g: &mut Game) {
-    for _ in 0..40 {
+    let begun = std::time::Instant::now();
+    while begun.elapsed().as_secs() < 120 {
         g.step(60);
         let n = grown(&g.server_world).len();
         if n > 120 && grown(&g.clients[0].1).len() >= n {

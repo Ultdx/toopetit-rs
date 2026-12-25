@@ -8074,6 +8074,19 @@ found so far are kept (`Search`), then how high each goes, all of it still there
   without end, and the roof stayed up. The rooms of the tests were too plain to tell.
 - The oracle's own flow has no budget and is not cut: `granular_oracle` passes as it did.
 
+A room 9.2 m wide each way under 60 cm of limestone, dug at once (`the_middle_of_too_wide_a_room_comes_down`, one run on a loaded machine). A step's work is counted, not timed:
+
+| Rules | Cells that come down | From the first to the last | Looked at in a step, at most | Come down in a step, at most |
+|---|---:|---:|---:|---:|
+| The oracle's | 12.0 M | 141 s | 11,859 | 12,364 |
+| Across too | 5.6 M | 79 s | 14,063 | 12,432 |
+| Across and hanging, a game's | 0.18 M | 48 s | 12,740 | 4,156 |
+
+- With a game's rules it does not come down whole: a hollow some 40 cm high falls out of it, sheet after sheet, and what has that hollow at its side hangs from the rock over it. The two crossed galleries
+  of the same test keep all of theirs.
+- Four times more cells down a step (16,384) make it 9 % shorter: it is the checks of the cells beside those that fell that take the time.
+- Steps of 0.1 to 3.5 s were timed here and there, some with nothing looked at and no cell waiting: the machine's own, other programs running. No step's time is concluded from these runs.
+
 ## A trench costs less a step
 
 The list of a column's edits is looked up once a run of cells, the matters a cut may take once a cut, and an object made for the view alone (a blade in the hand, an effect) is left out of the cuts and
