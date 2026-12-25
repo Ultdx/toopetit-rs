@@ -23,7 +23,7 @@ pub const CRUMBLE_REGION: usize = 256;
 /// Columns of a roof come down as one block at most, and the cells above each (`COLLAPSE_REGION`, `COLLAPSE_DEPTH`).
 pub const COLLAPSE_REGION: usize = 4096;
 pub const COLLAPSE_DEPTH: i32 = 256;
-/// A walk to a cell's supports goes cell by cell this far; further, past those known to have nothing under them.
+/// A walk to a cell's supports goes cell by cell this far; further, past those known to have too little under them.
 const NEAR: i32 = 8;
 /// In a game's budget, the cells a check may write for one more of its count: a roof come down is a pass's work.
 const WRITTEN_A_CHECK: usize = 32;
@@ -336,7 +336,7 @@ impl Granular {
         let done = w.set(s, x, y, z, m);
         if done {
             self.relaxation.edit(s, IVec3::new(x, y, z));
-            self.relaxation.hollows.wrote(s, x, y, z);
+            self.relaxation.hollows.wrote(s, x, y, z, m != 0);
             self.relaxation.written += 1;
         }
         done
@@ -984,7 +984,7 @@ impl Granular {
         let most = over.max(span);
         let mut dist = [WALKING; 4];
         // Which cell each looks at next. They are taken the nearest first, the ways in their order at the same one: as the oracle's, which looks at one cell more each way in turn,
-        // but for those known to have nothing under them, which change nothing.
+        // but for those known to have too little under them, which change nothing.
         let mut next = [1; 4];
         while let Some(d) = (0..4).filter(|&d| dist[d] == WALKING).min_by_key(|&d| next[d]) {
             let (k, o) = (next[d], dist[d ^ 1]);
@@ -1011,10 +1011,8 @@ impl Granular {
                     next[d] = k + 1;
                     if k >= NEAR {
                         let walk = Walk::new(s, [x, y, z], ways[d]);
-                        if under == 0 {
-                            self.relaxation.hollows.note(&walk, k);
-                        }
-                        next[d] = self.relaxation.hollows.next(&walk, k + 1, most);
+                        self.relaxation.hollows.note(&walk, k, under);
+                        next[d] = self.relaxation.hollows.next(&walk, k + 1, most, far(k + 1).min(over));
                     }
                     continue;
                 }
