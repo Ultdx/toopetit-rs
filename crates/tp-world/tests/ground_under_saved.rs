@@ -87,3 +87,43 @@ fn what_is_read_of_a_ground_not_there_is_kept() {
     assert!(first.contains(&true) && first.contains(&false));
     assert!(after * 3.0 < before, "{before:.2} us a point, then {after:.2}");
 }
+
+/// What the contacts of felled trees cost at each step over a ground that is not there and never comes: a landscape's, plain and displaced. The cells their points go over are told by
+/// the bounds of their columns, worked out once.
+#[test]
+fn a_felled_tree_over_a_ground_not_there_costs_little() {
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
+    let load = |scene: &str| {
+        let mut w = VoxelWorld::from_loaded_scene(&load_scene(scene, &FsAssetSource::new(scenes)).unwrap());
+        for _ in 0..4 {
+            w.step(FIXED_DT);
+        }
+        w
+    };
+    if !scenes.is_dir() {
+        return;
+    }
+    let forest = load("test-forest");
+    let tree = forest.objects.values().filter(|o| o.mode == Mode::Static).max_by_key(|o| o.volume.solid_count).expect("a tree");
+    println!("{}, {} cells, {:?}", tree.name, tree.volume.solid_count, tree.volume.dims);
+    for scene in ["test-landscape", "mountains", "test-cliffs"] {
+        let mut w = load(scene);
+        w.terrain.active_radius_cols = 0;
+        let at = if scene == "test-cliffs" { DVec3::new(12.0, 0.0, 37.0) } else { w.focus + DVec3::new(60.0, 0.0, 45.0) };
+        for k in 0..3 {
+            let at = at + DVec3::new(0.0, 0.0, 6.0 * f64::from(k));
+            let at = at.with_y(w.terrain.ground_height_m(at.x, at.z) + 1.0);
+            w.add_object(format!("felled{k}"), Mode::Rigid, tp_voxel::SparseVolume::clone(&tree.volume), at, DQuat::from_rotation_z(-1.4));
+        }
+        let mut told = String::new();
+        for step in 1..=60 {
+            w.physics.bodies.iter_mut().filter(|(_, b)| b.is_dynamic()).for_each(|(_, b)| b.wake_up(true));
+            w.step(FIXED_DT);
+            let (s, c) = (&w.stats.physics, &w.stats.physics.contact_stats);
+            if [1, 2, 3, 5, 10, 20, 40, 60].contains(&step) {
+                told += &format!("; {step}: {:.1} ({:.1}, {}k)", s.contacts_ms, c.longest_ms, c.lookups / 1000);
+            }
+        }
+        println!("{scene}, ms of contacts a step (the longest body, its lookups){told}");
+    }
+}

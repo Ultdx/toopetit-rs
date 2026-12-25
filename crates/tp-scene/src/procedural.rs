@@ -5356,6 +5356,26 @@ impl TerrainShared {
     }
 }
 
+/// A voxel column where the relief is displaced ([`TerrainGenerator::displaced_column`]).
+#[derive(Clone, Copy, Debug)]
+pub struct DisplacedColumn {
+    at: [i32; 2],
+    weights: crate::displacement::Weights,
+    /// All matter a voxel under this, and none over `top`: the bounds of what it may be drawn from.
+    lo: f64,
+    top: f64,
+}
+
+impl DisplacedColumn {
+    /// What its bounds tell of a voxel, as [`TerrainGenerator::displaced_probe`] does: the same for a thousand steps of a ray.
+    pub fn told(&self, wy: f64) -> Option<(bool, f64)> {
+        if wy > self.top {
+            return Some((false, self.top));
+        }
+        (wy < self.lo - 1.0).then(|| (true, wy - 1.0))
+    }
+}
+
 /// The relief as its displacement reads it: around a block of columns from its tiles, its heights kept by place (many cells are
 /// drawn to one column); alone for a query.
 struct DisplacedRelief<'a> {
@@ -6641,24 +6661,36 @@ impl TerrainGenerator {
     /// Whether a voxel of the relief is matter, its displacement counted, and the height down to which its column is surely empty when it
     /// is not (a voxel lower at least): for a ray down it.
     pub fn displaced_probe(&self, wx: f64, wy: f64, wz: f64) -> (bool, f64) {
+        let Some(column) = self.displaced_column(wx, wz) else {
+            let h = self.height_at(wx, wz);
+            return (wy < h, h);
+        };
+        column.told(wy).unwrap_or_else(|| {
+            let sh = &self.shared;
+            let full = sh.displacement.as_ref().is_some_and(|d| d.solid(&DisplacedRelief::alone(sh), [column.at[0], wy as i32, column.at[1]], &column.weights));
+            (full, wy - 1.0)
+        })
+    }
+
+    /// What the cells of a voxel column share where the relief is displaced (none where it is not).
+    pub fn displaced_column(&self, wx: f64, wz: f64) -> Option<DisplacedColumn> {
         let sh = &self.shared;
-        let Some(rules) = &sh.displacement else {
-            let h = self.height_at(wx, wz);
-            return (wy < h, h);
-        };
+        let rules = sh.displacement.as_ref()?;
         let at = [wx as i32, wz as i32];
-        let Some(w) = rules.weights(at[0], at[1]) else {
-            let h = self.height_at(wx, wz);
-            return (wy < h, h);
-        };
-        // (over all it may be drawn from, or under all of it: the same for a thousand steps of a ray)
+        let weights = rules.weights(at[0], at[1])?;
+        let [lo, hi] = rules.bounds(&DisplacedRelief::alone(sh), at, &weights);
+        Some(DisplacedColumn { at, weights, lo, top: hi.ceil() + 1.0 })
+    }
+
+    /// Which of 16 voxels of such a column are matter from `y` up, a bit each, where its bounds do not tell ([`DisplacedColumn::told`]): little more than one of them alone.
+    pub fn displaced_cells(&self, column: &DisplacedColumn, y: i32) -> u16 {
+        let sh = &self.shared;
+        let Some(rules) = &sh.displacement else { return 0 };
         let relief = DisplacedRelief::alone(sh);
-        let [lo, hi] = rules.bounds(&relief, at, &w);
-        let top = hi.ceil() + 1.0;
-        if wy > top {
-            return (false, top);
-        }
-        (wy < lo - 1.0 || rules.solid(&relief, [at[0], wy as i32, at[1]], &w), wy - 1.0)
+        (0..2).fold(0, |bits, odd| {
+            let full: [bool; 8] = rules.solids(&relief, column.at, &column.weights, y + odd, 2);
+            full.into_iter().enumerate().fold(bits, |bits, (k, full)| bits | u16::from(full) << (2 * k + odd as usize))
+        })
     }
 
     /// Whether a voxel of the relief is matter, its displacement counted (caves and overhangs are not).

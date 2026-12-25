@@ -283,6 +283,8 @@ pub struct ContactBodyResult {
     pub over_skipped: u64,
     /// The body's position and rotation, its farthest point from there (m).
     at: (DVec3, DQuat, f64),
+    /// How long it waited for its thread, how long it took (ms).
+    times: [f64; 2],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -303,6 +305,10 @@ pub struct VoxelContactStats {
     pub lookups: u64,
     pub rays: u64,
     pub over_skipped: u64,
+    /// How long the last body to begin waited for a thread, and the longest one took on its own (ms): the first grows when others hold the threads, the second when the ground has to be
+    /// worked out, its column not there yet.
+    pub waited_ms: f64,
+    pub longest_ms: f64,
 }
 
 /// Last-step contact record for impact detection & `hold_off`.
@@ -451,12 +457,14 @@ impl VoxelContacts {
         let pools_map = &self.pools;
         let keep_proxies = self.keep_proxies;
 
+        let asked = web_time::Instant::now();
         let eval = |task: &ContactBodyTask| -> Option<ContactBodyResult> {
+            let begun = web_time::Instant::now();
             let shape = points_cache.get(&task.body)?;
             if shape.local.is_empty() {
                 return None;
             }
-            Some(eval_body_contacts(
+            let mut res = eval_body_contacts(
                 task,
                 shape,
                 dt,
@@ -467,7 +475,9 @@ impl VoxelContacts {
                 kept_map.get(&task.body),
                 pools_map.contains_key(&task.body),
                 keep_proxies && shape.actor,
-            ))
+            );
+            res.times = [begun - asked, begun.elapsed()].map(|t| t.as_secs_f64() * 1000.0);
+            Some(res)
         };
 
         let results: Vec<Option<ContactBodyResult>> = crate::par_map_slice(tasks, eval);
@@ -475,6 +485,8 @@ impl VoxelContacts {
         // Apply proxy collider poses sequentially into Rapier.
         for res in results.into_iter().flatten() {
             self.stats.lookups += res.lookups;
+            self.stats.waited_ms = self.stats.waited_ms.max(res.times[0]);
+            self.stats.longest_ms = self.stats.longest_ms.max(res.times[1]);
             self.stats.rays += res.rays;
             self.stats.over_skipped += res.over_skipped;
             self.stats.points += res.points_checked;
@@ -762,6 +774,7 @@ fn eval_body_contacts(
                     rays: cur.rays,
                     over_skipped: 0,
                     at: (task.world_pos, task.rotation, far),
+                    times: [0.0; 2],
                 };
             }
         }
@@ -1063,6 +1076,7 @@ fn eval_body_contacts(
         rays: cur.rays,
         over_skipped,
         at: (task.world_pos, task.rotation, far),
+        times: [0.0; 2],
     }
 }
 

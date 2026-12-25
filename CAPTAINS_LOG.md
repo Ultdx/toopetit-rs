@@ -8242,3 +8242,21 @@ that runs down on it by itself comes bit by bit and lifts it: sand, gravel and s
 step would do the same, which was not seen.
 
 Run for both entries and the two before: the renderer, the game's host (242 tests), the physics, the game SDK and what walks in the world and over the network (196 tests). None fails.
+## A body over displaced ground that is not loaded
+
+Where a terrain column is not loaded, a body's contacts read the relief itself. Over ordinary ground it costs nothing to speak of; over a displaced one (fissures, ledges) each cell of a centimetre
+was worked out alone, some 20 us each, and a body that is awake moves a little at each step: new cells each time. Now what the cells of a column share is worked out once (its bounds tell what is
+over all of it or under it), the cells between are read sixteen at a time up it for the price of one, and ordinary heights are kept too. The answers are the same, cell for cell
+(`what_is_read_of_a_ground_not_there_is_kept`).
+
+`a_felled_tree_over_a_ground_not_there_costs_little`: three large pieces kept awake over the cliffs, no column there before step 40; ms of the contacts for the longest of them, one run of each, the
+machine shared:
+
+| Step | 1 | 2 | 3 | 5 | 20 |
+|---|---|---|---|---|---|
+| Before | 179 | 72 | 75 | 67 | 93 |
+| Now | 139 | 38 | 27 | 36 | 18 |
+
+- Left: the first step, all of it read for the first time. A body whose ground is not there should wait for it rather than read what nobody made yet.
+- Two causes that were not: threads that wait for shared ones (tried, no gain), and ordinary heights read again (kept first, no gain in a game).
+- `VoxelContactStats` tells the longest body's ms and how long a thread waited (`longest_ms`, `waited_ms`).

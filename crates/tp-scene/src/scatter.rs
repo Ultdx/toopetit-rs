@@ -1771,6 +1771,18 @@ impl TerrainChunkJob {
         (told, true)
     }
 
+    /// What the cells of the relief's column at a world place share, where it is displaced and within the terrain (its whole cell's, 1 cm).
+    pub fn displaced_column(&self, x: f64, z: f64) -> Option<crate::procedural::DisplacedColumn> {
+        let o = self.spec.origin;
+        let (cx, cz) = self.chunk_of(x, z);
+        self.probe.as_ref().filter(|_| self.in_extent(cx, cz))?.displaced_column(((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor())
+    }
+
+    /// Which of 16 cells of such a column are matter, a bit each, where its bounds do not tell; `y`: the lowest's number from the terrain's origin ([`Self::relief_cell`]).
+    pub fn displaced_cells(&self, column: &crate::procedural::DisplacedColumn, y: i32) -> u16 {
+        self.probe.as_ref().map_or(0, |p| p.displaced_cells(column, y))
+    }
+
     /// Whether its relief has caves or hollows its heights do not tell ([`Self::warm_probe`]).
     pub fn has_hollow(&self) -> bool {
         self.probe.as_ref().is_none_or(|p| p.has_hollow())

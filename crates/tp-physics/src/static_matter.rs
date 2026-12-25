@@ -23,7 +23,8 @@ use glam::{DQuat, DVec3};
 use rustc_hash::{FxHashMap, FxHashSet};
 use slotmap::{Key, new_key_type};
 use tp_scene::TerrainChunkJob;
-use tp_voxel::{BRICK, BrickKey, CHUNK, Palette, SparseVolume};
+use tp_scene::procedural::DisplacedColumn;
+use tp_voxel::{BRICK, BrickKey, CHUNK, Palette, SparseVolume, VOXEL};
 
 new_key_type! {
     /// Generational integer handle for simulation objects (zero string lookups in hot loops).
@@ -115,34 +116,60 @@ impl Default for StaticTerrainView {
     }
 }
 
-/// What a displaced relief holds where its columns are not loaded, by cells, as it was read: microseconds each, and a body lying there asks for the same ones at each step until
-/// its columns come. In parts, for threads that ask at once not to wait for each other.
+/// The relief's heights, by columns of one cell, and what a displaced one holds, by cells, as they were read: a microsecond or more each, and a body that lies somewhere asks for the
+/// same ones at each step. Where the terrain's columns are not loaded, all a contact reads is there. In parts, for threads that ask at once not to wait for each other.
 #[derive(Default)]
-pub struct ReliefRead([Mutex<FxHashMap<[i32; 3], Option<(bool, f64)>>>; ReliefRead::PARTS]);
+pub struct ReliefRead {
+    /// The height, and what a displaced column's cells share.
+    heights: [Mutex<FxHashMap<[i32; 2], (Option<f64>, Option<DisplacedColumn>)>>; ReliefRead::PARTS],
+    /// The cells of a displaced column between its bounds, 16 at a time up it, a bit each: those a body touches are over and under each other, and change as it moves.
+    cells: [Mutex<FxHashMap<[i32; 3], u16>>; ReliefRead::PARTS],
+}
 
 impl ReliefRead {
     const PARTS: usize = 32;
     /// The cells kept in a part at most.
     const MOST: usize = 8192;
 
+    /// What `kept` holds at `at`, read by `read` the first time.
+    fn once<K: Copy + Eq + std::hash::Hash, T: Copy>(kept: &Mutex<FxHashMap<K, T>>, at: K, read: impl FnOnce() -> T) -> T {
+        if let Some(known) = kept.lock().unwrap_or_else(|e| e.into_inner()).get(&at) {
+            return *known;
+        }
+        // (its lock let go meanwhile)
+        let told = read();
+        let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.len() >= Self::MOST {
+            kept.clear();
+        }
+        kept.insert(at, told);
+        told
+    }
+
+    /// The part of a cell's column (squares of 8 cells a side: what one contact asks for is in one or two).
+    fn part([x, _, z]: [i32; 3]) -> usize {
+        ((x >> 3) + 11 * (z >> 3)).rem_euclid(Self::PARTS as i32) as usize
+    }
+
+    /// The relief's height at a place ([`TerrainChunkJob::height_at_world`]: its whole cell's), and what its cells share where it is displaced.
+    fn height(&self, job: &TerrainChunkJob, x: f64, z: f64) -> (Option<f64>, Option<DisplacedColumn>) {
+        let c = job.relief_cell(x, job.spec.origin[1], z);
+        Self::once(&self.heights[Self::part(c)], [c[0], c[2]], || (job.height_at_world(x, z), job.displaced_column(x, z)))
+    }
+
     /// Whether the relief holds a point, and the height down to which its column is empty ([`TerrainChunkJob::relief_probe`]).
     fn probe(&self, job: &TerrainChunkJob, p: DVec3) -> Option<(bool, f64)> {
+        let (h, column) = self.height(job, p.x, p.z);
+        let Some(column) = column else { return h.map(|h| (p.y < h, h)) };
         let c = job.relief_cell(p.x, p.y, p.z);
-        // (blocks of 8 cells a side: what one contact asks for is in one or two parts)
-        let part = &self.0[((c[0] >> 3) + 5 * (c[1] >> 3) + 11 * (c[2] >> 3)).rem_euclid(Self::PARTS as i32) as usize];
-        let kept = |part: &Mutex<FxHashMap<_, _>>| part.lock().unwrap_or_else(|e| e.into_inner()).get(&c).copied();
-        if let Some(known) = kept(part) {
-            return known;
-        }
-        let (told, whole_cell) = job.relief_probe_told(p.x, p.y, p.z);
-        if whole_cell {
-            let mut part = part.lock().unwrap_or_else(|e| e.into_inner());
-            if part.len() >= Self::MOST {
-                part.clear();
-            }
-            part.insert(c, told);
-        }
-        told
+        // (over all its column may hold, or under it: told by its bounds, no cell worked out)
+        let y = f64::from(c[1]);
+        let (full, down) = column.told(y).unwrap_or_else(|| {
+            let run = [c[0], c[1] >> 4, c[2]];
+            let cells = Self::once(&self.cells[Self::part(c)], run, || job.displaced_cells(&column, run[1] << 4));
+            (cells >> (c[1] & 15) & 1 != 0, y - 1.0)
+        });
+        Some((full, job.spec.origin[1] + down * VOXEL))
     }
 }
 
@@ -798,7 +825,7 @@ impl<'a> StaticCursor<'a> {
                         (x1, z1),
                         (0.5 * (x0 + x1), 0.5 * (z0 + z1)),
                     ] {
-                        if let Some(vh) = job.height_at_world(sx, sz) {
+                        if let Some(vh) = tv.relief.height(job, sx, sz).0 {
                             h = h.max(vh);
                         }
                     }
@@ -967,21 +994,22 @@ impl<'a> StaticCursor<'a> {
             return None;
         }
         let job = tv.job.as_ref()?;
-        let h = job.height_at_world(x, z)?;
+        let height = |x: f64, z: f64| tv.relief.height(job, x, z).0;
+        let h = height(x, z)?;
         if !(h - y > 0.0 && h - y < RELIEF_NEAR) || !self.is_surface(x, h, z) {
             return None;
         }
         for (u, v) in [(x - 0.02, z), (x + 0.02, z), (x, z - 0.02), (x, z + 0.02)] {
-            let e = job.height_at_world(u, v)?;
+            let e = height(u, v)?;
             if !self.is_surface(u, e, v) {
                 return None;
             }
         }
         let d = RELIEF_SPAN;
-        let xa = job.height_at_world(x - d, z)?;
-        let xb = job.height_at_world(x + d, z)?;
-        let za = job.height_at_world(x, z - d)?;
-        let zb = job.height_at_world(x, z + d)?;
+        let xa = height(x - d, z)?;
+        let xb = height(x + d, z)?;
+        let za = height(x, z - d)?;
+        let zb = height(x, z + d)?;
         if !self.is_surface(x - d, xa, z)
             || !self.is_surface(x + d, xb, z)
             || !self.is_surface(x, za, z - d)
