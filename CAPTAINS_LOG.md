@@ -8041,3 +8041,15 @@ Not covered: the finer nodes asked under a fresh crater (`submit_edit_children`)
 What a blast tears off with nothing to draw in its place waits for the plants it touches that are to be drawn as objects (`together`). Looked at before them, it left in the image after theirs: it comes
 after them now, and leaves in the same one. In `crater_drawn_fine`, the image at which none of the meadow's 81 torn plants is drawn any more, four runs of each: 32 to 35 before, 27 to 31 now (30 to 32
 before plants were held in their nodes, just above). The ground opens and is fine as soon as before.
+
+## An object whose box grows keeps its tree
+
+What is laid on an object grows its box, from the same corner (`grain_world.rs`). Its tree was made again whole for it, in place of the one the image had: drawn by its coarsest cells, eight times those
+wanted, until an image had the time to refine it. It follows by the bricks that changed now, as a regional object does, as long as its root still covers it: no second tree, no memory. One that grows past
+its root, shrinks or takes another palette is still made again whole, and may be coarse for an image.
+
+- `an_object_grown_by_what_is_laid_on_it_is_drawn_as_one_made_so`: a slab a heap is laid on, in an image with no time for the objects. The pixels over 3 cm off where the heap is not: 10 529 before, 99 now,
+  two runs of each, the same. Two thirds of those are the heap's rim, whose cells are coarse meanwhile and cover some of the slab; the others, edges a pixel aside next to it. The heap's own matter is new, and
+  comes finer as any does. Once settled, against one made of that size from the first: the same boxes and entries, no pixel of another object, level, normal, distance or light.
+- In `cut_grove` a piece of a bush was made again so at each run; it no longer is. Cells eight times too large were seen there once, on a machine that did much else, and not since: that this was their
+  cause is what the code says, not what a run showed.

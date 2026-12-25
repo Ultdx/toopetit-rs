@@ -146,14 +146,19 @@ impl Swaps {
 }
 
 impl ObjectTreeEntry {
-    /// The entry drawn as `volume` is now, by the bricks that changed. False when it has to be made again whole: another size, or another palette.
+    /// The entry drawn as `volume` is now, by the bricks that changed. False when it has to be made again whole: smaller, larger than its root covers, or of another palette.
     pub(super) fn follow(&mut self, volume: &SparseVolume, store: &mut BrickTree, palette: &Palette) -> bool {
-        if self.dims != [volume.dims.x, volume.dims.y, volume.dims.z] || volume.solid_count == 0 {
+        // (what is laid on it grows its box, from the same corner. Made again whole for that, it was drawn by its coarsest cells until an image had the time to refine it)
+        let (dims, side) = (volume.dims.to_array(), 16i32 << self.r_level);
+        if (0..3).any(|a| dims[a] < self.dims[a] || dims[a] > side.max(self.dims[a])) || volume.solid_count == 0 {
             return false;
         }
         let painted = tp_voxel::painted(volume, palette);
         if painted.as_ref().map(|p| p.0) != self.own {
             return false;
+        }
+        if dims != self.dims {
+            (self.dims, self.volume.dims, self.slots_dirty) = (dims, volume.dims, true);
         }
         let edits = brick_edits(&self.volume, painted.as_ref().map_or(volume, |p| &p.1));
         if !edits.is_empty() {

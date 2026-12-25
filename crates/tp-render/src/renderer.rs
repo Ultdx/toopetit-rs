@@ -4125,6 +4125,105 @@ mod tests {
         assert!(waits.iter().all(|w| w.1 == 0), "{waits:?}");
     }
 
+    /// An object whose box grew by what was laid on it is drawn as one made so from the first: its picture, its shadow, the boxes it is found by. And as fine as it was in the image
+    /// that has it so first, though that one has no time for the objects: its tree made again whole, it was drawn by its coarsest cells until an image had.
+    #[test]
+    fn an_object_grown_by_what_is_laid_on_it_is_drawn_as_one_made_so() {
+        let Some(ctx) = GpuContext::for_tests() else { return };
+        let target = OffscreenTarget::new(&ctx.device, 640, 360);
+        let mut renderer = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
+        let source = FsAssetSource::new(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes")));
+        let loaded = load_scene("test-landscape", &source).expect("load scene");
+        let cam = renderer.load_scene(&ctx, &loaded).expect("renderer load_scene");
+        renderer.warm_up(&ctx, &cam, target.width, target.height, 16).expect("warm_up");
+        // (on the ground some metres ahead, seen from above and aside)
+        let (x, z) = (cam.eye[0] + 6.0 * cam.yaw.sin(), cam.eye[2] - 6.0 * cam.yaw.cos());
+        let mut down = (0..8000).map(|n| cam.eye[1] + 40.0 - 0.05 * f64::from(n));
+        let ground = down.find(|&y| renderer.tree_lod.shown_at([x, y, z]).is_some_and(|c| c.1 != 0)).expect("the ground");
+        let at = [x - 0.5, ground + 0.1, z - 0.5];
+        let cam = Camera::look_at([x + 1.0, ground + 1.35, z + 1.2], [x, ground + 0.35, z], 60.0);
+        renderer.warm_up(&ctx, &cam, target.width, target.height, 16).expect("warm_up");
+        renderer.options.post.aa_mode = crate::post::AaMode::None;
+
+        let turn = glam::DQuat::from_rotation_y(0.5).to_array();
+        let mut slab = tp_voxel::SparseVolume::new(tp_math::IVec3::new(96, 32, 96));
+        for (x, y, z) in (0..96).flat_map(|x| (0..32).flat_map(move |y| (0..96).map(move |z| (x, y, z)))) {
+            if (x / 12 + z / 12) % 2 == 0 || y < 20 {
+                slab.set(x, y, z, 1);
+            }
+        }
+        // (a heap laid on a corner of it, over its box)
+        let mut heaped = slab.clone();
+        heaped.dims.y = 64;
+        for (x, y, z) in (8..60).flat_map(|x| (20..64).flat_map(move |y| (30..90).map(move |z| (x, y, z)))) {
+            if (x - 34) * (x - 34) + (z - 60) * (z - 60) < (64 - y) * (64 - y) / 3 {
+                heaped.set(x, y, z, 2);
+            }
+        }
+        let (slab, heaped) = (std::sync::Arc::new(slab), std::sync::Arc::new(heaped));
+        let settle = |r: &mut VoxelRenderer, images: usize| {
+            for _ in 0..images {
+                r.render_frame(&ctx, &cam, &target.view, target.width, target.height, 1.0).expect("render_frame");
+                let _ = ctx.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+            }
+            target.read_rgba8(&ctx).unwrap()
+        };
+        // Its image lit, then which object and how fine, its normals, how far; and what it is found by.
+        let seen = |r: &mut VoxelRenderer| {
+            let lit = settle(r, 128);
+            let views = [3, 4, 9].map(|mode| {
+                r.options.view_mode = mode;
+                settle(r, 2)
+            });
+            r.options.view_mode = 0;
+            let e = r.objects.entries.iter().find(|e| e.id == "slab").unwrap();
+            (lit, views, (e.dims, e.occupied_lo, e.occupied_hi, e.grid, e.rg, e.r_level, e.volume.solid_count), e.root)
+        };
+        // How far each pixel is, in tenths of a millimetre.
+        let far = |r: &mut VoxelRenderer| -> Vec<i32> {
+            r.options.view_mode = 9;
+            let p = settle(r, 1);
+            r.options.view_mode = 0;
+            p.chunks(4).map(|p| i32::from(p[0]) | i32::from(p[1]) << 8 | i32::from(p[2]) << 16).collect()
+        };
+        assert!(renderer.sync_object_volume("slab", &slab, at, turn));
+        let first = seen(&mut renderer);
+        let before = far(&mut renderer);
+        let budget = std::mem::replace(&mut renderer.options.object_ms, 0.0);
+        assert!(renderer.sync_object_volume("slab", &heaped, at, turn));
+        let at_once = far(&mut renderer);
+        renderer.options.object_ms = budget;
+        let grown = seen(&mut renderer);
+        let then = far(&mut renderer);
+        assert!(renderer.remove_object("slab"));
+        // (gone from the shadows' maps too)
+        settle(&mut renderer, 32);
+        assert!(renderer.sync_object_volume("slab", &heaped, at, turn));
+        let made = seen(&mut renderer);
+
+        let off = |a: &[u8], b: &[u8], by: i32| a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| (0..3).any(|k| (i32::from(a[k]) - i32::from(b[k])).abs() > by)).count();
+        if let Some(d) = std::env::var_os("TP_PICTURES") {
+            for (name, s) in [("slab", &first), ("grown", &grown), ("made", &made)] {
+                crate::context::write_png(&PathBuf::from(&d).join(format!("{name}.png")), 640, 360, &s.0).unwrap();
+            }
+        }
+        // (the object and what is about it: the edge of a shadow far from there is not traced again at the same time)
+        let about = |p: &[u8]| -> Vec<u8> { p.chunks(4).enumerate().filter(|(i, _)| (200..520).contains(&(i % 640)) && (80..300).contains(&(i / 640))).flat_map(|(_, c)| c.to_vec()).collect() };
+        let (lit, laid) = (off(&about(&grown.0), &about(&made.0), 12), off(&first.0, &grown.0, 12));
+        let views = [0, 1, 2].map(|k| off(&grown.1[k], &made.1[k], 0));
+        println!("{laid} pixels changed by the heap; grown and made so: {lit} pixels lit otherwise, {views:?} of another object, normal, distance");
+        println!("found by {:?}, made so by {:?}", grown.2, made.2);
+        // (3 cm: two of the cells it is drawn by there. Where the heap is not: its own matter is new, and comes finer as any. Its rim, coarse meanwhile, still covers some of
+        // the slab, and a few edges beside it are a pixel aside: 99 pixels, against 10 529 all over the slab when its tree was made again)
+        let coarse = (0..then.len()).filter(|&i| (then[i] - before[i]).abs() < 300 && (at_once[i] - then[i]).abs() > 300).count();
+        println!("{coarse} pixels over 3 cm off in the image that has it so first; the same tree: {}", grown.3 == first.3);
+        assert!(laid > 2000, "{laid} pixels changed by the heap");
+        assert!(coarse < 200, "{coarse} pixels over 3 cm off in the image that has it so first");
+        assert_eq!(grown.2, made.2, "its box, its entries");
+        assert_eq!(views, [0; 3], "pixels of another object, normal, distance");
+        assert!(lit <= 10, "{lit} pixels lit otherwise");
+    }
+
     /// The lighting of the matters seen close is there at the end of the load (made at the first image, it held the game for two seconds), and not made
     /// where a scene asks for none.
     #[test]
