@@ -445,6 +445,70 @@ fn a_scene_of_objects_alone_keeps_its_light_from_one_image_to_the_next() {
     assert!(off < 2.0, "{off} apart from the one traced whole");
 }
 
+/// The light kept follows: after a cut of the camera, and once a roof is gone, no square of the shade stays lit as it was before (each tile's turn to trace comes one image in two, and
+/// what it traces counts).
+#[test]
+fn a_light_kept_follows_a_cut_and_a_roof_gone() {
+    let Some(ctx) = GpuContext::for_tests() else { return };
+    let target = OffscreenTarget::new(&ctx.device, 320, 180);
+    // (a deep porch: its wall sees the sky under the roof's edge alone)
+    let slab = |id: &str, dims: [i32; 3], position: [f64; 3]| {
+        serde_json::json!({ "id": id, "mode": "STATIC", "material": "stone", "generator": { "type": "solid", "params": { "material": "stone" } }, "dims": dims, "position": position })
+    };
+    let mut objects = vec![
+        slab("floor", [1000, 20, 700], [-5.0, -0.2, -4.0]),
+        slab("back", [1000, 500, 20], [-5.0, 0.0, -4.0]),
+        slab("roof", [1000, 40, 450], [-5.0, 5.0, -4.0]),
+    ];
+    objects.extend((0..5).map(|k| slab(&format!("post{k}"), [40, 500, 40], [-4.8 + 2.3 * f64::from(k), 0.0, 0.0])));
+    let scene = serde_json::json!({ "format": "voxel-scene/1", "seed": 42, "environment": { "viewDistance": 180, "haze": 0.0 }, "objects": objects });
+    let mut src = MemoryAssetSource::new();
+    src.insert_text("porch.json", scene.to_string());
+    let scene = tp_scene::load_scene("porch", &src).unwrap();
+    let away = Camera::look_at([0.0, 3.0, 30.0], [0.0, 3.0, 60.0], 14.0);
+    let porch = Camera::look_at([0.0, 3.0, 30.0], [0.0, 2.6, 0.0], 14.0);
+    // (the means of the picture's squares of 16 pixels)
+    let squares = |lit: &[f64]| -> Vec<f64> {
+        let mut at = vec![[0.0f64; 2]; 20 * 12];
+        for (i, v) in lit.chunks(4).enumerate() {
+            let s = &mut at[i % 320 / 16 + 20 * (i / 320 / 16)];
+            *s = [s[0] + v[0] + v[1] + v[2], s[1] + 3.0];
+        }
+        at.iter().map(|s| s[0] / s[1].max(1.0)).collect()
+    };
+    let apart = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+    // (one that looked elsewhere before, or whose roof went at image 40, beside one that saw the same from the start; each square's mean at some images)
+    let run = |before: &Camera, roof_goes: Option<usize>| -> Vec<(usize, Vec<f64>)> {
+        let mut renderer = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).unwrap();
+        renderer.load_scene(&ctx, &scene).unwrap();
+        renderer.options.budget.enabled = false;
+        renderer.options.post.auto_exposure = false;
+        let mut said = Vec::new();
+        for frame in 0..160 {
+            if roof_goes == Some(frame) {
+                assert!(renderer.remove_object("roof"));
+            }
+            renderer.render_frame(&ctx, if frame < 40 { before } else { &porch }, &target.view, 320, 180, 1.0).unwrap();
+            if [39, 41, 48, 64, 80, 159].contains(&frame) {
+                let lit = target.read_rgba8(&ctx).unwrap();
+                said.push((frame, squares(&lit.into_iter().map(f64::from).collect::<Vec<_>>())));
+            }
+        }
+        said
+    };
+    let [still, cut, roofless, gone] = [(&porch, None), (&away, None), (&porch, Some(0)), (&porch, Some(40))].map(|(c, r)| run(c, r));
+    let off = |a: &[(usize, Vec<f64>)], b: &[(usize, Vec<f64>)]| -> Vec<(usize, f64)> { a.iter().zip(b).map(|(a, b)| (a.0, apart(&a.1, &b.1))).collect() };
+    let (cut, gone) = (off(&cut, &still), off(&gone, &roofless));
+    let drift = [&still, &roofless].map(|s| apart(&s[3].1, &s[5].1));
+    println!("the square the furthest from one who saw the same from the start, image by image, after a cut at 40: {cut:.2?}\nafter a roof gone at 40: {gone:.2?}\nfrom image 64 to 159, nothing moving: {drift:.2?}");
+    for (what, off) in [("a cut", &cut), ("a roof gone", &gone)] {
+        assert!(off[0].1 > 8.0, "{what} changes nothing: {off:?}");
+        assert!(off[4].1 < 5.0 && off[5].1 < 1.0, "after {what}, a square keeps another light: {off:?}");
+    }
+    // (kept as the average of its neighbours, it spread at each image: a shade's edge a little softer each time)
+    assert!(drift.iter().all(|d| *d < 4.0), "a light that nothing moves goes on changing: {drift:?}");
+}
+
 /// A scene's haze is seen: the pass that draws it ran, and read it where it was not written.
 #[test]
 fn a_haze_is_seen() {

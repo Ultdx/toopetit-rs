@@ -7786,6 +7786,18 @@ instead, it was worse. Squares of one block stay on some edges, whose cells face
 The light grids are the terrain's; a scene without one was taken to have them, so that every pixel traced its sky and its lamps whole at each image, without the memory made for that. It has it again.
 Test: `a_scene_of_objects_alone_keeps_its_light_from_one_image_to_the_next`.
 
+Two of its settings had been left at 0 since the port, for want of any use: which tiles trace again at an image, and the share of what they trace. The same tiles always traced, what they traced was thrown
+away wherever something was kept, and the average of the neighbours was kept in its stead. After a cut of the camera the shade stood as a checkerboard of 32 pixels for some 140 images, a character that
+had moved left its first shadow round its feet, and a shade's edge went softer at each image. They are the oracle's again (turns, 0.35, eight neighbours, each pixel's own value kept).
+
+| The square of 16 pixels the furthest from one who saw the same from the start (of 255), a porch at 30 m | 24 images after | 40 | 119 |
+| --- | --- | --- | --- |
+| A cut of the camera, before and now | 9.3, 2.9 | 7.2, 1.5 | 5.9, 0.06 |
+| The porch's roof taken away, before and now | 77, 5.5 | 77, 2.5 | 76, 0.18 |
+
+Its cost is not measured in the calm: eight neighbours read where four were, one tile in two traced as before. A scene with a terrain has none of it. Test: `a_light_kept_follows_a_cut_and_a_roof_gone`. The
+test that was there looked at one view that nothing changes, traced whole beside it: it saw none of this.
+
 ## A scene's haze shows, where asked
 
 A scene's `haze` was written where no shader reads it: the pass that draws it had the height fog alone. It shows with `RenderOptions::haze`, off for now, for no scene to change its look unasked.
