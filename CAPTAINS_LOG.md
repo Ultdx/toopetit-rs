@@ -8340,3 +8340,11 @@ Someone in a menu, a character being made: no actor of the world, and drawn by i
 - The same model in the same pose as an actor of `test-cloth`: not one pixel apart by more than 24 of 255 once its light has settled; 1 150 of 172 800 two images after its surface is there.
 - Its model must be one its world knows (`add_model`): with another its matters have the wrong colours, which is what the first test did.
 - Repainted, of another shape at every image, a part of it gone: never drawn by its parts meanwhile, nor anything of it left (`skins_drawn.rs`). Not used by a game yet.
+
+## One left in a room comes back into it
+
+`VoxelWorld::spawn_place`, which puts a player of a save or of a server back, looked for the ground from 4 m above the feet that were kept. In a room 3 m high under 8 m of
+land it began in the rock and found nothing; under a roof of a metre, it found its top. The height that was kept is looked at first now, at each place it tries, then as before.
+
+- `one_left_in_a_low_room_comes_back_in_it` (`falls.rs`): under 1 m and 3 m of stone, back within 10 cm; the room filled since, on the ground over it or beside it.
+- Left: one who crouched where nobody can stand finds no place at that height, and is put as before.
